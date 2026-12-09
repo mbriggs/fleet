@@ -51,21 +51,24 @@ test.describe('Agent details', () => {
     const older = await fleet.runToEnd('perf-check');
     await fleet.runToEnd('perf-check');
     await openAgent(page, fleet, 'perf-check', 'details');
-    const row = page.locator(`#sessionsList tr[data-session="${older.id}"]`);
+    const jump = page.locator(`#sessionsList button.history-jump[data-session="${older.id}"]`);
+    const row = jump.locator('xpath=ancestor::tr');
     await row.getByRole('button', { name: 'Log' }).click();
-    await expect(page.locator('#rawWell')).toContainText('FLEET_SUMMARY=p95 steady');
-    await row.click();
+    await expect(page.locator('#rawModalBody')).toContainText('FLEET_SUMMARY=p95 steady');
+    await page.locator('#btnRawClose').click();
+    await jump.click();
     await expect(session(page, older.id)).toBeInViewport();
   });
 
   test('a repo agent can be removed', async ({ page, fleet }) => {
-    await fleet.api('/api/workspaces', {
+    await fleet.api('/api/agents', {
       method: 'POST',
-      body: { name: 'scratch', path: fleet.daemon.home, description: '', default_workspace_mode: 'auto', default_delivery: 'pr' },
+      body: { name: 'scratch', template: 'repo', repo: fleet.daemon.home, description: '', workspace: 'auto', delivery: 'pr' },
     });
     await openAgent(page, fleet, 'scratch', 'details');
     await expect(page.locator('#sidePanel')).toContainText('Pull request');
     await page.getByRole('button', { name: 'Remove repo' }).click();
+    await page.getByRole('button', { name: 'Confirm remove?' }).click();
     await expect(page.locator('#view-roster')).toHaveClass(/active/);
     await expect(agentRow(page, 'scratch')).toHaveCount(0);
   });
@@ -73,17 +76,17 @@ test.describe('Agent details', () => {
   test('the header buttons are the panel tabs; there is no second set in the panel', async ({ page, fleet }) => {
     await openAgent(page, fleet, 'perf-check');
     await page.locator('#btnDetails').click();
-    await expect(page.locator('.side-panel-head')).toBeHidden();
+    await expect(page.locator('#sidePanelTitle')).toHaveText('Details');
     await expect(page.locator('#sidePanel').getByRole('button', { name: 'Memory' })).toHaveCount(0);
     await page.locator('#btnMemory').click();
-    await expect(page.locator('.mem-block[data-path="jobs/perf-check.md"]')).toBeVisible();
+    await expect(page.locator('.mem-block[data-path="agents/perf-check.md"]')).toBeVisible();
     await page.locator('#btnMemory').click();
     await expect(page.locator('#sidePanel')).toBeHidden();
   });
 
   test('pausing from Details updates the roster in another tab', async ({ page, context, fleet }) => {
     const other = await context.newPage();
-    await other.goto(fleet.baseURL + '/');
+    await other.goto(`${fleet.baseURL}/`);
     await openAgent(page, fleet, 'nightly', 'details');
     await page.getByRole('button', { name: 'Pause' }).click();
     await expect(other.locator('.agent-row[data-agent="nightly"] .status-cell')).toHaveText('Paused');

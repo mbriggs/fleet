@@ -1,44 +1,90 @@
-[package]
-name = "fleet"
-version = "0.1.0"
-edition = "2024"
-description = "Harness-agnostic agent automation scheduler, runner, dashboard, and messaging daemon"
-license = "MIT"
+[workspace]
+resolver = "3"
+members = [
+    ".",
+    "crates/fleet-core",
+    "crates/fleet-assets",
+    "crates/fleet-api",
+    "crates/fleet-harness",
+    "crates/fleet-store",
+    "crates/fleet-telegram",
+    "crates/fleet-runtime",
+    "crates/fleet-web",
+    "crates/fleet-cli",
+]
 
-[dependencies]
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
+bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
-cron = "0.15"
+cookie = "0.18"
+croner = "3"
 dirs = "6"
-futures-util = "0.3"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 include_dir = "0.7"
+libc = "0.2"
 nix = { version = "0.30", features = ["process", "signal", "user"] }
+percent-encoding = "2"
+plist = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rusqlite = { version = "0.35", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+security-framework = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
+strum = { version = "0.27", features = ["derive"] }
+subtle = "2"
+tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
-tokio-stream = { version = "0.1", features = ["sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync", "time", "signal", "fs"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 toml = "0.8"
+tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+zeroize = "1"
 
-[dev-dependencies]
-tempfile = "3"
-tower = { version = "0.5", features = ["util"] }
+# Internal workspace crates
+fleet-core = { path = "crates/fleet-core" }
+fleet-assets = { path = "crates/fleet-assets" }
+fleet-api = { path = "crates/fleet-api" }
+fleet-harness = { path = "crates/fleet-harness" }
+fleet-store = { path = "crates/fleet-store" }
+fleet-telegram = { path = "crates/fleet-telegram" }
+fleet-runtime = { path = "crates/fleet-runtime" }
+fleet-web = { path = "crates/fleet-web" }
+fleet-cli = { path = "crates/fleet-cli" }
 
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "warn"
 missing_debug_implementations = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
+# Broad high-signal baseline (internal workspace crates exempt doc/style noise)
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+too_many_lines = "allow"
+similar_names = "allow"
+module_name_repetitions = "allow"
+assert_is_empty = "allow"
+
 # Safety and explicitness
 undocumented_unsafe_blocks = "deny"
+allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
 
 # No panics in production paths (tests exempted via clippy.toml)
@@ -56,4 +102,43 @@ await_holding_lock = "deny"
 large_futures = "warn"
 fn_params_excessive_bools = "deny"
 dbg_macro = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
 todo = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+
+[package]
+name = "fleet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Harness-agnostic local agent daemon, CLI, and dashboard"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+fleet-cli.workspace = true
+fleet-core.workspace = true
+fleet-runtime.workspace = true
+fleet-store.workspace = true
+fleet-telegram.workspace = true
+fleet-web.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+fleet-api.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

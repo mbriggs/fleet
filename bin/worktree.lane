@@ -7,7 +7,7 @@ MERGE=yes
 INSTALL='make install'
 VERIFY=bin/verify
 STAMPS='$primary/tmp/verify/*/verified'
-LANE_KEYS='FLEET_HOME FLEET_JOBS_DIR FLEET_SOCKET FLEET_PORT'
+LANE_KEYS='FLEET_HOME FLEET_AGENTS_DIR FLEET_ADMIN_SOCKET FLEET_AGENT_SOCKET FLEET_PORT'
 SKILL=.claude/skills/worktree/SKILL.md
 HOOKS=.claude/hooks
 
@@ -24,22 +24,26 @@ port_open() {
 # Seed a lane's FLEET_HOME from the primary checkout's live data dir, omitting
 # secrets and disabling Telegram, macOS alerts, and copied cron schedules.
 seed_lane_fleet_home() {
+  (
+  umask 077
   fh=$1
   src=${FLEET_PRIMARY_HOME:-$HOME/.local/share/fleet}
-  mkdir -p "$fh/jobs" "$fh/memory/workspaces" "$fh/memory/jobs" "$fh/memory/metrics" "$fh/runs"
+  mkdir -p "$fh/agents" "$fh/memory/agents" "$fh/runs"
 
   # Already seeded completely: keep the lane's state on idempotent re-setup.
   [ ! -f "$fh/.lane-seeded" ] || return 0
 
   # SQLite WAL-safe backup into a scratch file, renamed last.
+  # Only seed matching schema version (3 or 4) and sanitize live session PGIDs so booting a lane
+  # never signals or interferes with the primary daemon's running agent processes.
   if [ -f "$src/fleet.db" ]; then
-    rm -f "$fh/fleet.db.copying"
-    /usr/bin/sqlite3 "$src/fleet.db" ".backup '$fh/fleet.db.copying'"
-    mv "$fh/fleet.db.copying" "$fh/fleet.db"
-  fi
-
-  if [ -f "$src/workspaces.toml" ]; then
-    cp "$src/workspaces.toml" "$fh/workspaces.toml"
+    db_ver=$(/usr/bin/sqlite3 "$src/fleet.db" "PRAGMA user_version;" 2>/dev/null || echo 0)
+    if [ "$db_ver" = "3" ] || [ "$db_ver" = "4" ]; then
+      rm -f "$fh/fleet.db.copying"
+      /usr/bin/sqlite3 "$src/fleet.db" ".backup '$fh/fleet.db.copying'"
+      /usr/bin/sqlite3 "$fh/fleet.db.copying" "UPDATE sessions SET status = 'interrupted', pgid = NULL, pgid_started_at = NULL WHERE status IN ('queued', 'preparing', 'running', 'parking', 'finalizing'); UPDATE questions SET status = 'expired' WHERE status = 'pending' AND session_id IN (SELECT id FROM sessions WHERE status = 'interrupted');"
+      mv "$fh/fleet.db.copying" "$fh/fleet.db"
+    fi
   fi
 
   if [ -d "$src/memory" ]; then
@@ -50,12 +54,12 @@ seed_lane_fleet_home() {
     cp -R "$src/runs/." "$fh/runs/"
   fi
 
-  # Copy jobs, but disable any job with a schedule so a lane daemon never fires cron runs.
-  if [ -d "$src/jobs" ]; then
-    for jf in "$src/jobs"/*.md; do
-      [ -f "$jf" ] || continue
-      dest="$fh/jobs/$(basename "$jf")"
-      cp "$jf" "$dest"
+  # Copy agents, disabling any recurring schedule so a lane daemon never fires cron runs.
+  if [ -d "$src/agents" ]; then
+    for af in "$src/agents"/*.md; do
+      [ -f "$af" ] || continue
+      dest="$fh/agents/$(basename "$af")"
+      cp "$af" "$dest"
       /usr/bin/perl -0777 -i -pe '
         if (/\A(---\n.*?\n---\n)/s) {
           my $fm = $1;
@@ -68,13 +72,13 @@ seed_lane_fleet_home() {
     done
   fi
 
-  # Write a sanitized config.toml: preserve bind_host/default_harness/daemon_path/ask_inline_wait_secs,
-  # drop jobs_dir/web_port (env overrides handle them), omit secrets.toml, and disable Telegram + alerts.
+  # Write a sanitized config.toml: drop agents_dir/web_port (env overrides handle them),
+  # omit secrets.toml, and disable Telegram + alerts.
   if [ -f "$src/config.toml" ]; then
     /usr/bin/perl -ne '
       if (/^\[/) { $in_section = 1; next; }
       next if $in_section;
-      next if /^\s*(jobs_dir|web_port|macos_notifications)\s*=/;
+      next if /^\s*(agents_dir|jobs_dir|web_port|macos_notifications)\s*=/;
       print;
     ' "$src/config.toml" > "$fh/config.toml.writing"
   else
@@ -87,8 +91,9 @@ macos_notifications = false
 enabled = false
 EOF
   mv "$fh/config.toml.writing" "$fh/config.toml"
-  rm -f "$fh/secrets.toml" "$fh/fleet.sock"
+  rm -f "$fh/secrets.toml" "$fh/admin.sock" "$fh/agent.sock" "$fh/web.token" "$fh/web.cookie"
   : > "$fh/.lane-seeded"
+  )
 }
 
 lane_in_use() {
@@ -111,12 +116,13 @@ lane_provision() {
   seed_lane_fleet_home "$fh"
 
   if [ -f "$top/tests/e2e/package-lock.json" ] && [ ! -d "$top/tests/e2e/node_modules" ]; then
-    (cd "$top/tests/e2e" && npm ci --prefer-offline --no-audit --no-fund >/dev/null)
+    (cd "$top/tests/e2e" && npm ci --ignore-scripts --prefer-offline --no-audit --no-fund >/dev/null)
   fi
 
   lane_set FLEET_HOME "$fh"
-  lane_set FLEET_JOBS_DIR "$fh/jobs"
-  lane_set FLEET_SOCKET "$fh/fleet.sock"
+  lane_set FLEET_AGENTS_DIR "$fh/agents"
+  lane_set FLEET_ADMIN_SOCKET "$fh/admin.sock"
+  lane_set FLEET_AGENT_SOCKET "$fh/agent.sock"
   lane_set FLEET_PORT "$port"
 }
 
@@ -125,8 +131,8 @@ lane_check() {
     FLEET_PORT)
       case $2 in ''|*[!0-9]*) return 1 ;; esac
       [ "$2" -ge 7520 ] && [ "$2" -le 7619 ] ;;
-    FLEET_HOME|FLEET_JOBS_DIR|FLEET_SOCKET)
-      case $2 in "$primary/tmp/lanes/"*) return 0 ;; *) return 1 ;; esac ;;
+    FLEET_HOME|FLEET_AGENTS_DIR|FLEET_ADMIN_SOCKET|FLEET_AGENT_SOCKET)
+      case $2 in *..*) return 1 ;; "$primary/tmp/lanes/"*) return 0 ;; *) return 1 ;; esac ;;
   esac
 }
 
@@ -138,8 +144,10 @@ lane_stop() {
   n=$1
   d=$(lane_dir "$n")
   for f in "$d"/pids/*.pid; do
-    if [ -f "$f" ]; then
-      kill "$(cat "$f")" 2>/dev/null || true
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+      pid=$(cat "$f" 2>/dev/null || true)
+      case $pid in ''|*[!0-9]*|0|1) continue ;; esac
+      kill "$pid" 2>/dev/null || true
     fi
   done
   for signal in TERM KILL; do
@@ -188,6 +196,10 @@ lane_info_json() {
 lane_reset_db() {
   [ -f "$top/.git" ] || die "reset-db runs in a lane, not the primary"
   worktree_read "$top" || die "this lane's worktree.env is invalid (above)"
+  index_ok "${WORKTREE_LANE:-}" || die "invalid WORKTREE_LANE"
+  expected_fh="$(lane_dir "$WORKTREE_LANE")/fleet"
+  [ -n "${FLEET_HOME:-}" ] && [ "$FLEET_HOME" = "$expected_fh" ] && lane_check FLEET_HOME "$FLEET_HOME" \
+    || die "refusing to reset unexpected FLEET_HOME '${FLEET_HOME:-}'"
   lane_stop "$WORKTREE_LANE"
   rm -rf "$FLEET_HOME"
   seed_lane_fleet_home "$FLEET_HOME"

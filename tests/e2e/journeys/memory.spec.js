@@ -6,15 +6,24 @@ test.describe('Memory', () => {
     await openAgent(page, fleet, 'perf-check');
     await page.locator('#btnMemory').click();
 
-    const notes = page.locator('.mem-block[data-path="jobs/perf-check.md"]');
+    const notes = page.locator('.mem-block[data-path="agents/perf-check.md"]');
     await expect(notes).toContainText('p95 baseline is 118ms');
     await expect(page.locator('#agentCharts .metric-panel')).toHaveCount(1);
     await expect(page.locator('#agentCharts')).toContainText('p95');
+
+    // File-backed Markdown chart under metrics/<agent>-*.md is also discovered with target & note.
+    await fleet.writeMemory(
+      'metrics/perf-check-coldstart.md',
+      '# Cold start\n\n```metric title="perf-check · coldstart" unit="ms" target=150\n2026-12-08, 120, warm cache\n```\n',
+    );
+    await expect(page.locator('#agentCharts .metric-panel')).toHaveCount(2);
+    await expect(page.locator('#agentCharts')).toContainText('coldstart');
+    await expect(page.locator('#agentCharts')).toContainText('150');
   });
 
   test("notes edited in an agent's memory panel reach its next session", async ({ page, fleet }) => {
     await openAgent(page, fleet, 'concierge', 'memory');
-    const notes = page.locator('.mem-block[data-path="jobs/concierge.md"]');
+    const notes = page.locator('.mem-block[data-path="agents/concierge.md"]');
     await expect(notes).toContainText('No notes yet');
     await notes.getByRole('button', { name: 'Edit' }).click();
     await notes.locator('textarea').fill('- MARKER-NOTES: standup moved to 10:30');
@@ -29,7 +38,7 @@ test.describe('Memory', () => {
 
   test('an agent without notes or charts says how it gets them', async ({ page, fleet }) => {
     await openAgent(page, fleet, 'triage', 'memory');
-    await expect(page.locator('.mem-block[data-path="jobs/triage.md"]')).toContainText('fleet memory append --job');
+    await expect(page.locator('.mem-block[data-path="agents/triage.md"]')).toContainText('fleet memory append --agent');
     await expect(page.locator('#agentCharts')).toHaveCount(0);
   });
 
@@ -44,7 +53,7 @@ test.describe('Memory', () => {
 });
 
 test.describe('Memory page', () => {
-  const memoryPage = (page, fleet, file = '') => page.goto(`${fleet.baseURL}/#/memory${file ? '/' + encodeURIComponent(file) : ''}`);
+  const memoryPage = (page, fleet, file = '') => page.goto(`${fleet.baseURL}/#/memory${file ? `/${encodeURIComponent(file)}` : ''}`);
 
   test('opens from the top bar on what fleet knows about you, and edits save', async ({ page, fleet }) => {
     await page.locator('#navMemory').click();
@@ -80,7 +89,7 @@ test.describe('Memory page', () => {
     await expect(index).toContainText('Today');
     await expect(index).toContainText('Agent notes');
 
-    await index.locator('a[href="#/memory/jobs%2Fperf-check.md"]').click();
+    await index.locator('a[href="#/memory/agents%2Fperf-check.md"]').click();
     await expect(page.locator('#memDoc')).toContainText('p95 baseline is 118ms');
     await page.locator('#memDoc').getByRole('link', { name: 'Open perf-check' }).click();
     await expect(page.locator('#agentName')).toHaveText('perf-check');

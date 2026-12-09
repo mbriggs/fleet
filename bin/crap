@@ -1,0 +1,52 @@
+#!/bin/sh
+# Compute per-function CRAP (Change Risk Anti-Patterns) scores across the Rust workspace
+# using cargo-llvm-cov (LCOV line coverage) + cargo-crap (cyclomatic complexity).
+#
+# Usage:
+#   bin/crap              # report CRAP scores and fail if any function exceeds threshold (.cargo-crap.toml)
+#   bin/crap --report     # report only, exit 0 even if threshold exceeded
+set -eu
+
+self_dir=$(cd "$(dirname "$0")" && pwd -P)
+top=$(git -C "$self_dir" rev-parse --show-toplevel)
+cd "$top"
+
+report_only=0
+if [ "${1:-}" = "--report" ]; then
+  report_only=1
+  shift
+fi
+
+if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
+  echo "bin/crap: missing cargo-llvm-cov." >&2
+  echo "  install with: rustup component add llvm-tools-preview && cargo install --locked cargo-llvm-cov cargo-crap" >&2
+  exit 2
+fi
+
+if ! command -v cargo-crap >/dev/null 2>&1; then
+  echo "bin/crap: missing cargo-crap." >&2
+  echo "  install with: cargo install --locked cargo-crap" >&2
+  exit 2
+fi
+
+lcov_path="$top/target/lcov.info"
+mkdir -p "$top/target"
+
+if command -v cargo-nextest >/dev/null 2>&1; then
+  cargo llvm-cov nextest --locked --workspace --lcov --output-path "$lcov_path"
+else
+  cargo llvm-cov --locked --workspace --lcov --output-path "$lcov_path"
+fi
+
+# When built via remote/remapped cache wrappers (e.g. kache remapping workspace root to /src),
+# normalize `SF:/src/...` entries back to the actual workspace root so cargo-crap matches files.
+if grep -q '^SF:/src/' "$lcov_path" 2>/dev/null; then
+  sed "s|^SF:/src/|SF:$top/|" "$lcov_path" > "$lcov_path.tmp"
+  mv "$lcov_path.tmp" "$lcov_path"
+fi
+
+if [ "$report_only" -eq 1 ]; then
+  cargo crap --workspace --lcov "$lcov_path" "$@"
+else
+  cargo crap --workspace --lcov "$lcov_path" --fail-above "$@"
+fi

@@ -2,7 +2,7 @@ import { test, expect, agentRow, openAgent, session } from '../support/fleet.js'
 
 test.describe('Human decisions', () => {
   test('a parked question takes over the roster, and one click resumes the agent', async ({ page, fleet }) => {
-    const run = await fleet.runToEnd('triage', ['waiting_for_human']);
+    const run = await fleet.runToEnd('triage', ['parked']);
     const gate = page.locator('#gateStack .gate-item');
 
     await expect(gate).toHaveCount(1);
@@ -10,7 +10,7 @@ test.describe('Human decisions', () => {
     await expect(gate).toContainText('Include the migration in PR 419');
     await expect(page.locator('#announceText')).toHaveText('1 agent is holding for your call');
     await expect(page).toHaveTitle('(1) Decision needed · fleet');
-    await expect(page.locator('#crumbCount')).toHaveClass(/alert/);
+    await expect(page.locator('#crumbAlert')).toBeVisible();
     await expect(agentRow(page, 'triage').locator('.status-cell')).toHaveText('Needs you');
 
     await gate.getByRole('button', { name: 'Split follow-up' }).click();
@@ -28,7 +28,7 @@ test.describe('Human decisions', () => {
   });
 
   test('the question also waits inside the conversation, and a typed reply answers it', async ({ page, fleet }) => {
-    const run = await fleet.runToEnd('triage', ['waiting_for_human']);
+    const run = await fleet.runToEnd('triage', ['parked']);
     await openAgent(page, fleet, 'triage');
     const s = session(page, run.id);
     const reply = s.locator('input.gate-reply-input');

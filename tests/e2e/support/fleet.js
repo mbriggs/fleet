@@ -1,11 +1,10 @@
 // Test harness: boots an isolated `fleet daemon` per test and exposes helpers.
 //
-// Runs come from `script`-harness jobs (plain /bin/sh), so every run is real
-// (real runner, SQLite, SSE, `fleet ask` parking) yet finishes in milliseconds
-// and behaves identically every time.
+// Runs come from `script`-harness agents (plain /bin/sh), so every session is real
+// (real runtime, SQLite, WS, `fleet ask` parking, web.token auth) yet finishes in milliseconds.
 import { test as base, expect } from '@playwright/test';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -15,11 +14,9 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 export const FLEET_BIN = process.env.FLEET_BIN || path.join(repoRoot, 'target/debug/fleet');
 
-const TERMINAL = ['completed', 'failed', 'timed_out', 'skipped', 'cancelled', 'interrupted', 'waiting_for_human'];
+const TERMINAL = ['completed', 'failed', 'timed_out', 'skipped', 'cancelled', 'interrupted', 'parked'];
 
-// Deterministic jobs every test can trigger. Each prompt is a /bin/sh script.
-export const JOBS = {
-  // A routine that calls a tool, saves to memory, records a metric, and gets compacted.
+export const AGENTS = {
   'perf-check': {
     description: 'Checks p95 latency against baseline',
     script: `
@@ -29,7 +26,7 @@ if [ -n "\${FLEET_RESUME_SESSION_ID:-}" ]; then
   exit 0
 fi
 echo 'FLEET_TOOL={"id":"t1","name":"Bash","input":{"command":"curl -s localhost:8080/metrics | grep p95","description":"Read p95"}}'
-"${FLEET_BIN}" memory append "p95 baseline is 118ms" --job >/dev/null
+"${FLEET_BIN}" memory append "p95 baseline is 118ms" --agent >/dev/null
 "${FLEET_BIN}" metric record p95 118 --unit ms >/dev/null
 echo "FLEET_COMPACT"
 echo "FLEET_SUMMARY=p95 steady at 118ms, within baseline"`,
@@ -50,12 +47,10 @@ fi
 [ "$?" -eq 75 ] && exit 0
 exit 1`,
   },
-  // Runs for two minutes on its own instructions; answers a message straight away, reporting
-  // what its session briefing told it (earlier messages carried over, sessions running alongside).
-  // The assistant. Replies to each message, says whether its briefing carried a marker from
-  // memory, and continues the same session for a follow-up.
   'concierge': {
     description: 'Your assistant',
+    channel: 'telegram_default',
+    capabilities: ['dispatch_agents', 'manage_schedules', 'write_shared_memory'],
     script: `
 echo "FLEET_SESSION_ID=sess-concierge"
 if [ -n "\${FLEET_RESUME_SESSION_ID:-}" ]; then
@@ -65,14 +60,13 @@ fi
 marker=$(printf '%s' "\${FLEET_BRIEFING:-}" | grep -o 'MARKER-[A-Z][A-Z]*' | head -1)
 echo "FLEET_SUMMARY=heard: \${FLEET_MESSAGE:-nothing} | memory: \${marker:-none}"`,
   },
-  // Scheduled for 03:00 so it shows a real next departure but never fires during a test.
   'nightly': {
     description: 'Nightly dependency audit',
     schedule: '0 3 * * *',
     script: `echo "FLEET_SUMMARY=audited"`,
   },
   'long-haul': {
-    description: 'Long-running job used for live supervision',
+    description: 'Long-running agent used for live supervision',
     script: `
 if [ -n "\${FLEET_MESSAGE:-}" ]; then
   carried=$(printf '%s\\n' "\${FLEET_BRIEFING:-}" | grep -c '^you:')
@@ -86,7 +80,8 @@ echo "FLEET_SESSION_ID=sess-long"; echo "warming up"; sleep 120`,
   },
 };
 
-function jobFile(name, { description, script, schedule = null }) {
+function agentFile(name, { description, script, schedule = null, channel = null, capabilities = [] }) {
+  const capsYaml = capabilities.length ? `[${capabilities.join(', ')}]` : '[]';
   return `---
 name: ${name}
 description: ${description}
@@ -99,6 +94,9 @@ repo: null
 workspace: readonly
 delivery: report
 permissions: workspace-write
+handoff_default: null
+channel: ${channel || 'null'}
+capabilities: ${capsYaml}
 overlap: skip
 missed_schedule: coalesce
 notify: quiet
@@ -135,41 +133,53 @@ async function startDaemon(reuse) {
     throw new Error(`fleet binary not found at ${FLEET_BIN}; run \`cargo build\` (or \`make e2e\`) first`);
   }
   const home = reuse?.home || await mkdtemp(path.join(tmpdir(), 'fleet-e2e-'));
-  const jobsDir = path.join(home, 'jobs');
+  const agentsDir = path.join(home, 'agents');
   if (!reuse) {
-    await mkdir(jobsDir, { recursive: true });
-    for (const [name, def] of Object.entries(JOBS)) {
-      await writeFile(path.join(jobsDir, `${name}.md`), jobFile(name, def));
+    await mkdir(agentsDir, { recursive: true });
+    for (const [name, def] of Object.entries(AGENTS)) {
+      await writeFile(path.join(agentsDir, `${name}.md`), agentFile(name, def));
     }
   }
   const port = reuse?.port || await freePort();
+  const baseEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith('FLEET_')),
+  );
   const env = {
-    ...process.env,
-    HOME: home, // keep the daemon and its runs away from the real ~/.claude, ~/.config, etc.
+    ...baseEnv,
+    HOME: home,
     FLEET_HOME: home,
-    FLEET_JOBS_DIR: jobsDir,
-    FLEET_SOCKET: path.join(home, 'fleet.sock'),
+    FLEET_AGENTS_DIR: agentsDir,
+    FLEET_ADMIN_SOCKET: path.join(home, 'admin.sock'),
+    FLEET_AGENT_SOCKET: path.join(home, 'agent.sock'),
     FLEET_PORT: String(port),
     RUST_LOG: process.env.RUST_LOG || 'warn',
   };
-  delete env.FLEET_RUN_TOKEN;
   const proc = spawn(FLEET_BIN, ['daemon'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   proc.stdout.on('data', (d) => { log += d; });
   proc.stderr.on('data', (d) => { log += d; });
 
   const baseURL = `http://127.0.0.1:${port}`;
+  const tokenPath = path.join(home, 'web.token');
   const deadline = Date.now() + 10_000;
+  let token = '';
   for (;;) {
     if (proc.exitCode !== null) throw new Error(`fleet daemon exited early (${proc.exitCode}):\n${log}`);
     try {
-      const res = await fetch(`${baseURL}/api/overview`);
-      if (res.ok) break;
+      if (!token && existsSync(tokenPath)) {
+        token = (await readFile(tokenPath, 'utf8')).trim();
+      }
+      if (token) {
+        const res = await fetch(`${baseURL}/api/health`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        if (res.ok) break;
+      }
     } catch (_) { /* not listening yet */ }
     if (Date.now() > deadline) throw new Error(`fleet daemon never became ready:\n${log}`);
     await new Promise((r) => setTimeout(r, 40));
   }
-  return { home, port, baseURL, env, proc, log: () => log };
+  return { home, port, baseURL, token, env, proc, log: () => log };
 }
 
 async function killDaemon(d) {
@@ -191,25 +201,27 @@ class Fleet {
   constructor(daemon) {
     this.daemon = daemon;
     this.baseURL = daemon.baseURL;
+    this.token = daemon.token;
   }
 
-  /** Stop and start the daemon on the same port and home, as `make install` does. */
   async restart() {
     await killDaemon(this.daemon);
     const next = await startDaemon({ home: this.daemon.home, port: this.daemon.port });
     const log = this.daemon.log;
     Object.assign(this.daemon, next, { log: () => log() + next.log() });
+    this.token = next.token;
   }
 
-  /** Write a memory file through the API, as the Memory panel would. */
   async writeMemory(p, content) {
     return this.api('/api/memory/file', { method: 'PUT', body: { path: p, content } });
   }
 
   async api(p, { method = 'GET', body } = {}) {
+    const headers = { authorization: `Bearer ${this.token}` };
+    if (body) headers['content-type'] = 'application/json';
     const res = await fetch(this.baseURL + p, {
       method,
-      headers: body ? { 'content-type': 'application/json' } : undefined,
+      headers,
       body: body ? JSON.stringify(body) : undefined,
     });
     const text = await res.text();
@@ -217,39 +229,37 @@ class Fleet {
     return text ? JSON.parse(text) : null;
   }
 
-  /** Start a job through the API (setup shortcut; journeys that test triggering use the UI). */
-  async trigger(job) {
-    return this.api(`/api/jobs/${encodeURIComponent(job)}/run`, { method: 'POST', body: { calibration: false } });
+  async trigger(agent) {
+    return this.api(`/api/agents/${encodeURIComponent(agent)}/run`, { method: 'POST', body: {} });
   }
 
-  /** Poll the API until the run reaches one of `statuses` (default: any settled state). */
   async waitForRun(id, statuses = TERMINAL, timeoutMs = 10_000) {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const { run } = await this.api(`/api/runs/${encodeURIComponent(id)}`);
-      if (statuses.includes(run.status)) return run;
-      if (Date.now() > deadline) throw new Error(`run ${id} stuck in ${run.status}, wanted ${statuses.join('|')}`);
+      const { session: s } = await this.api(`/api/sessions/${encodeURIComponent(id)}`);
+      if (statuses.includes(s.status)) return s;
+      if (Date.now() > deadline) throw new Error(`session ${id} stuck in ${s.status}, wanted ${statuses.join('|')}`);
       await new Promise((r) => setTimeout(r, 50));
     }
   }
 
-  /** Trigger and wait in one step: returns the settled run. */
-  async runToEnd(job, statuses) {
-    const run = await this.trigger(job);
-    return this.waitForRun(run.id, statuses);
+  async runToEnd(agent, statuses) {
+    const s = await this.trigger(agent);
+    return this.waitForRun(s.id, statuses);
   }
 
-  /** Send a message to an agent as the dashboard would. */
   async message(agent, text, mode) {
-    return this.api(`/api/agents/${encodeURIComponent(agent)}/messages`, { method: 'POST', body: { text, mode } });
+    const resp = await this.api(`/api/agents/${encodeURIComponent(agent)}/messages`, { method: 'POST', body: { text, mode } });
+    return { ...resp, run_id: resp.session_id };
   }
 
   async pendingMessages() {
-    return (await this.api('/api/messages')).filter((m) => m.status === 'pending');
+    return this.api('/api/questions?pending=true');
   }
 }
 
 export const test = base.extend({
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright requires object destructuring for fixture arguments
   fleet: async ({}, use, testInfo) => {
     const daemon = await startDaemon();
     try {
@@ -261,15 +271,14 @@ export const test = base.extend({
       await stopDaemon(daemon);
     }
   },
-  // Every page starts on the isolated daemon; any uncaught error in any tab fails the test.
   page: async ({ page, context, fleet }, use) => {
     const errors = [];
     const watch = (p) => p.on('pageerror', (e) => errors.push(`${p.url()}: ${e.message}`));
     watch(page);
     context.on('page', watch);
-    await page.goto(fleet.baseURL + '/');
+    // Authenticate browser context through the real /auth?token=... cookie exchange.
+    await page.goto(`${fleet.baseURL}/auth?token=${encodeURIComponent(fleet.token)}`);
     await use(page);
-    // Close tabs before the daemon stops so open SSE streams don't stall its graceful shutdown.
     for (const p of context.pages()) await p.close();
     expect(errors, 'uncaught errors in the dashboard').toEqual([]);
   },
@@ -277,14 +286,10 @@ export const test = base.extend({
 
 export { expect };
 
-/** An agent's row on the roster. */
 export const agentRow = (page, name) => page.locator(`.agent-row[data-agent="${name}"]`);
-
-/** One session of the open agent's conversation. */
 export const session = (page, runId) => page.locator(`.session[data-run-id="${runId}"]`);
 
-/** Open an agent's page straight from its URL. */
 export async function openAgent(page, fleet, name, panel) {
-  await page.goto(`${fleet.baseURL}/#/agents/${encodeURIComponent(name)}${panel ? '/' + panel : ''}`);
+  await page.goto(`${fleet.baseURL}/#/agents/${encodeURIComponent(name)}${panel ? `/${panel}` : ''}`);
   await expect(page.locator('#agentName')).toHaveText(name);
 }

@@ -62,6 +62,7 @@ test.describe('Agent conversation', () => {
     await expect(s.locator('.output-block')).toContainText('warming up');
 
     await s.getByRole('button', { name: 'Stop' }).click();
+    await s.getByRole('button', { name: 'Confirm stop?' }).click();
     await expect(s.locator('.marker-live')).toHaveCount(0);
     await expect(s).toContainText('Stopped');
   });
@@ -161,7 +162,7 @@ test.describe('Agent conversation', () => {
     await expect(page).toHaveURL(/\/details$/);
     await expect(page.locator('#btnDetails')).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('m');
-    await expect(page.locator('.mem-block[data-path="jobs/perf-check.md"]')).toBeVisible();
+    await expect(page.locator('.mem-block[data-path="agents/perf-check.md"]')).toBeVisible();
     await expect(page.locator('#btnMemory')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#btnDetails')).toHaveAttribute('aria-pressed', 'false');
     await expect(page).toHaveURL(/\/memory$/);
@@ -173,7 +174,7 @@ test.describe('Agent conversation', () => {
 
   test('a link to an agent panel opens it directly', async ({ page, fleet }) => {
     await page.goto(`${fleet.baseURL}/#/agents/perf-check/memory`);
-    await expect(page.locator('.mem-block[data-path="jobs/perf-check.md"]')).toBeVisible();
+    await expect(page.locator('.mem-block[data-path="agents/perf-check.md"]')).toBeVisible();
     await page.goto(`${fleet.baseURL}/#/jobs/perf-check`);
     await expect(page).toHaveURL(/#\/agents\/perf-check(\/details)?$/);
     await expect(page.locator('#sidePanel')).toContainText('About perf-check');

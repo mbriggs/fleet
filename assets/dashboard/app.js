@@ -1,0 +1,291 @@
+import {
+  state, memState, reducedMotion, $, enc, esc, shortId, fmtSecs,
+  hasAnyUnsavedEdits, clearAllDirtyEdits, showToast,
+} from './state.js';
+import { api } from './api.js';
+import {
+  startStationClock, visibleRosterAgents, renderRoster, renderGates,
+  renderAnnouncement, updateTabSignals, refreshRoster, toggleNewAgent,
+} from './views/roster.js';
+import { openAgent, refreshAgent } from './views/conversation.js';
+import {
+  setPanel, saveDefinitionEditor, closeRawModal, openKbdModal, closeKbdModal,
+  loadMemoryPanel, saveMemoryPath, loadMemoryPage,
+} from './views/panels.js';
+
+// ---------- Routing ----------
+export function showView(view) {
+  const changed = state.view !== view;
+  state.view = view;
+  $('view-roster').classList.toggle('active', view === 'roster');
+  $('view-agent').classList.toggle('active', view === 'agent');
+  $('view-memory').classList.toggle('active', view === 'memory');
+  $('crumbAgents').classList.toggle('current', view === 'roster');
+  $('navMemory').classList.toggle('current', view === 'memory');
+  $('btnNewAgentTop').classList.toggle('hidden', view === 'roster');
+  $('crumbSep').classList.toggle('hidden', view !== 'agent');
+  $('crumbAgent').classList.toggle('hidden', view !== 'agent');
+  if (changed) startStationClock();
+}
+
+export function parseHash() {
+  const safeDecode = (seg) => {
+    try {
+      return decodeURIComponent(seg);
+    } catch {
+      return seg;
+    }
+  };
+  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(safeDecode);
+  if (parts[0] === 'agents' && parts[1]) return { view: 'agent', name: parts[1], panel: ['details', 'memory'].includes(parts[2]) ? parts[2] : null };
+  if (parts[0] === 'runs' && parts[1]) return { view: 'run', id: parts[1] };
+  if (parts[0] === 'jobs' && parts[1]) return { view: 'legacy-job', name: parts[1] };
+  if (parts[0] === 'memory') return { view: 'memory', path: parts.slice(1).join('/') || null };
+  return { view: 'roster' };
+}
+
+let lastAppliedHash = location.hash;
+export async function applyRoute() {
+  if (location.hash !== lastAppliedHash && hasAnyUnsavedEdits()) {
+    const leave = window.confirm('You have unsaved edits. Leave and discard them?');
+    if (!leave) {
+      history.replaceState(null, '', lastAppliedHash || '#/');
+      return;
+    }
+    clearAllDirtyEdits();
+  }
+  lastAppliedHash = location.hash;
+  const r = parseHash();
+  if (r.view === 'agent') return openAgent(r.name, r.panel);
+  if (r.view === 'legacy-job') { location.replace(`#/agents/${enc(r.name)}/details`); return; }
+  if (r.view === 'memory') {
+    state.agentName = null;
+    showView('memory');
+    if (r.path) memState.selected = r.path;
+    updateTabSignals();
+    return loadMemoryPage();
+  }
+  if (r.view === 'run') {
+    try {
+      const detail = await api(`/api/sessions/${enc(r.id)}`);
+      state.focusRun = detail.session.id;
+      location.replace(`#/agents/${enc(detail.session.agent_id)}`);
+    } catch (err) {
+      showToast(`Could not find session ${shortId(r.id)}: ${err.message}`, true);
+      location.replace('#/');
+    }
+    return;
+  }
+  state.agentName = null;
+  showView('roster');
+  renderRoster();
+  renderGates();
+  renderAnnouncement();
+  updateTabSignals();
+}
+window.addEventListener('hashchange', applyRoute);
+
+// ---------- Keyboard ----------
+const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+
+export function trapModalTab(container, e) {
+  if (e.key !== 'Tab') return;
+  const focusable = [...container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => el.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0], last = focusable[focusable.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+document.addEventListener('keydown', (e) => {
+  // Cmd/Ctrl+S saves active Definition or Memory editor
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+    if ($('defEditor')) { e.preventDefault(); saveDefinitionEditor(); return; }
+    const activeMem = document.activeElement?.dataset?.memText || [...state.memEditing][0];
+    if (activeMem) {
+      e.preventDefault();
+      const reload = state.view === 'memory' ? () => loadMemoryPage() : loadMemoryPanel;
+      saveMemoryPath(activeMem, reload);
+      return;
+    }
+  }
+
+  if (state.rawModal.open) {
+    if (e.key === 'Escape') { e.preventDefault(); closeRawModal(); return; }
+    trapModalTab($('rawModalSheet'), e);
+    return;
+  }
+  if (!$('kbdModalScrim').classList.contains('hidden')) {
+    if (e.key === 'Escape') { e.preventDefault(); closeKbdModal(); return; }
+    trapModalTab($('kbdModalScrim'), e);
+    return;
+  }
+  if (state.view === 'agent' && state.panel && window.matchMedia('(max-width: 1100px)').matches) {
+    trapModalTab($('sidePanel'), e);
+  }
+
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape') {
+    if (isTyping(document.activeElement)) { document.activeElement.blur(); return; }
+    if (state.view === 'agent' && state.panel) { setPanel(null); e.preventDefault(); return; }
+    if (!$('newAgentForm').classList.contains('hidden')) { toggleNewAgent(false); return; }
+    return;
+  }
+  if (isTyping(document.activeElement)) return;
+
+  if (e.key === '?') { e.preventDefault(); openKbdModal(document.activeElement); return; }
+  if (e.key === 'n') { e.preventDefault(); toggleNewAgent(true); return; }
+
+  if (state.view === 'roster') {
+    const list = visibleRosterAgents();
+    if (e.key === '/') {
+      e.preventDefault();
+      $('rosterSearch').classList.remove('hidden');
+      $('rosterSearch').focus();
+    } else if ((e.key === 'j' || e.key === 'ArrowDown') && list.length) {
+      e.preventDefault();
+      state.rosterIdx = Math.min(list.length - 1, state.rosterIdx + 1);
+      renderRoster();
+      $('rosterWrap').querySelector('.agent-row.is-kbd')?.scrollIntoView({ block: 'nearest' });
+    } else if ((e.key === 'k' || e.key === 'ArrowUp') && list.length) {
+      e.preventDefault();
+      state.rosterIdx = Math.max(0, state.rosterIdx - 1);
+      renderRoster();
+      $('rosterWrap').querySelector('.agent-row.is-kbd')?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && state.rosterIdx >= 0 && list[state.rosterIdx]) {
+      e.preventDefault();
+      location.hash = `#/agents/${enc(list[state.rosterIdx].name)}`;
+    }
+  } else if (state.view === 'agent') {
+    if (e.key === '/') { e.preventDefault(); $('composerInput').focus(); }
+    else if (e.key === 't') { $('toggleTools').click(); }
+    else if (e.key === 'd') { setPanel(state.panel === 'details' ? null : 'details'); }
+    else if (e.key === 'm') { setPanel(state.panel === 'memory' ? null : 'memory'); }
+  }
+});
+
+
+// ---------- Live updates ----------
+function pulseLiveDot() {
+  const dot = $('liveDot');
+  if (dot.classList.contains('offline') || reducedMotion.matches) return;
+  dot.classList.remove('pulse');
+  void dot.offsetWidth;
+  dot.classList.add('pulse');
+}
+
+let pendingRefresh = { roster: false, agent: false };
+
+export function scheduleRefresh(delay = 180, { roster = true, agent = true } = {}) {
+  pendingRefresh.roster = pendingRefresh.roster || roster;
+  pendingRefresh.agent = pendingRefresh.agent || agent;
+  clearTimeout(state.refreshTimer);
+  state.refreshTimer = setTimeout(async () => {
+    const need = { ...pendingRefresh };
+    pendingRefresh = { roster: false, agent: false };
+    try {
+      if (need.roster) await refreshRoster();
+      if (need.agent && state.view === 'agent') await refreshAgent();
+    } catch (err) {
+      console.warn('refresh failed', err);
+    }
+  }, delay);
+}
+
+function setLiveStatus(online) {
+  $('liveDot').classList.toggle('offline', !online);
+  $('liveText').textContent = online ? 'LIVE' : 'RECONNECTING';
+}
+
+const ROSTER_VISIBLE_KINDS = new Set([
+  'assistant', 'result', 'tool', 'user', 'answer', 'error', 'warning',
+]);
+
+function handleLiveEvent(data) {
+  pulseLiveDot();
+  let ev = null;
+  try { ev = JSON.parse(data); } catch (_) {}
+  if (!ev) {
+    scheduleRefresh(180, { roster: true, agent: true });
+    return;
+  }
+  if (ev.type === 'changed' && ev.scope === 'memory') {
+    if (state.view === 'memory') loadMemoryPage();
+    if (state.view === 'agent' && state.panel === 'memory') loadMemoryPanel();
+    return;
+  }
+  if (ev.type === 'session_output') {
+    const kind = ev.event?.kind;
+    if (kind === 'assistant_delta') return;
+    if (state.view === 'agent') {
+      if (ev.agent_id === state.agentName) {
+        scheduleRefresh(180, { roster: false, agent: true });
+      }
+      return;
+    }
+    if (state.view === 'roster' && ROSTER_VISIBLE_KINDS.has(kind)) {
+      scheduleRefresh(300, { roster: true, agent: false });
+    }
+    return;
+  }
+  if (
+    ev.type === 'session_updated' ||
+    ev.type === 'question_created' ||
+    ev.type === 'question_answered' ||
+    ev.type === 'notification_created'
+  ) {
+    const evAgent = ev.agent_id || ev.question?.agent_id || ev.notification?.agent_id || null;
+    const refreshAgentToo = state.view === 'agent' && (!evAgent || evAgent === state.agentName);
+    scheduleRefresh(120, { roster: true, agent: refreshAgentToo });
+    return;
+  }
+  scheduleRefresh(180, { roster: true, agent: state.view === 'agent' });
+}
+
+let liveSocket = null, liveRetry = 0, liveTimer = null;
+function connectLiveEvents() {
+  clearTimeout(liveTimer);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live`);
+  liveSocket = ws;
+  ws.onopen = () => {
+    liveRetry = 0;
+    setLiveStatus(true);
+    scheduleRefresh(0, { roster: true, agent: true });
+  };
+  ws.onmessage = (msg) => handleLiveEvent(msg.data);
+  ws.onclose = () => {
+    if (liveSocket !== ws) return;
+    setLiveStatus(false);
+    const delay = Math.min(10000, 300 * 2 ** liveRetry++);
+    liveTimer = setTimeout(connectLiveEvents, delay);
+  };
+  ws.onerror = () => ws.close();
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && liveSocket && liveSocket.readyState > 1) { liveRetry = 0; connectLiveEvents(); }
+});
+
+// Live 1s elapsed timer on active sessions + 60s relative time refresh on roster
+setInterval(() => {
+  if (document.hidden || state.view !== 'agent') return;
+  document.querySelectorAll('[data-elapsed-since]').forEach((el) => {
+    const ms = Number(el.dataset.elapsedSince);
+    if (ms > 0) el.textContent = fmtSecs(Math.max(0, Math.round((Date.now() - ms) / 1000)));
+  });
+}, 1000);
+
+setInterval(() => {
+  if (document.hidden) return;
+  if (state.view === 'roster') renderRoster();
+}, 60000);
+
+function bootstrap() {
+  refreshRoster().then(applyRoute).catch((err) => {
+    $('rosterWrap').innerHTML = `<div class="error-box" role="alert"><strong>The daemon did not answer.</strong> <span class="muted">${esc(err.message)}</span> <button class="btn btn-subtle btn-sm" type="button" id="btnRetryRoster">Try again</button></div>`;
+    $('btnRetryRoster')?.addEventListener('click', bootstrap);
+  });
+}
+
+startStationClock();
+bootstrap();
+connectLiveEvents();
