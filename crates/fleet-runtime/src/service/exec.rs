@@ -3,15 +3,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleet_core::agent::{DeliveryPolicy, NotifyPolicy, OverlapPolicy, ResolvedWorkspaceMode};
+use fleet_core::agent::{
+    AgentKind, DeliveryPolicy, NotifyPolicy, OverlapPolicy, ResolvedWorkspaceMode,
+};
 use fleet_core::briefing::{
-    BRIEFING_MESSAGES, BriefingInput, SessionWithEvents, build_briefing, conversation_lines,
+    BRIEFING_MESSAGES, BriefingInput, FleetAgentBriefingItem, RoutineBriefingItem,
+    SessionWithEvents, build_briefing, conversation_lines,
 };
 use fleet_core::caller::SessionAuth;
 use fleet_core::config::{FleetConfig, expand_tilde};
 use fleet_core::error::{FleetError, Result};
 use fleet_core::events::DomainEvent;
-use fleet_core::ids::{AgentId, QuestionId, RelMemoryPath, SessionId, is_dangerous_env_key};
+use fleet_core::ids::{
+    AgentId, QuestionId, RelMemoryPath, RoutineId, SessionId, is_dangerous_env_key,
+};
 use fleet_core::session::{
     ExecutionSnapshot, SessionEventKind, SessionRecord, SessionStatus, TriggerKind, UsageDelta,
 };
@@ -134,7 +139,11 @@ impl FleetService {
             matches!(session.trigger, TriggerKind::Message | TriggerKind::Handoff);
         let _queue_guard = if overlap == OverlapPolicy::Queue && !is_human_message {
             if let Some(guard) = self
-                .wait_for_queue_cancellable(&session.agent_id, &mut control_rx)
+                .wait_for_queue_cancellable(
+                    &session.agent_id,
+                    session.routine_id.as_ref(),
+                    &mut control_rx,
+                )
                 .await
             {
                 Some(guard)
@@ -191,9 +200,10 @@ impl FleetService {
     async fn wait_for_queue_cancellable(
         &self,
         agent_id: &AgentId,
+        routine_id: Option<&RoutineId>,
         control_rx: &mut watch::Receiver<ControlSignal>,
     ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-        let acquire = self.acquire_agent_queue_slot(agent_id);
+        let acquire = self.acquire_agent_queue_slot(agent_id, routine_id);
         tokio::pin!(acquire);
         loop {
             if matches!(*control_rx.borrow(), ControlSignal::Cancel) {
@@ -1159,6 +1169,7 @@ impl FleetService {
             .db
             .record_circuit_outcome(
                 agent_id.clone(),
+                snapshot.routine_id.clone(),
                 status,
                 snapshot.guardrails.max_consecutive_failures,
                 error.map(str::to_owned),
@@ -1169,8 +1180,12 @@ impl FleetService {
         };
 
         if res.newly_tripped {
+            let (target, kind) = match &snapshot.routine_id {
+                Some(rid) => (format!("{agent_id}:{rid}"), "Routine"),
+                None => (agent_id.to_string(), "Agent"),
+            };
             let msg = format!(
-                "Circuit breaker tripped for '{agent_id}' after {} consecutive failures (latest: {}). Agent auto-paused until unpaused.",
+                "Circuit breaker tripped for '{target}' after {} consecutive failures (latest: {}). {kind} auto-paused until unpaused.",
                 res.runtime.schedule_state.consecutive_failures(),
                 error.unwrap_or("unknown")
             );
@@ -1249,6 +1264,7 @@ impl FleetService {
         let notes_path = RelMemoryPath::for_agent(&session.agent_id);
         let agent_notes = self.memory.read_optional(&notes_path).await.ok().flatten();
         let shared_memory = self.memory.load_shared_context().await.ok();
+        let (routines, fleet_agents) = self.load_briefing_topology(&session.agent_id).await;
 
         let recent = self
             .db
@@ -1271,6 +1287,8 @@ impl FleetService {
             agent_notes_path: notes_path.as_str(),
             agent_notes: agent_notes.as_deref(),
             shared_memory: shared_memory.as_deref(),
+            routines: &routines,
+            fleet_agents: &fleet_agents,
             recent_sessions: &bundled,
         });
 
@@ -1339,6 +1357,59 @@ impl FleetService {
         events_map
     }
 
+    async fn load_briefing_topology(
+        &self,
+        agent_id: &AgentId,
+    ) -> (Vec<RoutineBriefingItem>, Vec<FleetAgentBriefingItem>) {
+        let Ok(agent) = self.agents.get(agent_id).await else {
+            return (Vec::new(), Vec::new());
+        };
+        let rt_map = self
+            .db
+            .list_routine_runtimes_for_agent(agent_id.clone())
+            .await
+            .unwrap_or_default();
+        let routines: Vec<RoutineBriefingItem> = agent
+            .routines
+            .iter()
+            .map(|r| {
+                let state = rt_map.get(&r.meta.name).map(|rt| &rt.schedule_state);
+                RoutineBriefingItem {
+                    name: r.meta.name.clone(),
+                    description: r.meta.description.clone(),
+                    schedule: r.meta.schedule.clone(),
+                    paused: state.is_some_and(fleet_core::agent::ScheduleState::is_paused),
+                    circuit_tripped: state
+                        .is_some_and(fleet_core::agent::ScheduleState::is_circuit_tripped),
+                }
+            })
+            .collect();
+
+        let fleet_agents = if agent.meta.kind() == AgentKind::Ops {
+            self.list_agent_summaries()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|s| &s.agent.meta.name != agent_id)
+                .map(|s| FleetAgentBriefingItem {
+                    name: s.agent.meta.name,
+                    kind: s.kind,
+                    repo: s.agent.meta.repo,
+                    routines: s
+                        .routines
+                        .into_iter()
+                        .map(|r| r.routine.meta.name)
+                        .collect(),
+                    running_sessions: s.running,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        (routines, fleet_agents)
+    }
+
     fn build_base_runtime_context(
         agent_id: &AgentId,
         snap: &ExecutionSnapshot,
@@ -1357,9 +1428,13 @@ impl FleetService {
             Some(b) => format!("Workspace: isolated worktree lane on branch '{b}'."),
             None => format!("Workspace mode: {}.", lease.effective_mode),
         };
+        let routine_line = match &snap.routine_id {
+            Some(rid) => format!("Active routine: `{rid}`.\n"),
+            None => String::new(),
+        };
         format!(
             "You are running inside `fleet` as the `{agent_id}` agent.\n\
-             {lane_hint}\n\
+             {routine_line}{lane_hint}\n\
              {delivery_hint}\n\
              Your own notes live in `memory/agents/{agent_id}.md`.\n\
              Always store durable facts, cursors, and decisions via `fleet memory append \"<note>\" [--agent|--long-term|--daily]` rather than harness-native memory.\n\n\
@@ -1367,6 +1442,8 @@ impl FleetService {
              - `fleet ask \"<question>\" [--option A --option B]` — ask the human when judgment is required; if it prints PARKED (exit 75), end your turn immediately.\n\
              - `fleet notify \"<message>\"` — send an async update on actionable findings.\n\
              - `fleet memory show|append|search ...` — read, append, or search Markdown memory.\n\
+             - `fleet routine list|init|show|edit|delete ...` — manage routine definitions.\n\
+             - `fleet run|pause|unpause <agent>[:<routine>]` — trigger, pause, or resume routines.\n\
              - `fleet metric record <name> <value> [--unit <unit>]` — record time-series metrics.\n\
              - `fleet artifact add <kind> <label> <url-or-path>` — attach PR URLs or reports."
         )
@@ -1458,6 +1535,9 @@ impl FleetService {
         );
         env.insert("FLEET_RUN_ID".to_owned(), session_id.as_str().to_owned());
         env.insert("FLEET_AGENT_ID".to_owned(), agent_id.as_str().to_owned());
+        if let Some(rid) = &snap.routine_id {
+            env.insert("FLEET_ROUTINE_ID".to_owned(), rid.as_str().to_owned());
+        }
         env.insert("FLEET_RUN_TOKEN".to_owned(), run_token.to_owned());
         Ok(env)
     }
@@ -1637,7 +1717,7 @@ mod tests {
     fn sample_snap(max_turns: Option<u32>, max_budget_usd: Option<f64>) -> ExecutionSnapshot {
         let mut def = build_template_agent(
             AgentId::new("demo").unwrap(),
-            AgentTemplate::Default,
+            AgentTemplate::Workspace,
             HarnessKind::Claude,
             None,
             None,

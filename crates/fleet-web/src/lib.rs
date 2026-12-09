@@ -16,6 +16,36 @@ use tokio_util::sync::CancellationToken;
 
 pub use auth::{SESSION_COOKIE_NAME, UdsPeerInfo, WebAuthConfig};
 
+/// Shared routine management routes mounted on both operator and agent routers
+/// (authorization is enforced per caller inside `FleetService`).
+fn routine_api_routes() -> Router<Arc<FleetService>> {
+    Router::new()
+        .route(
+            "/api/agents/{name}/routines",
+            get(handlers::api_list_routines).post(handlers::api_create_routine),
+        )
+        .route(
+            "/api/agents/{name}/routines/{routine}",
+            delete(handlers::api_delete_routine),
+        )
+        .route(
+            "/api/agents/{name}/routines/{routine}/source",
+            get(handlers::api_get_routine_source).put(handlers::api_put_routine_source),
+        )
+        .route(
+            "/api/agents/{name}/routines/{routine}/run",
+            post(handlers::api_trigger_routine),
+        )
+        .route(
+            "/api/agents/{name}/routines/{routine}/pause",
+            post(handlers::api_pause_routine),
+        )
+        .route(
+            "/api/agents/{name}/routines/{routine}/unpause",
+            post(handlers::api_unpause_routine),
+        )
+}
+
 /// Full operator API routes (mounted on `admin.sock` and behind web token auth on TCP).
 fn operator_api_routes(service: Arc<FleetService>) -> Router {
     Router::new()
@@ -57,6 +87,7 @@ fn operator_api_routes(service: Arc<FleetService>) -> Router {
             "/api/agents/{name}/source",
             get(handlers::api_get_agent_source).put(handlers::api_put_agent_source),
         )
+        .merge(routine_api_routes())
         .route("/api/sessions", get(handlers::api_list_sessions))
         .route("/api/sessions/{id}", get(handlers::api_get_session))
         .route("/api/sessions/{id}/raw", get(handlers::api_session_raw_log))
@@ -106,6 +137,7 @@ fn agent_api_routes(service: Arc<FleetService>) -> Router {
     let auth_state = Arc::clone(&service);
     Router::new()
         .route("/api/agents", get(handlers::api_list_agents))
+        .route("/api/agents/{name}", get(handlers::api_get_agent))
         .route("/api/agents/{name}/run", post(handlers::api_trigger_agent))
         .route(
             "/api/agents/{name}/messages",
@@ -116,8 +148,10 @@ fn agent_api_routes(service: Arc<FleetService>) -> Router {
             "/api/agents/{name}/unpause",
             post(handlers::api_unpause_agent),
         )
+        .merge(routine_api_routes())
         .route("/api/sessions", get(handlers::api_list_sessions))
         .route("/api/sessions/{id}", get(handlers::api_get_session))
+        .route("/api/sessions/{id}/raw", get(handlers::api_session_raw_log))
         .route("/api/questions", get(handlers::api_list_questions))
         .route("/api/questions/ask", post(handlers::api_ask))
         .route("/api/notify", post(handlers::api_notify))

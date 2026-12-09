@@ -43,15 +43,20 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Manage agents (`agents/*.md`).
+    /// Manage agents (`agents/<name>/agent.md`).
     #[command(alias = "job")]
     Agent {
         #[command(subcommand)]
         cmd: AgentCmd,
     },
-    /// Trigger an agent run.
+    /// Manage named routines owned by an agent (`agents/<name>/routines/<routine>.md`).
+    Routine {
+        #[command(subcommand)]
+        cmd: RoutineCmd,
+    },
+    /// Trigger an agent or routine run (`<agent>` or `<agent>:<routine>`).
     Run {
-        agent: String,
+        target: String,
         #[arg(long)]
         prompt: Option<String>,
         #[arg(long)]
@@ -61,8 +66,12 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Pause an agent (master switch across its routines) or a single routine (`<agent>[:<routine>]`).
+    Pause { target: String },
+    /// Unpause an agent or routine (`<agent>[:<routine>]`).
+    Unpause { target: String },
     /// Send a message or handoff to an agent.
-    #[command(alias = "handoff")]
+    #[command(visible_alias = "send", alias = "handoff")]
     Message {
         agent: String,
         text: String,
@@ -184,7 +193,7 @@ pub enum AgentCmd {
     },
     Init {
         name: String,
-        #[arg(long, default_value = "default")]
+        #[arg(long, default_value = "workspace")]
         template: String,
         #[arg(long)]
         harness: Option<String>,
@@ -200,12 +209,6 @@ pub enum AgentCmd {
     Show {
         name: String,
     },
-    Pause {
-        name: String,
-    },
-    Unpause {
-        name: String,
-    },
     Calibrate {
         name: String,
         #[arg(long)]
@@ -216,6 +219,46 @@ pub enum AgentCmd {
     Delete {
         name: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RoutineCmd {
+    /// List routines (omit agent inside a session to list your own; operator omits to list all).
+    List {
+        agent: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a routine (`<agent>:<routine>`, or `<routine>` inside an active session).
+    Init {
+        /// Target routine (`<agent>:<routine>`, or `<routine>` inside an active session).
+        target: String,
+        #[arg(long, default_value = "default")]
+        template: String,
+        #[arg(long)]
+        schedule: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        instructions: Option<String>,
+        /// Read routine body instructions from stdin.
+        #[arg(long)]
+        instructions_stdin: bool,
+    },
+    /// Print raw Markdown source of a routine (`<agent>:<routine>`, or `<routine>` inside a session).
+    Show { target: String },
+    /// Replace a routine's raw Markdown source from `--stdin` or `--file`.
+    Edit {
+        target: String,
+        /// Read updated Markdown source (frontmatter + body) from stdin.
+        #[arg(long)]
+        stdin: bool,
+        /// Read updated Markdown source (frontmatter + body) from a file.
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Delete a routine (`<agent>:<routine>`, or `<routine>` inside a session).
+    Delete { target: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -292,7 +335,8 @@ pub enum ArtifactCmd {
 #[derive(Debug, Subcommand)]
 pub enum ScheduleCmd {
     Add {
-        agent: String,
+        /// Target agent or routine (`<agent>` or `<agent>:<routine>`).
+        target: String,
         #[arg(long)]
         at: String,
         #[arg(long)]

@@ -105,7 +105,7 @@ async fn dispatch_command(cmd: Commands, client: &UdsClient, paths: &FleetPaths)
             execute_doctor(paths, verbosity, OutputFormat::from_json_flag(json)).await
         }
         Commands::Run {
-            agent,
+            target,
             prompt,
             calibrate,
             wait,
@@ -118,7 +118,7 @@ async fn dispatch_command(cmd: Commands, client: &UdsClient, paths: &FleetPaths)
             };
             handlers::handle_run(
                 client,
-                agent,
+                target,
                 prompt,
                 trigger,
                 WaitMode::from_wait_flag(wait),
@@ -127,6 +127,8 @@ async fn dispatch_command(cmd: Commands, client: &UdsClient, paths: &FleetPaths)
             .await
             .map(|()| 0)
         }
+        Commands::Pause { target } => handlers::handle_pause(client, &target).await.map(|()| 0),
+        Commands::Unpause { target } => handlers::handle_unpause(client, &target).await.map(|()| 0),
         Commands::Message {
             agent,
             text,
@@ -231,6 +233,7 @@ async fn dispatch_command(cmd: Commands, client: &UdsClient, paths: &FleetPaths)
                 .map(|()| 0)
         }
         Commands::Agent { cmd } => handlers::handle_agent(client, cmd).await.map(|()| 0),
+        Commands::Routine { cmd } => handlers::handle_routine(client, cmd).await.map(|()| 0),
         Commands::Memory { cmd } => handlers::handle_memory(client, cmd).await.map(|()| 0),
         Commands::Metric { cmd } => handlers::handle_metric(client, cmd).await.map(|()| 0),
         Commands::Artifact { cmd } => handlers::handle_artifact(client, cmd).await.map(|()| 0),

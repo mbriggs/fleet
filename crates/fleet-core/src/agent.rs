@@ -3,15 +3,16 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use strum::{Display, EnumString, IntoStaticStr};
 
 use crate::error::{FleetError, Result};
-use crate::ids::{AgentId, SecretKey, is_dangerous_env_key};
+use crate::ids::{AgentId, RoutineId, SecretKey, is_dangerous_env_key};
+use crate::routine::RoutineDef;
 use crate::session::SessionRecord;
 
-const MAX_AGENT_FILE_BYTES: usize = 256 * 1024;
-const MAX_FRONTMATTER_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_AGENT_FILE_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_FRONTMATTER_BYTES: usize = 64 * 1024;
 const MAX_TIMEOUT_SECS: u64 = 86_400;
 const MAX_ASK_PARK_GRACE_SECS: u64 = 3_600;
 const MAX_CRON_EXPR_LEN: usize = 128;
@@ -303,9 +304,8 @@ pub enum AgentCapability {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentKind {
-    Concierge,
-    Routine,
-    Repo,
+    Ops,
+    Workspace,
 }
 
 /// Operational guardrails for an agent.
@@ -351,16 +351,12 @@ impl Default for Guardrails {
     }
 }
 
-/// YAML frontmatter of `agents/<name>.md`.
+/// YAML frontmatter of `agents/<name>/agent.md`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentMeta {
     pub name: AgentId,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub schedule: Option<String>,
     #[serde(default)]
     pub harness: HarnessKind,
     #[serde(default)]
@@ -384,8 +380,6 @@ pub struct AgentMeta {
     #[serde(default)]
     pub overlap: OverlapPolicy,
     #[serde(default)]
-    pub missed_schedule: MissedSchedulePolicy,
-    #[serde(default)]
     pub notify: NotifyPolicy,
     #[serde(default)]
     pub pre_check: Option<String>,
@@ -405,53 +399,19 @@ impl AgentMeta {
     /// Derive the user-facing agent kind from its capabilities/config.
     #[must_use]
     pub fn kind(&self) -> AgentKind {
-        if self.channel == Some(ChannelBinding::TelegramDefault) {
-            AgentKind::Concierge
-        } else if self.repo.is_some() && self.schedule.is_none() && self.handoff_default.is_some() {
-            AgentKind::Repo
+        if self.channel == Some(ChannelBinding::TelegramDefault)
+            || self.capabilities.contains(&AgentCapability::DispatchAgents)
+        {
+            AgentKind::Ops
         } else {
-            AgentKind::Routine
+            AgentKind::Workspace
         }
     }
 
     pub fn validate(&self) -> Result<()> {
-        if let Some(expr) = &self.schedule {
-            validate_cron(expr)?;
-        }
-        if let Some(budget) = self.guardrails.max_budget_usd
-            && (!budget.is_finite() || budget <= 0.0)
-        {
-            return Err(FleetError::InvalidInput(
-                "guardrails.max_budget_usd must be a positive finite number".to_owned(),
-            ));
-        }
-        if self.guardrails.timeout_secs == 0 || self.guardrails.timeout_secs > MAX_TIMEOUT_SECS {
-            return Err(FleetError::InvalidInput(format!(
-                "guardrails.timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}"
-            )));
-        }
-        if self.guardrails.ask_park_grace_secs > MAX_ASK_PARK_GRACE_SECS {
-            return Err(FleetError::InvalidInput(format!(
-                "guardrails.ask_park_grace_secs must be at most {MAX_ASK_PARK_GRACE_SECS}"
-            )));
-        }
-        for (field, val) in [
-            ("model", self.model.as_deref()),
-            ("effort", self.effort.as_deref()),
-        ] {
-            if let Some(v) = val {
-                let t = v.trim();
-                if t.is_empty()
-                    || t.starts_with('-')
-                    || t.len() > 128
-                    || t.chars().any(|c| c.is_control() || c.is_whitespace())
-                {
-                    return Err(FleetError::InvalidInput(format!(
-                        "invalid {field} value '{v}'"
-                    )));
-                }
-            }
-        }
+        validate_guardrails(&self.guardrails)?;
+        validate_opt_token("model", self.model.as_deref())?;
+        validate_opt_token("effort", self.effort.as_deref())?;
         if let Some(repo) = &self.repo
             && (repo.contains('\0') || repo.chars().any(char::is_control))
         {
@@ -466,7 +426,44 @@ impl AgentMeta {
     }
 }
 
-fn validate_env_entry(key: &str, value: &str) -> Result<()> {
+pub(crate) fn validate_guardrails(guardrails: &Guardrails) -> Result<()> {
+    if let Some(budget) = guardrails.max_budget_usd
+        && (!budget.is_finite() || budget <= 0.0)
+    {
+        return Err(FleetError::InvalidInput(
+            "guardrails.max_budget_usd must be a positive finite number".to_owned(),
+        ));
+    }
+    if guardrails.timeout_secs == 0 || guardrails.timeout_secs > MAX_TIMEOUT_SECS {
+        return Err(FleetError::InvalidInput(format!(
+            "guardrails.timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}"
+        )));
+    }
+    if guardrails.ask_park_grace_secs > MAX_ASK_PARK_GRACE_SECS {
+        return Err(FleetError::InvalidInput(format!(
+            "guardrails.ask_park_grace_secs must be at most {MAX_ASK_PARK_GRACE_SECS}"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_opt_token(field: &str, val: Option<&str>) -> Result<()> {
+    if let Some(v) = val {
+        let t = v.trim();
+        if t.is_empty()
+            || t.starts_with('-')
+            || t.len() > 128
+            || t.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(FleetError::InvalidInput(format!(
+                "invalid {field} value '{v}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_env_entry(key: &str, value: &str) -> Result<()> {
     let mut chars = key.chars();
     let Some(first) = chars.next() else {
         return Err(FleetError::InvalidInput(
@@ -494,12 +491,27 @@ fn validate_env_entry(key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Complete parsed agent definition (`agents/<name>.md`).
+/// Complete parsed agent definition (`agents/<name>/agent.md`)
+/// together with any named routines under `agents/<name>/routines/<routine>.md`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentDef {
     pub meta: AgentMeta,
     pub instructions: String,
     pub source_path: PathBuf,
+    #[serde(default)]
+    pub routines: Vec<RoutineDef>,
+}
+
+impl AgentDef {
+    #[must_use]
+    pub fn routine(&self, id: &RoutineId) -> Option<&RoutineDef> {
+        self.routines.iter().find(|r| &r.meta.name == id)
+    }
+
+    #[must_use]
+    pub fn has_routines(&self) -> bool {
+        !self.routines.is_empty()
+    }
 }
 
 /// Explicit operator pause/unpause command (avoids boolean parameters).
@@ -568,10 +580,12 @@ impl ScheduleState {
     }
 }
 
-/// Per-agent operational runtime row in SQLite.
+/// Unified schedule/pause/circuit-breaker runtime row in SQLite (`schedule_runtime`).
+/// `routine_id = None` represents the agent-level master pause switch; `Some(rid)` tracks one routine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentRuntimeState {
+pub struct RuntimeState {
     pub agent_id: AgentId,
+    pub routine_id: Option<RoutineId>,
     pub schedule_state: ScheduleState,
     pub last_scheduled_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
@@ -594,27 +608,20 @@ pub struct CalibrationSuggestion {
 #[strum(serialize_all = "kebab-case", ascii_case_insensitive)]
 pub enum AgentTemplate {
     #[default]
-    #[strum(serialize = "default", serialize = "basic")]
-    Default,
-    #[strum(serialize = "issue-triage", serialize = "triage")]
-    IssueTriage,
-    #[strum(serialize = "perf-monitor", serialize = "perf")]
-    PerfMonitor,
-    #[strum(serialize = "infra-monitor", serialize = "infra")]
-    InfraMonitor,
-    #[strum(serialize = "retro", serialize = "retrospective")]
-    Retro,
-    #[strum(serialize = "concierge", serialize = "assistant")]
-    Concierge,
-    #[strum(serialize = "repo", serialize = "workspace")]
-    Repo,
+    Workspace,
+    Home,
+    Ops,
 }
 
-/// Parse an `agents/<slug>.md` document (YAML frontmatter delimited by `---` + Markdown body).
-pub fn parse_agent_markdown(raw: &str, source_path: &Path) -> Result<AgentDef> {
+/// Parse a YAML-frontmatter Markdown document with shared size, delimiter, and alias guards.
+pub(crate) fn parse_frontmatter<T: DeserializeOwned>(
+    raw: &str,
+    source_path: &Path,
+    kind_label: &str,
+) -> Result<(T, String)> {
     if raw.len() > MAX_AGENT_FILE_BYTES {
         return Err(FleetError::Config(format!(
-            "{}: agent file exceeds maximum size of {MAX_AGENT_FILE_BYTES} bytes",
+            "{}: {kind_label} file exceeds maximum size of {MAX_AGENT_FILE_BYTES} bytes",
             source_path.display()
         )));
     }
@@ -638,29 +645,66 @@ pub fn parse_agent_markdown(raw: &str, source_path: &Path) -> Result<AgentDef> {
     }
     reject_yaml_aliases(frontmatter, source_path)?;
 
-    let meta: AgentMeta = serde_yaml_ng::from_str(frontmatter).map_err(|err| {
+    let meta: T = serde_yaml_ng::from_str(frontmatter).map_err(|err| {
         FleetError::Config(format!(
             "{}: invalid YAML frontmatter: {err}",
             source_path.display()
         ))
     })?;
+    Ok((meta, body.trim().to_owned()))
+}
+
+/// Render a serializable frontmatter struct and Markdown body deterministically.
+pub(crate) fn render_frontmatter<T: Serialize>(
+    meta: &T,
+    instructions: &str,
+    kind_label: &str,
+) -> Result<String> {
+    let yaml = serde_yaml_ng::to_string(meta).map_err(|err| {
+        FleetError::Config(format!("serializing {kind_label} frontmatter: {err}"))
+    })?;
+    let mut out = String::with_capacity(yaml.len() + instructions.len() + 16);
+    out.push_str("---\n");
+    out.push_str(&yaml);
+    if !yaml.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("---\n\n");
+    out.push_str(instructions.trim());
+    out.push('\n');
+    Ok(out)
+}
+
+/// Parse an `agents/<name>/agent.md` document (YAML frontmatter delimited by `---` + Markdown body).
+pub fn parse_agent_markdown(raw: &str, source_path: &Path) -> Result<AgentDef> {
+    let (meta, instructions): (AgentMeta, String) = parse_frontmatter(raw, source_path, "agent")?;
     meta.validate()?;
 
-    let Some(stem) = source_path.file_stem().and_then(|s| s.to_str()) else {
+    let file_name = source_path.file_name().and_then(|s| s.to_str());
+    let parent_name = source_path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str());
+    if file_name != Some("agent.md") {
         return Err(FleetError::Config(format!(
-            "{}: agent filename must be valid UTF-8",
+            "{}: agent definition must be named 'agent.md'",
+            source_path.display()
+        )));
+    }
+    let Some(expected_name) = parent_name else {
+        return Err(FleetError::Config(format!(
+            "{}: agent directory must be valid UTF-8",
             source_path.display()
         )));
     };
-    if stem != meta.name.as_str() {
+    if expected_name != meta.name.as_str() {
         return Err(FleetError::Config(format!(
-            "{}: filename stem '{stem}' does not match frontmatter name '{}'",
+            "{}: agent directory '{expected_name}' does not match frontmatter name '{}'",
             source_path.display(),
             meta.name
         )));
     }
 
-    let instructions = body.trim().to_owned();
     if meta.harness == HarnessKind::Script && instructions.is_empty() {
         return Err(FleetError::Config(format!(
             "{}: script harness requires non-empty instructions",
@@ -672,12 +716,13 @@ pub fn parse_agent_markdown(raw: &str, source_path: &Path) -> Result<AgentDef> {
         meta,
         instructions,
         source_path: source_path.to_path_buf(),
+        routines: Vec::new(),
     })
 }
 
 /// Reject YAML anchors (`&name`) and aliases (`*name`) in frontmatter to prevent
 /// exponential alias-expansion (Billion Laughs) `DoS` in `serde_yaml_ng`.
-fn reject_yaml_aliases(frontmatter: &str, source_path: &Path) -> Result<()> {
+pub(crate) fn reject_yaml_aliases(frontmatter: &str, source_path: &Path) -> Result<()> {
     for line in frontmatter.lines() {
         let stripped = line.trim();
         if stripped.is_empty() || stripped.starts_with('#') {
@@ -736,7 +781,10 @@ fn reject_yaml_aliases(frontmatter: &str, source_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn split_frontmatter<'a>(rest: &'a str, source_path: &Path) -> Result<(&'a str, &'a str)> {
+pub(crate) fn split_frontmatter<'a>(
+    rest: &'a str,
+    source_path: &Path,
+) -> Result<(&'a str, &'a str)> {
     let mut offset = 0usize;
     for line in rest.split_inclusive('\n') {
         let stripped = line.trim_end_matches(['\r', '\n']);
@@ -756,18 +804,7 @@ fn split_frontmatter<'a>(rest: &'a str, source_path: &Path) -> Result<(&'a str, 
 /// Render an [`AgentDef`] back into deterministic YAML frontmatter + Markdown body.
 pub fn render_agent_markdown(agent: &AgentDef) -> Result<String> {
     agent.meta.validate()?;
-    let yaml = serde_yaml_ng::to_string(&agent.meta)
-        .map_err(|err| FleetError::Config(format!("serializing agent frontmatter: {err}")))?;
-    let mut out = String::with_capacity(yaml.len() + agent.instructions.len() + 16);
-    out.push_str("---\n");
-    out.push_str(&yaml);
-    if !yaml.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str("---\n\n");
-    out.push_str(agent.instructions.trim());
-    out.push('\n');
-    Ok(out)
+    render_frontmatter(&agent.meta, &agent.instructions, "agent")
 }
 
 /// Build a draft [`AgentDef`] from a built-in template.
@@ -780,12 +817,10 @@ pub fn build_template_agent(
     description: Option<String>,
     agents_dir: &Path,
 ) -> AgentDef {
-    let source_path = agents_dir.join(format!("{}.md", name.as_str()));
+    let source_path = agents_dir.join(name.as_str()).join("agent.md");
     let mut meta = AgentMeta {
         name,
         description: description.unwrap_or_default(),
-        enabled: false,
-        schedule: None,
         harness,
         model: None,
         effort: None,
@@ -796,8 +831,7 @@ pub fn build_template_agent(
         handoff_default: None,
         channel: None,
         capabilities: Vec::new(),
-        overlap: OverlapPolicy::Skip,
-        missed_schedule: MissedSchedulePolicy::Coalesce,
+        overlap: OverlapPolicy::Allow,
         notify: NotifyPolicy::Quiet,
         pre_check: None,
         post_check: None,
@@ -812,93 +846,66 @@ pub fn build_template_agent(
         meta,
         instructions: instructions.to_owned(),
         source_path,
+        routines: Vec::new(),
     }
 }
 
 fn apply_template(meta: &mut AgentMeta, template: AgentTemplate) -> &'static str {
     match template {
-        AgentTemplate::Default => {
+        AgentTemplate::Workspace => {
             if meta.description.is_empty() {
-                "Custom fleet agent".clone_into(&mut meta.description);
-            }
-            "Describe what this agent checks or automates.\n\n\
-             Stay quiet on healthy no-ops. Use `fleet ask` if human judgment is required."
-        }
-        AgentTemplate::IssueTriage => {
-            if meta.description.is_empty() {
-                "Triage new GitHub issues and implement decision-free fixes"
+                "Workspace dispatch agent for interactive work and routines"
                     .clone_into(&mut meta.description);
             }
-            meta.schedule = Some("0 */4 * * *".to_owned());
             meta.delivery = DeliveryPolicy::Pr;
-            "Inspect newly opened GitHub issues in this repository.\n\n\
-             - For clear, decision-free fixes, implement in the isolated lane and open a PR.\n\
-             - Call `fleet ask` before changing public APIs or making product tradeoffs.\n\
-             - Record triaged issue IDs in `fleet memory append --agent`."
+            meta.handoff_default = Some(HandoffMode::Send);
+            meta.overlap = OverlapPolicy::Allow;
+            meta.notify = NotifyPolicy::Always;
+            "You are the dispatch agent for this workspace.\n\n\
+             You handle interactive requests (`send`, `ask`, `design`) and share memory with all\n\
+             routines running under this workspace.\n\
+             - Honor the requested handoff mode (`send`, `ask`, or `design`).\n\
+             - Keep durable workspace facts in `fleet memory append --agent`.\n\
+             - Manage recurring routines with `fleet routine list|init|show|edit|delete` and `fleet run|pause|unpause`.\n\
+             - Report clearly when finished."
         }
-        AgentTemplate::PerfMonitor => {
+        AgentTemplate::Home => {
             if meta.description.is_empty() {
-                "Monitor performance metrics and flag regressions"
+                "Personal catch-all workspace for notes, research, and cross-project tasks"
                     .clone_into(&mut meta.description);
             }
-            meta.schedule = Some("0 7 * * *".to_owned());
-            meta.workspace = WorkspacePolicy::Readonly;
-            meta.delivery = DeliveryPolicy::Report;
-            "Run the repository's benchmark or performance checks and record key numbers with\n\
-             `fleet metric record <name> <value> --unit <unit>`.\n\n\
-             Stay quiet when metrics are within baseline; call `fleet notify` on regressions."
+            meta.workspace = WorkspacePolicy::Main;
+            meta.delivery = DeliveryPolicy::Main;
+            meta.handoff_default = Some(HandoffMode::Send);
+            meta.overlap = OverlapPolicy::Allow;
+            meta.notify = NotifyPolicy::Always;
+            "You are the `home` workspace agent for notes, research, and general tasks that do not\n\
+             belong to a single project repository.\n\n\
+             - Organize notes and research clearly inside this workspace.\n\
+             - Keep durable personal context in `fleet memory append --agent`.\n\
+             - Manage recurring home routines with `fleet routine ...`."
         }
-        AgentTemplate::InfraMonitor => {
+        AgentTemplate::Ops => {
             if meta.description.is_empty() {
-                "Check infrastructure health and surface actionable issues"
+                "Fleet operations coordinator (dashboard & Telegram)"
                     .clone_into(&mut meta.description);
             }
-            meta.schedule = Some("0 */6 * * *".to_owned());
             meta.workspace = WorkspacePolicy::Readonly;
             meta.delivery = DeliveryPolicy::Report;
-            "Inspect system and service health.\n\n\
-             Record telemetry with `fleet metric record` and notify only on actionable degradation."
-        }
-        AgentTemplate::Retro => {
-            if meta.description.is_empty() {
-                "Weekly retrospective analyzing recent fleet sessions"
-                    .clone_into(&mut meta.description);
-            }
-            meta.schedule = Some("0 10 * * SUN".to_owned());
-            meta.workspace = WorkspacePolicy::Readonly;
-            meta.delivery = DeliveryPolicy::Report;
-            "Review recent sessions and pending/answered questions across agents.\n\n\
-             Identify recurring failures, timeouts, and guardrail outliers, and propose concrete\n\
-             improvements to agent instructions or pre-checks."
-        }
-        AgentTemplate::Concierge => {
-            if meta.description.is_empty() {
-                "Personal fleet assistant (dashboard & Telegram)".clone_into(&mut meta.description);
-            }
-            meta.enabled = true;
-            meta.workspace = WorkspacePolicy::Readonly;
-            meta.delivery = DeliveryPolicy::Report;
+            meta.overlap = OverlapPolicy::Queue;
             meta.channel = Some(ChannelBinding::TelegramDefault);
             meta.capabilities = vec![
                 AgentCapability::DispatchAgents,
                 AgentCapability::ManageSchedules,
                 AgentCapability::WriteSharedMemory,
             ];
-            "You are the operator's personal fleet concierge.\n\n\
-             Be concise, helpful, and proactive. Remember durable preferences with\n\
-             `fleet memory append --long-term` and dispatch repo agents when asked."
-        }
-        AgentTemplate::Repo => {
-            if meta.description.is_empty() {
-                "Repository agent for interactive handoffs".clone_into(&mut meta.description);
-            }
-            meta.enabled = true;
-            meta.delivery = DeliveryPolicy::Pr;
-            meta.handoff_default = Some(HandoffMode::Send);
-            meta.notify = NotifyPolicy::Always;
-            "You are the dedicated agent for this repository.\n\n\
-             Honor the requested handoff mode (`send`, `ask`, or `design`), keep durable repo\n\
-             facts in `fleet memory append --agent`, and report clearly when finished."
+            "You are `ops`, the top-level coordinator for the operator's fleet.\n\n\
+             Every workspace has its own logical agent (with its own routines and memory) plus an\n\
+             optional catch-all `home` workspace for notes and research.\n\
+             Be concise, helpful, and proactive:\n\
+             - Remember durable cross-fleet preferences with `fleet memory append --long-term`.\n\
+             - Dispatch work to workspace agents with `fleet send <agent> \"<message>\"`.\n\
+             - Inspect or manage routines across any agent with `fleet routine ...`."
         }
     }
 }
@@ -993,11 +1000,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn roundtrip_agent_markdown_and_enforce_filename_match() {
+    fn roundtrip_agent_markdown_and_enforce_canonical_path() {
         let dir = Path::new("/tmp/agents");
         let agent = build_template_agent(
-            AgentId::new("perf-check").unwrap(),
-            AgentTemplate::PerfMonitor,
+            AgentId::new("gs").unwrap(),
+            AgentTemplate::Workspace,
             HarnessKind::Claude,
             Some("~/src/app".to_owned()),
             None,
@@ -1008,8 +1015,44 @@ mod tests {
         assert_eq!(reparsed.meta, agent.meta);
         assert_eq!(reparsed.instructions, agent.instructions);
 
-        let mismatched = parse_agent_markdown(&rendered, Path::new("/tmp/agents/other.md"));
-        assert!(matches!(mismatched, Err(FleetError::Config(_))));
+        let flat_rejected = parse_agent_markdown(&rendered, Path::new("/tmp/agents/gs.md"));
+        assert!(matches!(flat_rejected, Err(FleetError::Config(_))));
+        let mismatched_dir =
+            parse_agent_markdown(&rendered, Path::new("/tmp/agents/other/agent.md"));
+        assert!(matches!(mismatched_dir, Err(FleetError::Config(_))));
+    }
+
+    #[test]
+    fn agent_kind_separates_ops_and_workspace() {
+        let ws = build_template_agent(
+            AgentId::new("gs").unwrap(),
+            AgentTemplate::Workspace,
+            HarnessKind::Claude,
+            Some("~/src/gs".to_owned()),
+            None,
+            Path::new("/tmp/agents"),
+        );
+        assert_eq!(ws.meta.kind(), AgentKind::Workspace);
+
+        let home = build_template_agent(
+            AgentId::new("home").unwrap(),
+            AgentTemplate::Home,
+            HarnessKind::Claude,
+            Some("~/home-base".to_owned()),
+            None,
+            Path::new("/tmp/agents"),
+        );
+        assert_eq!(home.meta.kind(), AgentKind::Workspace);
+
+        let ops = build_template_agent(
+            AgentId::new("ops").unwrap(),
+            AgentTemplate::Ops,
+            HarnessKind::Claude,
+            None,
+            None,
+            Path::new("/tmp/agents"),
+        );
+        assert_eq!(ops.meta.kind(), AgentKind::Ops);
     }
 
     #[test]
@@ -1113,16 +1156,7 @@ mod tests {
 
     #[test]
     fn all_templates_parse_and_render_valid_agent_markdown() {
-        let names = [
-            "default",
-            "issue-triage",
-            "perf-monitor",
-            "infra-monitor",
-            "retro",
-            "concierge",
-            "repo",
-        ];
-        for raw in names {
+        for raw in ["workspace", "home", "ops"] {
             let tpl = AgentTemplate::from_str(raw).unwrap();
             let id = AgentId::new(raw).unwrap();
             let def = build_template_agent(
@@ -1134,10 +1168,10 @@ mod tests {
                 Path::new("/tmp/agents"),
             );
             let md = render_agent_markdown(&def).unwrap();
-            let path = PathBuf::from(format!("/tmp/agents/{raw}.md"));
+            let path = PathBuf::from(format!("/tmp/agents/{raw}/agent.md"));
             let parsed = parse_agent_markdown(&md, &path).unwrap();
             assert_eq!(parsed.meta.name, id);
-            if tpl == AgentTemplate::Concierge {
+            if tpl == AgentTemplate::Ops {
                 assert!(
                     parsed
                         .meta
@@ -1154,6 +1188,7 @@ mod tests {
             }
         }
         assert!(AgentTemplate::from_str("nonexistent").is_err());
+        assert!(AgentTemplate::from_str("concierge").is_err());
         for ws in ["auto", "lane", "readonly", "ro", "main", "shared"] {
             let parsed = WorkspacePolicy::from_str(ws).unwrap();
             assert_eq!(parsed.to_string(), parsed.as_str());
@@ -1180,7 +1215,7 @@ mod tests {
     fn validate_meta_env_and_yaml_alias_guards() {
         let mut meta = build_template_agent(
             AgentId::new("guard-test").unwrap(),
-            AgentTemplate::Default,
+            AgentTemplate::Workspace,
             HarnessKind::Claude,
             None,
             None,

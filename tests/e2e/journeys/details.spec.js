@@ -10,7 +10,7 @@ test.describe('Agent details', () => {
     const panel = page.locator('#sidePanel');
     await expect(panel).toBeVisible();
     await expect(page).toHaveURL(/#\/agents\/perf-check\/details$/);
-    await expect(panel).toContainText('Standing instructions');
+    await expect(panel).toContainText('Workspace, dispatch & routines');
     await expect(panel).toContainText('30m timeout');
     await expect(panel.locator('#sessionsList tbody tr')).toHaveCount(1);
 
@@ -30,7 +30,7 @@ test.describe('Agent details', () => {
     await openAgent(page, fleet, 'perf-check', 'details');
     await page.getByRole('button', { name: 'Pause' }).click();
     await expect(page.locator('#agentStatus .status-cell')).toHaveText('Paused');
-    await page.getByRole('button', { name: 'Resume schedule' }).click();
+    await page.getByRole('button', { name: 'Resume' }).click();
     await expect(page.locator('#agentStatus .status-cell')).toHaveText('New');
   });
 
@@ -60,14 +60,14 @@ test.describe('Agent details', () => {
     await expect(session(page, older.id)).toBeInViewport();
   });
 
-  test('a repo agent can be removed', async ({ page, fleet }) => {
+  test('a workspace agent can be removed', async ({ page, fleet }) => {
     await fleet.api('/api/agents', {
       method: 'POST',
-      body: { name: 'scratch', template: 'repo', repo: fleet.daemon.home, description: '', workspace: 'auto', delivery: 'pr' },
+      body: { name: 'scratch', template: 'workspace', repo: fleet.daemon.home, description: '', workspace: 'auto', delivery: 'pr' },
     });
     await openAgent(page, fleet, 'scratch', 'details');
     await expect(page.locator('#sidePanel')).toContainText('Pull request');
-    await page.getByRole('button', { name: 'Remove repo' }).click();
+    await page.getByRole('button', { name: 'Remove workspace' }).click();
     await page.getByRole('button', { name: 'Confirm remove?' }).click();
     await expect(page.locator('#view-roster')).toHaveClass(/active/);
     await expect(agentRow(page, 'scratch')).toHaveCount(0);
@@ -88,7 +88,7 @@ test.describe('Agent details', () => {
     const other = await context.newPage();
     await other.goto(`${fleet.baseURL}/`);
     await openAgent(page, fleet, 'nightly', 'details');
-    await page.getByRole('button', { name: 'Pause' }).click();
+    await page.locator('#btnPause').click();
     await expect(other.locator('.agent-row[data-agent="nightly"] .status-cell')).toHaveText('Paused');
   });
 });

@@ -5,20 +5,32 @@ description: "Use when FLEET_RUN_ID is set in the environment and this session i
 
 # Running inside fleet
 
-When `FLEET_RUN_ID` is set, the CLI automatically connects to `agent.sock` using `FLEET_RUN_TOKEN`, strictly scoped to your current session and agent. For authoring agents or running retrospectives outside a session, use [fleet](../fleet/SKILL.md).
+When `FLEET_RUN_ID` is set, the CLI automatically connects to `agent.sock` using `FLEET_RUN_TOKEN`, strictly scoped to your current session and agent (`FLEET_AGENT_ID`, and `FLEET_ROUTINE_ID` when running a named routine). For authoring new workspace agents outside a session, use [fleet](../fleet/SKILL.md).
 
 ## Communicate with the user
 
-- **Stay quiet on healthy no-ops.** Do not call `fleet notify` just to report "nothing found" or "everything passed"—the dashboard already logs the session.
-- **Notify only on actionable results:** `fleet notify "<concise summary>"` (e.g., PR opened, perf regression detected, new infra recommendation).
-- **Ask when a decision is needed:** `fleet ask "<question>" --option "<A>" --option "<B>"`.
-  - If the user answers within the inline window, the command prints the answer and exits `0`—continue working.
-  - If the command prints `PARKED` (exit `75`), **stop immediately and end your turn without making further edits.** The daemon will resume this session with the user's answer once they reply.
+- **Stay quiet on healthy no-ops.** Do not call `fleet notify` just to report "nothing found" or "everything passed"; the dashboard already logs the session.
+- **Notify only on actionable results.** Run `fleet notify "<concise summary>"` for PRs opened, perf regressions, or actionable findings.
+- **Ask when a decision is needed.** Run `fleet ask "<question>" --option "<A>" --option "<B>"`.
+  - If the user answers within the inline window, the command prints the answer and exits `0`; continue working.
+  - If the command prints `PARKED` (exit `75`), **stop immediately and end your turn without making further edits.** The daemon resumes this session with the user's answer once they reply.
+
+## Manage routines and schedules
+
+- Inside a workspace agent session, you can manage your own routines by routine name alone (`ops` targets any agent with `<agent>:<routine>`):
+  - `fleet routine list [agent]`
+  - `fleet routine init <routine|agent:routine> [--template ...] [--schedule "<cron>"] [--instructions "<text>"]`
+  - `fleet routine show <routine|agent:routine>`
+  - `fleet routine edit <routine|agent:routine> --stdin`
+  - `fleet routine delete <routine|agent:routine>`
+  - `fleet run <agent:routine>` / `fleet pause <agent:routine>` / `fleet unpause <agent:routine>`
+  - `fleet schedule add <agent[:routine]> --at <+30m|RFC3339> [--prompt "<text>"]`
+- Routines inherit your agent's harness, repository, workspace, secrets, env, guardrails, and capabilities. They cannot exceed your agent's permission tier, and read-only agents cannot add `pre_check` shell commands.
 
 ## Persist memory, metrics, and artifacts
 
-- Read your agent's notes or shared Markdown memory before acting: `fleet memory show [--agent|--long-term|--daily]` or `fleet memory search "<query>"`.
+- Read your agent's notes or shared Markdown memory before acting (`fleet memory show [--agent|--long-term|--daily]` or `fleet memory search "<query>"`).
 - Never write to harness-native memory files (`~/.claude/projects/.../memory/`). Persist cursors, triaged IDs, decisions, and notes via `fleet memory append "<note>" [--agent|--long-term|--daily]`.
-- Record numeric telemetry for dashboard charts: `fleet metric record <name> <value> [--unit <unit>]`.
-- Register PR URLs or generated reports: `fleet artifact add pr "<title>" "<url>"`.
+- Record numeric telemetry for dashboard charts (`fleet metric record <name> <value> [--unit <unit>]`).
+- Register PR URLs or generated reports (`fleet artifact add pr "<title>" "<url>"`).
 - Apply relevant global skills installed in your user skills directory (`ketchup` for end-of-run reports, `decisions` for `design` back-and-forth alignment, `standards-*`, `testing`, `debugging`, `prove-it-works`).

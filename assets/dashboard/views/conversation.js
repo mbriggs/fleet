@@ -1,7 +1,7 @@
 import {
   state, reducedMotion, $, enc, esc, shortId, plural, fmtClock, fmtDay, fmtSecs,
   fmtTokens, shortPath, plateCode, copyText, clearAllDirtyEdits,
-  showToast, preserveFocus, wireTwoStep, 
+  showToast, preserveFocus, wireTwoStep,
 } from '../state.js';
 import { api, postJson } from '../api.js';
 import { lineSignalSvg, renderMarkdown, wireCopyAndCharts, highlightJson } from '../markdown.js';
@@ -20,10 +20,11 @@ export function updateComposerHint() {
   }[state.composerMode] || '';
   const isLiveStatus = (st) => ['running', 'queued', 'preparing', 'parking', 'finalizing'].includes(st);
   const liveCount = (state.sessions || []).filter((s) => isLiveStatus(s.session.status)).length;
+  const hasRepo = Boolean(a.repo_path);
   const routing = liveCount > 0
     ? `Starts a parallel session (${liveCount} working)`
-    : (a.kind === 'repo' ? modeDesc : 'Enter to send · Shift+Enter for new line');
-  hint.textContent = a.kind === 'repo' && liveCount > 0
+    : (hasRepo ? modeDesc : 'Enter to send · Shift+Enter for new line');
+  hint.textContent = hasRepo && liveCount > 0
     ? `${modeDesc} · runs in parallel`
     : routing;
 }
@@ -32,19 +33,27 @@ export function renderAgentHead() {
   const a = state.detail?.agent;
   if (!a) return;
   const s = agentState(a);
+  const isOps = a.kind === 'ops';
+  const hasRepo = Boolean(a.repo_path);
+  const routines = a.routines || [];
   $('agentPlate').textContent = plateCode(a.name);
   $('agentPlate').className = `plate plate-lg ${s.plate}`;
   $('agentName').textContent = a.name;
   const next = nextLine(a);
   const parts = [stateCell(s, false)];
-  if (a.kind === 'concierge') parts.push('<span>On call, here and on Telegram</span>');
-  else if (a.kind === 'repo') parts.push(`<span class="mono" title="${esc(a.repo_path || '')}">${esc(shortPath(a.repo_path))}</span>`);
-  else if (a.schedule && a.next_run_at) parts.push(`<span>Next session <strong class="mono">${esc(next.main)}</strong></span>`);
-  else if (a.schedule && a.paused) parts.push(`<span>Schedule paused (<span class="mono">${esc(a.schedule)}</span>)</span>`);
-  else parts.push('<span>Works when you message it</span>');
+  if (isOps) {
+    parts.push('<span>On call, here and on Telegram</span>');
+    if (a.next_run_at) parts.push(`<span>Next routine <strong class="mono">${esc(next.main)}</strong></span>`);
+  } else {
+    if (hasRepo) parts.push(`<span class="mono" title="${esc(a.repo_path)}">${esc(shortPath(a.repo_path))}</span>`);
+    if (a.next_run_at) parts.push(`<span>Next routine <strong class="mono">${esc(next.main)}</strong></span>`);
+    else if (a.paused && routines.some((r) => r.schedule)) parts.push('<span>Routines paused</span>');
+    else if (routines.length) parts.push(`<span>${routines.length} ${plural(routines.length, 'routine', 'routines')}</span>`);
+    else if (!hasRepo) parts.push('<span>Works when you message it</span>');
+  }
   $('agentStatus').innerHTML = parts.join('');
-  $('composerMode').classList.toggle('hidden', a.kind !== 'repo');
-  $('composerInput').placeholder = a.kind === 'repo'
+  $('composerMode').classList.toggle('hidden', !hasRepo);
+  $('composerInput').placeholder = hasRepo
     ? `Hand ${a.name} some work…`
     : `Message ${a.name}…`;
   updateComposerHint();
@@ -74,6 +83,17 @@ export function sessionReason(run, briefing, isFirst) {
   const mode = run.handoff_mode || null;
   const alongside = (briefing?.running || []).length > 0;
   const first = isFirst ? 'first session' : '';
+  if (run.routine_id) {
+    const label = `Routine · ${run.routine_id}`;
+    switch (run.trigger) {
+      case 'schedule': return { title: label, why: 'on schedule' };
+      case 'manual': return { title: label, why: 'started manually' };
+      case 'one_shot': return { title: label, why: 'scheduled once' };
+      case 'calibration': return { title: label, why: 'calibration' };
+      case 'telegram': return { title: label, why: 'from Telegram' };
+      default: return { title: label, why: run.trigger };
+    }
+  }
   if (why) return { title: 'New session', why };
   switch (run.trigger) {
     case 'schedule': return { title: 'Scheduled session', why: first };
@@ -351,9 +371,9 @@ export function renderConversation({ stickToBottom } = {}) {
 
   let html = '';
   if (!sessions.length && !state.sending.length) {
-    html = `<div class="conv-empty">${lineSignalSvg('dark')}<h2>No conversation yet</h2><p>${a?.kind === 'repo'
-      ? `Hand ${esc(a.name)} some work below. Each handoff runs in its own session, in parallel with anything already running, and lands here.`
-      : `Send ${esc(a?.name || 'this agent')} a message below${a?.kind === 'routine' ? ', or run its standing instructions from Details' : ''}. Everything it says and does shows up here as one conversation.`}</p></div>`;
+    html = `<div class="conv-empty">${lineSignalSvg('dark')}<h2>No conversation yet</h2><p>${a?.repo_path
+      ? `Hand ${esc(a.name)} some work below. Each handoff runs in its own session, in parallel with any routines or other sessions, and lands here.`
+      : `Send ${esc(a?.name || 'this agent')} a message below${a?.kind !== 'ops' ? ', or run its standing instructions from Details' : ''}. Everything it says and does shows up here as one conversation.`}</p></div>`;
   } else {
     const total = state.detail?.sessions?.length || sessions.length;
     if (total > sessions.length) {
@@ -454,7 +474,7 @@ export async function refreshAgent({ stickToBottom = false } = {}) {
     state.sessions = sessions;
     renderAgentHead();
     renderConversation({ stickToBottom });
-    if (state.panel === 'details' && !state.defEditing) renderDetailsPanel();
+    if (state.panel === 'details' && !state.defEditing && !state.routineEditing && !state.routineAdding) renderDetailsPanel();
     updateTabSignals();
   } catch (err) {
     if (token !== state.agentLoadToken) return;
@@ -528,7 +548,7 @@ $('composer').addEventListener('submit', async (e) => {
   $('btnSend').disabled = true;
   try {
     const body = { text };
-    if (a?.kind === 'repo') body.mode = state.composerMode;
+    if (a?.repo_path) body.mode = state.composerMode;
     await postJson(`/api/agents/${enc(name)}/messages`, body);
     scheduleRefresh(0);
   } catch (err) {

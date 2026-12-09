@@ -28,6 +28,11 @@ export const state = {
   defSaved: '',
   defCurrent: '',
   defPath: '',
+  routineAdding: false,
+  routineEditing: null, // routine name being edited inline
+  routineSaved: '',
+  routineCurrent: '',
+  routinePath: '',
   pendingDiscard: null, // { message, onDiscard }
   rawModal: { open: false, runId: null, data: null, mode: 'formatted', hideNoise: true, expanded: false, query: '', opener: null },
   kbdOpener: null,
@@ -141,9 +146,12 @@ export async function copyText(text, label = 'Copied') {
   }
 }
 
-// Dirty-state tracking across Definition and Memory editors
+// Dirty-state tracking across Definition, Routine, and Memory editors
 export function hasDirtyDef() {
   return state.defEditing && state.defCurrent !== state.defSaved;
+}
+export function hasDirtyRoutine() {
+  return Boolean(state.routineEditing) && state.routineCurrent !== state.routineSaved;
 }
 export function dirtyMemoryPaths() {
   const dirty = [];
@@ -153,11 +161,14 @@ export function dirtyMemoryPaths() {
   return dirty;
 }
 export function hasAnyUnsavedEdits() {
-  return hasDirtyDef() || dirtyMemoryPaths().length > 0;
+  return hasDirtyDef() || hasDirtyRoutine() || dirtyMemoryPaths().length > 0;
 }
 export function clearAllDirtyEdits() {
   state.defEditing = false;
   state.defCurrent = state.defSaved;
+  state.routineAdding = false;
+  state.routineEditing = null;
+  state.routineCurrent = state.routineSaved;
   for (const path of state.memEditing) state.memFiles[path] = state.memSaved[path] ?? '';
   state.memEditing.clear();
   state.pendingDiscard = null;

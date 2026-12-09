@@ -128,7 +128,7 @@ async fn uds_capability_isolation_and_real_agent_ask_park_resume() {
             &Caller::Operator,
             CreateAgentInput {
                 name: other_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: Some("Other agent".to_owned()),
@@ -204,7 +204,7 @@ exit 1
             &Caller::Operator,
             CreateAgentInput {
                 name: agent_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -335,7 +335,7 @@ exit 0
             &Caller::Operator,
             CreateAgentInput {
                 name: agent_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -459,7 +459,7 @@ async fn cli_execute_round_trips_commands_over_admin_socket() {
             Commands::Agent {
                 cmd: AgentCmd::Init {
                     name: "cli-demo".to_owned(),
-                    template: "default".to_owned(),
+                    template: "workspace".to_owned(),
                     harness: Some("script".to_owned()),
                     repo: None,
                     description: Some("CLI smoke".to_owned()),
@@ -473,6 +473,12 @@ async fn cli_execute_round_trips_commands_over_admin_socket() {
         .unwrap(),
         CliOutcome::Exit(0)
     );
+    let routine_edit_file = paths.home.join("edited-routine.md");
+    std::fs::write(
+        &routine_edit_file,
+        "---\nname: daily-check\ndescription: Edited via CLI\nschedule: \"0 8 * * *\"\n---\necho routine-edited\n",
+    )
+    .unwrap();
     for cmd in [
         Commands::Agent {
             cmd: AgentCmd::List { json: true },
@@ -482,18 +488,14 @@ async fn cli_execute_round_trips_commands_over_admin_socket() {
                 name: "cli-demo".to_owned(),
             },
         },
-        Commands::Agent {
-            cmd: AgentCmd::Pause {
-                name: "cli-demo".to_owned(),
-            },
+        Commands::Pause {
+            target: "cli-demo".to_owned(),
         },
-        Commands::Agent {
-            cmd: AgentCmd::Unpause {
-                name: "cli-demo".to_owned(),
-            },
+        Commands::Unpause {
+            target: "cli-demo".to_owned(),
         },
         Commands::Run {
-            agent: "cli-demo".to_owned(),
+            target: "cli-demo".to_owned(),
             prompt: None,
             calibrate: false,
             wait: true,
@@ -562,9 +564,61 @@ async fn cli_execute_round_trips_commands_over_admin_socket() {
                 json: true,
             },
         },
+        Commands::Routine {
+            cmd: fleet_cli::args::RoutineCmd::Init {
+                target: "cli-demo:daily-check".to_owned(),
+                template: "default".to_owned(),
+                schedule: Some("0 7 * * *".to_owned()),
+                description: Some("CLI routine test".to_owned()),
+                instructions: Some("echo routine-ok\n".to_owned()),
+                instructions_stdin: false,
+            },
+        },
+        Commands::Routine {
+            cmd: fleet_cli::args::RoutineCmd::List {
+                agent: Some("cli-demo".to_owned()),
+                json: true,
+            },
+        },
+        Commands::Routine {
+            cmd: fleet_cli::args::RoutineCmd::List {
+                agent: None,
+                json: false,
+            },
+        },
+        Commands::Routine {
+            cmd: fleet_cli::args::RoutineCmd::Show {
+                target: "cli-demo:daily-check".to_owned(),
+            },
+        },
+        Commands::Routine {
+            cmd: fleet_cli::args::RoutineCmd::Edit {
+                target: "cli-demo:daily-check".to_owned(),
+                stdin: false,
+                file: Some(routine_edit_file.display().to_string()),
+            },
+        },
+        Commands::Run {
+            target: "cli-demo:daily-check".to_owned(),
+            prompt: None,
+            calibrate: false,
+            wait: true,
+            json: true,
+        },
+        Commands::Pause {
+            target: "cli-demo:daily-check".to_owned(),
+        },
+        Commands::Unpause {
+            target: "cli-demo:daily-check".to_owned(),
+        },
+        Commands::Routine {
+            cmd: fleet_cli::args::RoutineCmd::Delete {
+                target: "cli-demo:daily-check".to_owned(),
+            },
+        },
         Commands::Schedule {
             cmd: ScheduleCmd::Add {
-                agent: "cli-demo".to_owned(),
+                target: "cli-demo".to_owned(),
                 at: "+1h".to_owned(),
                 prompt: None,
             },
@@ -684,7 +738,7 @@ echo "SHOULD_NOT_RUN"
             &Caller::Operator,
             CreateAgentInput {
                 name: skip_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -737,7 +791,7 @@ exit 1
             &Caller::Operator,
             CreateAgentInput {
                 name: fail_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -810,7 +864,7 @@ echo "FLEET_SUMMARY=ok"
             &Caller::Operator,
             CreateAgentInput {
                 name: queue_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -877,7 +931,7 @@ echo "FLEET_SUMMARY=turn 2"
             &Caller::Operator,
             CreateAgentInput {
                 name: turns_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -990,7 +1044,7 @@ echo "FLEET_SUMMARY=port=$LANE_PORT"
             &Caller::Operator,
             CreateAgentInput {
                 name: agent_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: Some(repo_dir.display().to_string()),
                 description: None,
@@ -1189,7 +1243,7 @@ async fn instance_lock_post_check_question_expiry_notify_and_repo_handoff() {
             &Caller::Operator,
             CreateAgentInput {
                 name: pass_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -1225,7 +1279,7 @@ async fn instance_lock_post_check_question_expiry_notify_and_repo_handoff() {
             &Caller::Operator,
             CreateAgentInput {
                 name: fail_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -1262,7 +1316,7 @@ async fn instance_lock_post_check_question_expiry_notify_and_repo_handoff() {
             &Caller::Operator,
             CreateAgentInput {
                 name: park_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -1330,7 +1384,7 @@ async fn instance_lock_post_check_question_expiry_notify_and_repo_handoff() {
             &Caller::Operator,
             CreateAgentInput {
                 name: repo_id.clone(),
-                template: AgentTemplate::Repo,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: Some(repo_dir.path().display().to_string()),
                 description: None,
@@ -1377,7 +1431,7 @@ async fn e2e_tool_approval_forwarding_allow_deny_and_fleet_home_policy_autodenie
             &Caller::Operator,
             CreateAgentInput {
                 name: id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: Some("Tests bidirectional tool approval forwarding".to_owned()),

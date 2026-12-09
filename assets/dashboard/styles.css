@@ -801,6 +801,15 @@ details.tool > summary:hover, details.tool-cluster > summary:hover { background:
 .kv .mono { font-size: 12px; }
 .action-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
+.routine-list { display: flex; flex-direction: column; gap: 10px; }
+.routine-item { border: 1px solid var(--rule-soft); padding: 10px 12px; background: var(--paper); display: flex; flex-direction: column; gap: 6px; }
+.routine-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.routine-id { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.routine-meta { font-size: 11.5px; color: var(--ink-2); }
+.routine-desc { font-size: 12.5px; color: var(--ink-2); }
+.routine-actions { margin-top: 2px; }
+.routine-form { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--rule); background: var(--paper); margin-bottom: 12px; }
+
 .history-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .history { width: 100%; border-collapse: collapse; font-size: 12px; }
 .history th { text-align: left; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink-3); padding: 0 8px 6px 0; border-bottom: 1px solid var(--rule-soft); white-space: nowrap; }

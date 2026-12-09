@@ -7,11 +7,14 @@ use fleet_core::agent::{
     HarnessKind, ResolvedWorkspaceMode, WorkspacePolicy,
 };
 use fleet_core::briefing::LastLine;
-use fleet_core::ids::{AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, SessionId};
+use fleet_core::ids::{
+    AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, RoutineId, SessionId,
+};
 use fleet_core::message::{
     ArtifactRecord, AskOutcome, MemoryFileSummary, MemorySearchHit, MemoryTarget, MetricPoint,
     NotificationRecord, OneShotSchedule, QuestionRecord, QuestionStatus,
 };
+use fleet_core::routine::RoutineTemplate;
 use fleet_core::session::{
     SessionEvent, SessionEventKind, SessionRecord, SessionStatus, TriggerKind,
 };
@@ -52,6 +55,20 @@ pub struct DoctorResponse {
     pub checks: Vec<DoctorCheckItem>,
 }
 
+/// Summary of one routine owned by an agent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineSummaryDto {
+    pub name: RoutineId,
+    pub description: String,
+    pub schedule: Option<String>,
+    pub model: Option<String>,
+    pub delivery: Option<DeliveryPolicy>,
+    pub next_run_at: Option<DateTime<Utc>>,
+    pub paused: bool,
+    pub circuit_tripped: bool,
+    pub consecutive_failures: u32,
+}
+
 /// Summary card for the agent roster (`GET /api/agents`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSummaryDto {
@@ -60,8 +77,6 @@ pub struct AgentSummaryDto {
     pub description: String,
     pub harness: HarnessKind,
     pub model: Option<String>,
-    pub schedule: Option<String>,
-    pub enabled: bool,
     pub next_run_at: Option<DateTime<Utc>>,
     pub paused: bool,
     pub circuit_tripped: bool,
@@ -69,6 +84,8 @@ pub struct AgentSummaryDto {
     pub repo_path: Option<String>,
     pub delivery: DeliveryPolicy,
     pub handoff_default: Option<HandoffMode>,
+    #[serde(default)]
+    pub routines: Vec<RoutineSummaryDto>,
     pub running: usize,
     pub waiting: usize,
     pub last_status: Option<SessionStatus>,
@@ -92,6 +109,8 @@ pub struct AgentDetailDto {
 pub struct SessionSummaryDto {
     pub id: SessionId,
     pub agent_id: AgentId,
+    #[serde(default)]
+    pub routine_id: Option<RoutineId>,
     pub trigger: TriggerKind,
     pub handoff_mode: Option<HandoffMode>,
     pub status: SessionStatus,
@@ -123,6 +142,7 @@ impl From<&SessionRecord> for SessionSummaryDto {
         Self {
             id: s.id.clone(),
             agent_id: s.agent_id.clone(),
+            routine_id: s.routine_id.clone(),
             trigger: s.trigger,
             handoff_mode: s.handoff_mode,
             status: s.status,
@@ -339,7 +359,31 @@ pub struct AgentSourceResponse {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineSourceResponse {
+    pub path: String,
+    pub content: String,
+}
+
 // --- Request bodies ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRoutineRequest {
+    pub name: RoutineId,
+    #[serde(default)]
+    pub template: RoutineTemplate,
+    #[serde(default)]
+    pub schedule: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub instructions: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateRoutineSourceRequest {
+    pub content: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateAgentRequest {
@@ -459,6 +503,8 @@ pub struct AddArtifactRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddScheduleRequest {
     pub agent_id: AgentId,
+    #[serde(default)]
+    pub routine_id: Option<RoutineId>,
     pub run_at: DateTime<Utc>,
     #[serde(default)]
     pub prompt_override: Option<String>,

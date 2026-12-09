@@ -48,6 +48,25 @@ impl Caller {
         self.require_capability(AgentCapability::ManageSchedules, "manage_schedules")
     }
 
+    /// Authorize an action targeting `target_agent`:
+    /// - `Operator` can access any agent.
+    /// - A running agent can access its own scope (`auth.agent_id == *target_agent`).
+    /// - A coordinator agent holding `DispatchAgents` (e.g. `ops`) can access any agent.
+    pub fn authorize_agent_scope(&self, target_agent: &AgentId) -> Result<()> {
+        match self {
+            Self::Operator => Ok(()),
+            Self::Agent(auth)
+                if auth.agent_id == *target_agent || auth.has(AgentCapability::DispatchAgents) =>
+            {
+                Ok(())
+            }
+            Self::Agent(auth) => Err(FleetError::Forbidden(format!(
+                "agent '{}' is not authorized to manage agent '{target_agent}'",
+                auth.agent_id
+            ))),
+        }
+    }
+
     fn require_capability(&self, cap: AgentCapability, label: &'static str) -> Result<()> {
         match self {
             Self::Operator => Ok(()),
@@ -145,7 +164,7 @@ mod tests {
     fn agent_with_shared_memory_and_dispatch_capabilities_is_allowed() {
         let auth = SessionAuth {
             session_id: SessionId::generate(),
-            agent_id: AgentId::new("concierge").unwrap(),
+            agent_id: AgentId::new("ops").unwrap(),
             capabilities: vec![
                 AgentCapability::DispatchAgents,
                 AgentCapability::WriteSharedMemory,
@@ -166,5 +185,25 @@ mod tests {
         );
         assert!(caller.require_dispatch().is_ok());
         assert!(caller.require_schedule_management().is_err());
+        assert!(
+            caller
+                .authorize_agent_scope(&AgentId::new("gs").unwrap())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn authorize_agent_scope_allows_self_and_blocks_other_agents() {
+        let self_id = AgentId::new("gs").unwrap();
+        let other_id = AgentId::new("fleet").unwrap();
+        let caller = Caller::Agent(SessionAuth {
+            session_id: SessionId::generate(),
+            agent_id: self_id.clone(),
+            capabilities: Vec::new(),
+        });
+
+        assert!(caller.authorize_agent_scope(&self_id).is_ok());
+        assert!(caller.authorize_agent_scope(&other_id).is_err());
+        assert!(Caller::Operator.authorize_agent_scope(&other_id).is_ok());
     }
 }

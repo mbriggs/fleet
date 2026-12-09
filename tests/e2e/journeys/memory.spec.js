@@ -22,8 +22,8 @@ test.describe('Memory', () => {
   });
 
   test("notes edited in an agent's memory panel reach its next session", async ({ page, fleet }) => {
-    await openAgent(page, fleet, 'concierge', 'memory');
-    const notes = page.locator('.mem-block[data-path="agents/concierge.md"]');
+    await openAgent(page, fleet, 'ops', 'memory');
+    const notes = page.locator('.mem-block[data-path="agents/ops.md"]');
     await expect(notes).toContainText('No notes yet');
     await notes.getByRole('button', { name: 'Edit' }).click();
     await notes.locator('textarea').fill('- MARKER-NOTES: standup moved to 10:30');

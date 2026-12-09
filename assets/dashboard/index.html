@@ -77,19 +77,16 @@
             <h2>New agent</h2>
             <fieldset class="seg" id="newKind" aria-label="Kind of agent">
               <button type="button" data-new-kind="routine" aria-pressed="true">Instructions</button>
-              <button type="button" data-new-kind="repo" aria-pressed="false">Repo</button>
+              <button type="button" data-new-kind="workspace" aria-pressed="false">Workspace</button>
             </fieldset>
           </div>
           <div class="form-grid" id="newRoutineFields">
             <div class="field"><label for="naName">Name</label><input id="naName" class="input" type="text" placeholder="perf-watch" autocomplete="off" /></div>
             <div class="field"><label for="naTemplate">Starting point</label>
               <select id="naTemplate" class="select">
-                <option value="default">Blank instructions</option>
-                <option value="concierge">Assistant (concierge)</option>
-                <option value="issue-triage">Issue triage</option>
-                <option value="perf-monitor">Performance watch</option>
-                <option value="infra-monitor">Infrastructure watch</option>
-                <option value="retro">Weekly retro</option>
+                <option value="workspace">Workspace</option>
+                <option value="home">Home base (notes &amp; research)</option>
+                <option value="ops">Ops coordinator</option>
               </select>
             </div>
             <div class="field"><label for="naHarness">Harness</label>
@@ -97,7 +94,7 @@
                 <option value="claude">claude</option><option value="codex">codex</option><option value="agy">agy</option><option value="script">script</option>
               </select>
             </div>
-            <div class="field"><label for="naRepo">Repo (optional)</label><input id="naRepo" class="input" type="text" placeholder="~/src/app" autocomplete="off" /></div>
+            <div class="field"><label for="naRepo">Workspace path (optional)</label><input id="naRepo" class="input" type="text" placeholder="~/src/app" autocomplete="off" /></div>
           </div>
           <div class="form-grid hidden" id="newRepoFields">
             <div class="field"><label for="nrName">Name</label><input id="nrName" class="input" type="text" placeholder="web-app" autocomplete="off" /></div>
@@ -113,7 +110,7 @@
               </select>
             </div>
           </div>
-          <div class="field-hint" id="newKindHint">Starts as a draft. Add a schedule by editing its definition; until then it works when you message it.</div>
+          <div class="field-hint" id="newKindHint">Add scheduled routines from Details; until then it works whenever you message it.</div>
           <div class="form-actions">
             <button class="btn btn-primary" type="submit" id="btnCreateAgent">Create agent</button>
             <button class="btn btn-subtle" type="button" id="btnCancelAgent">Cancel</button>

@@ -57,14 +57,29 @@ export function stateCell(s, flipped) {
 }
 
 export function nextLine(a) {
-  if (a.kind === 'concierge') return { main: 'On call', sub: 'here and Telegram', quiet: true };
-  if (a.kind === 'repo') return { main: 'On request', sub: 'handoffs', quiet: true };
-  if (a.schedule && a.next_run_at) {
-    const iso = a.next_run_at;
-    return { main: isToday(iso) ? fmtClock(iso) : `${new Date(iso).toLocaleDateString([], { weekday: 'short' })} ${fmtClock(iso)}`, sub: a.schedule, quiet: false };
+  const routines = a.routines || [];
+  if (a.kind === 'ops') {
+    if (a.next_run_at) {
+      const iso = a.next_run_at;
+      return { main: isToday(iso) ? fmtClock(iso) : `${new Date(iso).toLocaleDateString([], { weekday: 'short' })} ${fmtClock(iso)}`, sub: 'ops · Telegram', quiet: false };
+    }
+    return { main: 'On call', sub: 'here and Telegram', quiet: true };
   }
-  if (a.schedule && a.paused) return { main: 'Paused', sub: a.schedule, quiet: true, showSub: true };
-  return { main: 'On request', sub: 'no schedule', quiet: true };
+  if (a.paused && routines.some((r) => r.schedule)) {
+    return { main: 'Paused', sub: `${routines.length} ${plural(routines.length, 'routine', 'routines')}`, quiet: true, showSub: true };
+  }
+  if (a.next_run_at) {
+    const iso = a.next_run_at;
+    return {
+      main: isToday(iso) ? fmtClock(iso) : `${new Date(iso).toLocaleDateString([], { weekday: 'short' })} ${fmtClock(iso)}`,
+      sub: `${routines.length} ${plural(routines.length, 'routine', 'routines')}`,
+      quiet: false,
+    };
+  }
+  if (routines.length) {
+    return { main: 'On request', sub: `${routines.length} ${plural(routines.length, 'routine', 'routines')}`, quiet: true, showSub: true };
+  }
+  return { main: 'On request', sub: a.repo_path ? 'dispatch' : 'no routines', quiet: true };
 }
 
 export function rosterOrder(a) {
@@ -115,8 +130,8 @@ export function renderRoster() {
       <div class="roster"><div class="empty-box">
         ${lineSignalSvg('dark')}
         <h2>No agents yet</h2>
-        <p>An agent is a set of standing instructions, optionally on a schedule, or a repo you hand work to. Create one here, or from the terminal:</p>
-        <span class="cmd-chip">fleet agent init perf-watch --template perf-monitor</span>
+        <p>Create a workspace agent for a repository, a catch-all home workspace, or ops for Telegram. Create one here, or from the terminal:</p>
+        <span class="cmd-chip">fleet agent init my-app --repo ~/src/my-app</span>
       </div></div>`;
     return;
   }
@@ -142,17 +157,23 @@ export function renderRoster() {
     const next = nextLine(a);
     const ask = s.key === 'needs' ? state.pending.find((m) => (m.agent_id || '') === a.name) : null;
     // Avoid repeating the verbatim question already shown in the Decision Gate above
+    const isOps = a.kind === 'ops';
+    const hasRepo = Boolean(a.repo_path);
+    const routinesCount = (a.routines || []).length;
     const latest = ask
       ? `<span class="line"><strong>Waiting for your call above</strong></span><span class="cell-sub">asked ${esc(relTime(ask.created_at))}</span>`
       : a.last_line
         ? `<span class="line">${a.last_line.from === 'you' ? '<span class="from-you">You: </span>' : ''}${esc(a.last_line.text)}</span><span class="cell-sub">${esc(relTime(a.last_line.at))}</span>`
-        : `<span class="line none">${a.kind === 'repo' ? 'No handoffs yet' : 'Nothing said yet'}</span>`;
-    const sub = a.kind === 'repo' ? (shortPath(a.repo_path) || 'repo') : (a.description || (a.kind === 'concierge' ? 'Your assistant' : 'Standing instructions'));
+        : `<span class="line none">${hasRepo ? 'No handoffs yet' : 'Nothing said yet'}</span>`;
+    const wsPath = shortPath(a.repo_path);
+    const sub = hasRepo
+      ? (routinesCount ? `${wsPath} · ${routinesCount} ${plural(routinesCount, 'routine', 'routines')}` : wsPath)
+      : (a.description || (isOps ? 'Fleet operations coordinator' : 'Workspace agent'));
     const showSub = !next.quiet || next.showSub;
     return `
       <a class="agent-row${s.key === 'needs' ? ' is-needs' : ''}${arriving ? ' is-arriving' : ''}${idx === state.rosterIdx ? ' is-kbd' : ''}" href="#/agents/${enc(a.name)}" data-agent="${esc(a.name)}">
         <span class="plate ${s.plate}" aria-hidden="true">${esc(plateCode(a.name))}</span>
-        <span class="agent-id"><strong>${esc(a.name)}</strong><span class="cell-sub" title="${esc(a.kind === 'repo' ? (a.repo_path || '') : sub)}">${esc(sub)}</span></span>
+        <span class="agent-id"><strong>${esc(a.name)}</strong><span class="cell-sub" title="${esc(hasRepo ? a.repo_path : sub)}">${esc(sub)}</span></span>
         <span class="agent-latest">${latest}</span>
         <span class="agent-next${next.quiet ? ' is-quiet' : ''}">${esc(next.main)}${showSub ? `<span class="cell-sub">${esc(next.sub)}</span>` : ''}</span>
         <span class="agent-state">${stateCell(s, flipped)}</span>
@@ -326,7 +347,7 @@ export function toggleNewAgent(show) {
   const open = show ?? form.classList.contains('hidden');
   if (open && state.view !== 'roster') location.hash = '#/';
   form.classList.toggle('hidden', !open);
-  if (open) (state.newKind === 'repo' ? $('nrName') : $('naName')).focus();
+  if (open) (state.newKind === 'workspace' ? $('nrName') : $('naName')).focus();
 }
 $('btnNewAgent').addEventListener('click', () => toggleNewAgent());
 $('btnNewAgentTop').addEventListener('click', () => toggleNewAgent(true));
@@ -338,10 +359,10 @@ for (const b of document.querySelectorAll('#newKind [data-new-kind]')) {
       x.setAttribute('aria-pressed', String(x === b));
     }
     $('newRoutineFields').classList.toggle('hidden', state.newKind !== 'routine');
-    $('newRepoFields').classList.toggle('hidden', state.newKind !== 'repo');
-    $('newKindHint').textContent = state.newKind === 'repo'
-      ? 'A repo agent takes handoffs: each message runs as its own session in that repo, in parallel with anything already running.'
-      : 'Starts as a draft. Add a schedule by editing its definition; until then it works when you message it.';
+    $('newRepoFields').classList.toggle('hidden', state.newKind !== 'workspace');
+    $('newKindHint').textContent = state.newKind === 'workspace'
+      ? 'A workspace agent handles interactive dispatch (send/ask/design) and can run any number of scheduled routines sharing its memory.'
+      : 'Add scheduled routines from Details; until then it works whenever you message it.';
     $('naErr').textContent = '';
   });
 }
@@ -356,13 +377,13 @@ $('newAgentForm').addEventListener('submit', async (e) => {
   btn.textContent = 'Creating…';
   try {
     let name;
-    if (state.newKind === 'repo') {
+    if (state.newKind === 'workspace') {
       name = $('nrName').value.trim();
       const repo = $('nrPath').value.trim();
-      if (!name || !repo) { err.textContent = 'A repo agent needs a name and a path.'; return; }
+      if (!name || !repo) { err.textContent = 'A workspace agent needs a name and a path.'; return; }
       await postJson('/api/agents', {
         name,
-        template: 'repo',
+        template: 'workspace',
         harness: $('nrHarness').value || null,
         repo,
         workspace: 'auto',

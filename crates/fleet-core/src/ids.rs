@@ -167,7 +167,7 @@ pub fn validate_artifact_location(raw: &str) -> Result<String> {
     Ok(trimmed.to_owned())
 }
 
-/// Validated agent identifier (matches the `agents/<id>.md` filename stem).
+/// Validated agent identifier (matches `agents/<id>/agent.md` or legacy `agents/<id>.md`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct AgentId(String);
@@ -207,6 +207,59 @@ impl<'de> Deserialize<'de> for AgentId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
         Self::new(s).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Validated routine identifier owned by an agent (`agents/<agent>/routines/<routine>.md`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct RoutineId(String);
+
+impl RoutineId {
+    pub fn new(raw: impl AsRef<str>) -> Result<Self> {
+        Ok(Self(validate_slug(raw.as_ref(), "routine name")?))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for RoutineId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for RoutineId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for RoutineId {
+    type Err = FleetError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Self::new(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoutineId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Self::new(s).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Parse a target string of the form `<agent>` or `<agent>:<routine>`.
+pub fn parse_agent_or_routine_target(raw: &str) -> Result<(AgentId, Option<RoutineId>)> {
+    let trimmed = raw.trim();
+    if let Some((agent_raw, routine_raw)) = trimmed.split_once(':') {
+        Ok((AgentId::new(agent_raw)?, Some(RoutineId::new(routine_raw)?)))
+    } else {
+        Ok((AgentId::new(trimmed)?, None))
     }
 }
 
@@ -529,6 +582,27 @@ mod tests {
         let agent = RelMemoryPath::for_agent(&AgentId::new("perf").unwrap());
         assert_eq!(agent.as_str(), "agents/perf.md");
         assert_eq!(agent.scope(), "agent:perf");
+    }
+
+    #[test]
+    fn routine_id_and_target_parsing() {
+        assert!(RoutineId::new("perf-monitor").is_ok());
+        assert!(RoutineId::new("issue_triage_1").is_ok());
+        assert!(RoutineId::new("").is_err());
+        assert!(RoutineId::new("bad:name").is_err());
+        assert!(RoutineId::new("../escape").is_err());
+
+        let (agent, routine) = parse_agent_or_routine_target("gs").unwrap();
+        assert_eq!(agent.as_str(), "gs");
+        assert!(routine.is_none());
+
+        let (agent, routine) = parse_agent_or_routine_target("gs:perf-monitor").unwrap();
+        assert_eq!(agent.as_str(), "gs");
+        assert_eq!(routine.unwrap().as_str(), "perf-monitor");
+
+        assert!(parse_agent_or_routine_target("gs:").is_err());
+        assert!(parse_agent_or_routine_target(":perf").is_err());
+        assert!(parse_agent_or_routine_target("gs:a:b").is_err());
     }
 
     #[test]
