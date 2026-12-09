@@ -1,0 +1,195 @@
+# bin/worktree.lane: what a lane isolates in fleet.
+# Sourced by bin/worktree (POSIX sh).
+
+LANE_MAX=8
+LANDING=pr
+MERGE=yes
+INSTALL='make install'
+VERIFY=bin/verify
+STAMPS='$primary/tmp/verify/*/verified'
+LANE_KEYS='FLEET_HOME FLEET_JOBS_DIR FLEET_SOCKET FLEET_PORT'
+SKILL=.claude/skills/worktree/SKILL.md
+HOOKS=.claude/hooks
+
+lane_dir() { echo "$primary/tmp/lanes/$1"; }
+lane_port() { echo $((7520 + $1)); }
+auto_merge_file() { echo "$primary/tmp/auto-merge"; }
+
+# Blocking connect check (with a timeout, IO::Socket::INET is non-blocking on macOS
+# and reports closed ports as open).
+port_open() {
+  /usr/bin/perl -MIO::Socket::INET -e 'exit !IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => shift)' "$1"
+}
+
+# Seed a lane's FLEET_HOME from the primary checkout's live data dir, omitting
+# secrets and disabling Telegram, macOS alerts, and copied cron schedules.
+seed_lane_fleet_home() {
+  fh=$1
+  src=${FLEET_PRIMARY_HOME:-$HOME/.local/share/fleet}
+  mkdir -p "$fh/jobs" "$fh/memory/workspaces" "$fh/memory/jobs" "$fh/memory/metrics" "$fh/runs"
+
+  # Already seeded completely: keep the lane's state on idempotent re-setup.
+  [ ! -f "$fh/.lane-seeded" ] || return 0
+
+  # SQLite WAL-safe backup into a scratch file, renamed last.
+  if [ -f "$src/fleet.db" ]; then
+    rm -f "$fh/fleet.db.copying"
+    /usr/bin/sqlite3 "$src/fleet.db" ".backup '$fh/fleet.db.copying'"
+    mv "$fh/fleet.db.copying" "$fh/fleet.db"
+  fi
+
+  if [ -f "$src/workspaces.toml" ]; then
+    cp "$src/workspaces.toml" "$fh/workspaces.toml"
+  fi
+
+  if [ -d "$src/memory" ]; then
+    cp -R "$src/memory/." "$fh/memory/"
+  fi
+
+  if [ -d "$src/runs" ]; then
+    cp -R "$src/runs/." "$fh/runs/"
+  fi
+
+  # Copy jobs, but disable any job with a schedule so a lane daemon never fires cron runs.
+  if [ -d "$src/jobs" ]; then
+    for jf in "$src/jobs"/*.md; do
+      [ -f "$jf" ] || continue
+      dest="$fh/jobs/$(basename "$jf")"
+      cp "$jf" "$dest"
+      /usr/bin/perl -0777 -i -pe '
+        if (/\A(---\n.*?\n---\n)/s) {
+          my $fm = $1;
+          if ($fm =~ /^schedule:\s*(?!null\b|~|\s*$)\S/m) {
+            $fm =~ s/^enabled:\s*true\b/enabled: false/m;
+            s/\A---\n.*?\n---\n/$fm/s;
+          }
+        }
+      ' "$dest"
+    done
+  fi
+
+  # Write a sanitized config.toml: preserve bind_host/default_harness/daemon_path/ask_inline_wait_secs,
+  # drop jobs_dir/web_port (env overrides handle them), omit secrets.toml, and disable Telegram + alerts.
+  if [ -f "$src/config.toml" ]; then
+    /usr/bin/perl -ne '
+      if (/^\[/) { $in_section = 1; next; }
+      next if $in_section;
+      next if /^\s*(jobs_dir|web_port|macos_notifications)\s*=/;
+      print;
+    ' "$src/config.toml" > "$fh/config.toml.writing"
+  else
+    printf 'bind_host = "127.0.0.1"\n' > "$fh/config.toml.writing"
+  fi
+  cat >> "$fh/config.toml.writing" <<'EOF'
+macos_notifications = false
+
+[telegram]
+enabled = false
+EOF
+  mv "$fh/config.toml.writing" "$fh/config.toml"
+  rm -f "$fh/secrets.toml" "$fh/fleet.sock"
+  : > "$fh/.lane-seeded"
+}
+
+lane_in_use() {
+  [ -e "$(lane_dir "$1")" ] && return 0
+  port_open "$(lane_port "$1")" && return 0
+  return 1
+}
+
+lane_provision() {
+  n=$1
+  d=$(lane_dir "$n")
+  fh=$d/fleet
+  port=$(lane_port "$n")
+  mkdir -p "$d/pids"
+
+  if command -v mise >/dev/null 2>&1 && { [ -f "$top/mise.toml" ] || [ -f "$top/.mise.toml" ]; }; then
+    mise trust "$top" >/dev/null 2>&1 || true
+  fi
+
+  seed_lane_fleet_home "$fh"
+
+  if [ -f "$top/tests/e2e/package-lock.json" ] && [ ! -d "$top/tests/e2e/node_modules" ]; then
+    (cd "$top/tests/e2e" && npm ci --prefer-offline --no-audit --no-fund >/dev/null)
+  fi
+
+  lane_set FLEET_HOME "$fh"
+  lane_set FLEET_JOBS_DIR "$fh/jobs"
+  lane_set FLEET_SOCKET "$fh/fleet.sock"
+  lane_set FLEET_PORT "$port"
+}
+
+lane_check() {
+  case $1 in
+    FLEET_PORT)
+      case $2 in ''|*[!0-9]*) return 1 ;; esac
+      [ "$2" -ge 7520 ] && [ "$2" -le 7619 ] ;;
+    FLEET_HOME|FLEET_JOBS_DIR|FLEET_SOCKET)
+      case $2 in "$primary/tmp/lanes/"*) return 0 ;; *) return 1 ;; esac ;;
+  esac
+}
+
+lane_listeners() {
+  lsof -nP -t -iTCP:"$(lane_port "$1")" -sTCP:LISTEN 2>/dev/null | sort -u || true
+}
+
+lane_stop() {
+  n=$1
+  d=$(lane_dir "$n")
+  for f in "$d"/pids/*.pid; do
+    if [ -f "$f" ]; then
+      kill "$(cat "$f")" 2>/dev/null || true
+    fi
+  done
+  for signal in TERM KILL; do
+    pids=$(lane_listeners "$n")
+    [ -n "$pids" ] || return 0
+    # shellcheck disable=SC2086 # pids is a list of numeric PIDs
+    kill -s "$signal" $pids 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 50 ] && [ -n "$(lane_listeners "$n")" ]; do
+      sleep 0.2
+      i=$((i + 1))
+    done
+  done
+  [ -z "$(lane_listeners "$n")" ]
+}
+
+lane_drop() {
+  lane_stop "$1"
+  rm -rf "$(lane_dir "$1")"
+}
+
+lane_info() {
+  am=off
+  [ -f "$(auto_merge_file)" ] && am=on
+  if [ -n "$1" ]; then
+    echo "dashboard  http://127.0.0.1:$(lane_port "$1") (start with bin/dev)"
+    echo "fleet home $(lane_dir "$1")/fleet (teardown deletes it)"
+    echo "auto-merge $am ($(auto_merge_file))"
+  else
+    echo "dashboard  http://127.0.0.1:7420 (LaunchAgent com.fleet.daemon)"
+    echo "fleet home $HOME/.local/share/fleet"
+    echo "auto-merge $am ($(auto_merge_file))"
+  fi
+}
+
+lane_info_json() {
+  am=false
+  [ -f "$(auto_merge_file)" ] && am=true
+  if [ -n "$1" ]; then
+    printf '{"urls":{"dashboard":"http://127.0.0.1:%s"},"auto_merge":%s}\n' "$(lane_port "$1")" "$am"
+  else
+    printf '{"urls":{"dashboard":"http://127.0.0.1:7420"},"auto_merge":%s}\n' "$am"
+  fi
+}
+
+lane_reset_db() {
+  [ -f "$top/.git" ] || die "reset-db runs in a lane, not the primary"
+  worktree_read "$top" || die "this lane's worktree.env is invalid (above)"
+  lane_stop "$WORKTREE_LANE"
+  rm -rf "$FLEET_HOME"
+  seed_lane_fleet_home "$FLEET_HOME"
+  echo "reset $FLEET_HOME from ${FLEET_PRIMARY_HOME:-$HOME/.local/share/fleet}"
+}

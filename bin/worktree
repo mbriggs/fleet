@@ -1,0 +1,1272 @@
+#!/bin/sh
+# Lanes: each linked git worktree gets an index n and its own copy of whatever the repo
+# isolates, beside the primary checkout and the other lanes. This file is the same in every
+# repo (from the create-worktree-lanes skill), and bin/worktree-env.sh beside it is its
+# reader. What a lane holds in this repo, and the settings, including SKILL, the project
+# skill that says how to work in a lane, live in bin/worktree.lane, which this file sources
+# if present.
+#
+#   bin/worktree setup [--wait [SECONDS]]    provision this worktree's lane. With every lane taken
+#                                            it exits 75 and lists who holds them; --wait (600 s
+#                                            by default) first waits for one to free
+#   bin/worktree next NAME [--dir DIR]       start the next PR in a fresh lane: a new worktree beside
+#                                            this one (or in DIR) on a new branch NAME from origin/main,
+#                                            set up, its path printed. This lane stays as it is
+#   bin/worktree lanes                       who holds each lane, and whether it looks finished
+#   bin/worktree info [--json]               this checkout's lane and the values it uses
+#   bin/worktree teardown --stale            drop the lanes whose directory is gone (hooks)
+#   bin/worktree teardown --prune-merged     tear down every lane whose PR merged at its head, clean,
+#                                            with no server, unless merge --keep kept it (hooks)
+#   bin/worktree teardown NAME [--discard]   from the primary: run ~/.config/worktree/teardown's hooks,
+#                                            then remove a worktree, its branch, and its lane
+#   bin/worktree land [--message FILE] [--body FILE] [--no-verify REASON]
+#                                            PR landing, from a lane: push one commit, open or update its PR
+#   bin/worktree merge NAME [--keep] [--as-checked]
+#                                            Squash-merge the checked head, sync, then tear down
+#                                            the lane (--keep retains it). Rebase and check when
+#                                            needed. --as-checked requires a reusable checked head.
+#   bin/worktree reset-db                    in a lane, when the lane file defines lane_reset_db:
+#                                            rebuild the lane's development data from the tree
+#   bin/worktree sync                        PR landing, in the primary: fast-forward main, migrate, install
+#   bin/worktree land NAME [--no-verify REASON]
+#                                            local landing, in the primary: fast-forward main to the lane
+#   bin/worktree guard --deny|--confirm|--warn ACTION
+#                                            for scripts that must not run in a lane: refuse (exit 3),
+#                                            ask for the branch name on the terminal, or warn
+#
+# Seams for this script's tests: WORKTREE_LANE_RANGE=LO-HI replaces the lanes 0-LANE_MAX that
+# setup allocates from (within 0-99), WORKTREE_GH replaces gh, WORKTREE_STAMPS the glob of
+# landing-check stamps, WORKTREE_INSTALL the command sync installs with, WORKTREE_MERGE_WAIT
+# the seconds merge waits for GitHub to catch up with a push (30) and between resends of a
+# merge GitHub refused because its base just moved (2), WORKTREE_MAIN_POLL the seconds (30) between merge's
+# looks at origin's main during its check, and WORKTREE_GONE_WAIT the seconds (10) teardown
+# waits for a worktree something else is removing.
+set -eu
+
+die() { echo "bin/worktree: $*" >&2; exit 1; }
+warn() { echo "bin/worktree: $*" >&2; }
+usage() { sed -n '2,/^$/s/^#   //p' "$self" >&2; exit 2; }
+
+self=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
+# Every command judges the checkout that holds this file, not the working directory.
+# Otherwise a lane's script, run from the primary's directory, passes guard as the primary.
+cd "$(dirname "$self")"
+top=$(git rev-parse --show-toplevel 2>/dev/null) || die "$(dirname "$self") is not in a git checkout"
+top=$(cd "$top" && pwd -P)
+cd "$top"
+# shellcheck source=/dev/null
+. "$top/bin/worktree-env.sh"
+# The primary is found through the git common dir, so every command works the same from
+# the primary and from any lane.
+common=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)" && pwd -P)
+primary=$(dirname "$common")
+is_lane() { [ -f "$1/.git" ]; }   # only a linked worktree has a .git file
+
+# guard reads no settings and no environment: an agent could set either.
+cmd_guard() {
+  mode=${1:-} action=${2:-}
+  case $mode in --deny|--confirm|--warn) ;; *) usage ;; esac
+  [ -n "$action" ] && [ $# -eq 2 ] || usage
+  is_lane "$top" || return 0
+  case $mode in
+    --deny)
+      echo "$action refuses to run in a lane ($top). Run it from the primary checkout, $primary." >&2
+      exit 3 ;;
+    --warn)
+      echo "warning: $action is running in a lane ($top), not the primary checkout." >&2 ;;
+    --confirm)
+      branch=$(git symbolic-ref --short -q HEAD || echo HEAD)
+      # Writing the prompt is the terminal check: /dev/tty can open and still fail every
+      # write, and a failed redirection must refuse rather than end the script some other way.
+      if ! { printf '%s is about to run in lane %s (branch %s), not the primary.\nType the branch name to go ahead: ' \
+          "$action" "$top" "$branch" >/dev/tty; } 2>/dev/null; then
+        echo "$action needs confirmation on a terminal to run in a lane, and there is none. Run it from $primary." >&2
+        exit 3
+      fi
+      read -r answer </dev/tty || answer=
+      [ "$answer" = "$branch" ] || { echo "$action: not confirmed" >&2; exit 3; } ;;
+  esac
+}
+if [ "${1:-}" = guard ]; then shift; cmd_guard "$@"; exit 0; fi
+
+LANE_MAX=99      # setup allocates lanes 0..LANE_MAX
+LANDING='pr'     # pr: a lane lands as a pull request; local: fast-forward the primary's main
+MERGE=no         # yes: bin/worktree merge squash-merges a lane's PR once the user says to
+INSTALL=         # what sync runs in the primary after main moves, if anything runs from its build
+VERIFY=          # the landing check's command; empty means land checks no stamp
+STAMPS=          # glob of the check's stamp files, expanded in the lane with worktree.env loaded
+GENERATE=        # the command that rewrites generated files, run in a lane after merge rebases it
+LANE_KEYS=       # the variables lane_set may write; empty allows any but bin/worktree's own
+SKILL=.claude/skills/worktree/SKILL.md
+HOOKS=.claude/hooks
+TOOLING=         # paths whose change on main means: reread the skill
+# The lane functions. bin/worktree.lane replaces the ones its repo needs.
+lane_in_use() { return 1; }          # N: something named for lane N exists, so setup skips N
+lane_provision() { :; }              # N: create lane N's resources; lane_set names them
+lane_stop() { :; }                   # N: stop lane N's processes and wait for them; teardown runs it
+                                     # before removing the worktree, which they would write into
+lane_listeners() { :; }              # N: the pids listening on lane N's ports
+lane_drop() { :; }                   # N: delete lane N's resources; succeeds when they're gone
+lane_info() { :; }                   # N, empty in the primary: lines info prints
+lane_info_json() { echo '{}'; }      # N, empty in the primary: a JSON object info --json merges in
+lane_reset_db() { die "this repo has no reset-db"; }
+lane_migrate() { :; }                # LAST NOW, in the primary after main moved from LAST to NOW
+lane_installed() { :; }              # LAST NOW, after INSTALL succeeded: say when a peer version changed
+lane_check() { :; }                  # KEY VALUE, from lane_set: fail to refuse a value
+lane_regenerate() {                  # DIR, a lane just rebased onto main: rewrite its generated files
+  [ -z "$GENERATE" ] || (cd "$1" && sh -c "$GENERATE")
+}
+lanefile=$(dirname "$self")/worktree.lane
+# shellcheck source=/dev/null
+if [ -f "$lanefile" ]; then . "$lanefile"; fi
+[ -n "$TOOLING" ] || TOOLING="bin/worktree bin/worktree.lane bin/worktree-env.sh $HOOKS $(dirname "$SKILL")"
+case $LANDING in pr|local) ;; *) die "LANDING in $lanefile must be pr or local" ;; esac
+case $MERGE in yes|no) ;; *) die "MERGE in $lanefile must be yes or no" ;; esac
+# How a message says to resolve a rebase, so generated files are regenerated, not hand-merged.
+resolve_hint="resolve it${GENERATE:+ (regenerate generated files with $GENERATE rather than hand-merging them)}"
+
+# Registry indexes run 0-99, whatever LANE_MAX is now, so a lane registered under a larger
+# LANE_MAX is still swept.
+index_ok() { case $1 in ''|*[!0-9]*|0?*) return 1 ;; esac; [ "$1" -le 99 ]; }
+index_ok "$LANE_MAX" || die "LANE_MAX in $lanefile must be a number in 0-99"
+lo=0 hi=$LANE_MAX
+if [ -n "${WORKTREE_LANE_RANGE:-}" ]; then
+  l=${WORKTREE_LANE_RANGE%%-*} h=${WORKTREE_LANE_RANGE#*-}
+  if ! index_ok "$l" || ! index_ok "$h" || [ "$l" -gt "$h" ]; then
+    die "WORKTREE_LANE_RANGE must be LO-HI within 0-99"
+  fi
+  lo=$l hi=$h
+fi
+
+gh_() {
+  if [ -n "${WORKTREE_GH:-}" ]; then $WORKTREE_GH "$@"
+  elif [ -x /opt/hallpass/bin/hallpass ]; then /opt/hallpass/bin/hallpass gh "$@"
+  else gh "$@"; fi
+}
+
+# try CMD...: run CMD in a subshell with set -e in force, and set rc to its status. Never
+# call it in a condition (if, !, ||, &&): the shell turns set -e off inside those, and a
+# lane function would run on past its failed command.
+try() { set +e; ( set -e; "$@" ); rc=$?; set -e; }
+
+# locked FILE ARGS...: rerun this script with ARGS while holding a kernel lock on FILE.
+# macOS has no flock(1), so perl takes it. A lock directory with a pid file fails instead:
+# two waiters both find the holder dead, and the second deletes the lock the first just
+# took. The kernel releases this one when its holder dies. perl keeps the lock fd to
+# itself, so a daemon a lane function starts doesn't inherit it and hold the lock forever.
+# A waiter says so once, with FILE.owner when the holder wrote one.
+locked() {
+  lockf=$1; shift
+  mkdir -p "$(dirname "$lockf")"
+  perl -MFcntl=:flock -e '
+    my $f = shift;
+    open(my $l, ">>", $f) or die "bin/worktree: $!\n";
+    unless (flock($l, LOCK_EX | LOCK_NB)) {
+      my $o;
+      my $who = open($o, "<", "$f.owner") ? join("", map { "  $_" } <$o>) : "";
+      print STDERR "bin/worktree: waiting for $f\n$who";
+      flock($l, LOCK_EX) or die "bin/worktree: $!\n";
+    }
+    system(@ARGV);
+    exit($? == -1 ? 1 : $? & 127 ? 128 + ($? & 127) : $? >> 8);' "$lockf" "$self" "$@"
+}
+
+# The registry: tmp/worktrees/<n> in the primary holds lane n's path.
+reg=$primary/tmp/worktrees
+reglock=$primary/tmp/worktrees.lock
+
+entries() {
+  for f in "$reg"/*; do
+    e=${f##*/}
+    if [ -f "$f" ] && index_ok "$e"; then echo "$e"; fi
+  done
+}
+lane_of() { # lane_of PATH: the index registered for PATH
+  for e in $(entries); do
+    if [ "$(cat "$reg/$e")" = "$1" ]; then echo "$e"; return 0; fi
+  done
+  return 1
+}
+
+# drop N, under the registry lock: drop lane N's resources, then its entry. The entry
+# goes last and stays when lane_drop fails (a database server or Docker that is down), so
+# the next sweep retries.
+drop() {
+  try lane_drop "$1"
+  if [ "$rc" -ne 0 ]; then
+    warn "lane $1: dropping its resources failed (exit $rc); kept its registry entry, so the next sweep retries"
+    return 0
+  fi
+  rm -f "$reg/$1"
+  echo "dropped lane $1"
+}
+
+# sweep, under the registry lock: drop the lanes whose worktree is gone. Only the registry
+# decides. A resource with no entry means a wiped registry, not a dead lane. A directory
+# with no .git file counts as gone: a process still running in a removed worktree (bin/dev,
+# a watcher, bootsnap) recreates files there, and the lane would never be freed.
+sweep() {
+  for f in "$reg"/*; do
+    if [ -e "$f" ] && ! { [ -f "$f" ] && index_ok "${f##*/}"; }; then
+      warn "ignoring $f: not a lane index (a file named 0-99)"
+    fi
+  done
+  for e in $(entries); do
+    p=$(cat "$reg/$e")
+    if [ -n "$p" ] && is_lane "$p"; then continue; fi
+    if [ -n "$p" ] && [ -d "$p" ]; then echo "lane $e: $p is no longer a worktree"; else echo "lane $e: ${p:-(no path)} is gone"; fi
+    drop "$e"
+  done
+  git -C "$primary" worktree prune
+}
+
+# Every lane is taken: a state that passes, not a failed setup. The hook keys on this code.
+NO_LANE=75
+
+# --brief, for the hook's retries: skip the holder report, which asks GitHub about each lane.
+cmd_setup() {
+  wait_for=0 brief=
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --brief) brief=1; shift ;;
+      --wait)
+        shift; wait_for=600
+        case ${1:-} in ''|-*) ;; *[!0-9]*) usage ;; *) wait_for=$1; shift ;; esac ;;
+      *) usage ;;
+    esac
+  done
+  is_lane "$top" || die "setup runs in a linked worktree; this is the primary checkout"
+  deadline=$(($(date +%s) + wait_for)) said=
+  while :; do
+    # Read before the attempt, so a lane that frees during it ends the wait below at once.
+    seen=$(registry_state)
+    # Parallel Bash calls in a new worktree each fire the hook, so setups race. The second
+    # waits here, then finds worktree.env and returns. A waiter holds this lock only while
+    # it tries, so the hook's commands never queue behind its wait.
+    try locked "$top/tmp/worktree-setup.lock" _setup
+    [ "$rc" -eq "$NO_LANE" ] || exit "$rc"
+    [ "$(date +%s)" -lt "$deadline" ] || break
+    if [ -z "$said" ]; then warn "no free lane in $lo-$hi; waiting up to ${wait_for}s for one"; said=1; fi
+    await_registry_change "$seen"
+  done
+  no_lane_report
+  exit "$NO_LANE"
+}
+
+# next NAME [--dir DIR]: one worktree per PR. The next change starts in a lane of its own,
+# from origin/main, so the one this lane holds can land (or be fixed) without waiting on it.
+cmd_next() {
+  name='' dir=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --dir) [ -n "${2:-}" ] || usage; dir=$2; shift 2 ;;
+      -*) usage ;;
+      *) [ -z "$name" ] || usage; name=$1; shift ;;
+    esac
+  done
+  [ -n "$name" ] || usage
+  git check-ref-format --branch "$name" >/dev/null 2>&1 || die "$name isn't a branch name git accepts"
+  ! git show-ref -q --verify "refs/heads/$name" || die "a branch $name exists already; pick another name"
+  # Beside this lane, or under the primary's .claude/worktrees from the primary.
+  if [ -z "$dir" ]; then
+    if is_lane "$top"; then dir=$(dirname "$top"); else dir=$primary/.claude/worktrees; fi
+  fi
+  mkdir -p "$dir"
+  path=$(cd "$dir" && pwd -P)/$(basename "$name")
+  [ ! -e "$path" ] || die "$path exists already"
+  git fetch -q origin main || die "couldn't fetch origin's main"
+  git worktree add -q -b "$name" "$path" origin/main || die "git worktree add $path failed"
+  echo "created $path on $name from origin/main ($(git rev-parse --short origin/main))"
+  try "$path/bin/worktree" setup
+  [ "$rc" -eq 0 ] || die "$path exists, but setting up its lane failed (exit $rc; above). Fix the cause, then run bin/worktree setup there."
+  echo "$path"
+}
+
+registry_state() { printf '%s\n' "$reg"/*; }
+
+# Sleeps until an entry comes or goes. At most 30 s, since a holder whose worktree was deleted
+# keeps its entry until a sweep, and the next attempt sweeps.
+await_registry_change() {
+  polls=0
+  while [ "$polls" -lt 30 ] && [ "$(date +%s)" -lt "$deadline" ] && [ "$(registry_state)" = "$1" ]; do
+    sleep 1
+    polls=$((polls + 1))
+  done
+}
+
+no_lane_report() {
+  warn "no free lane in $lo-$hi (exit $NO_LANE). Nothing is wrong with this worktree, and no failure was recorded."
+  [ -z "$brief" ] || return 0
+  cat >&2 <<EOF
+What to do:
+- Keep editing. bin/rails, bin/verify and the like refuse until this worktree has a lane.
+- Later commands here retry by themselves once a lane frees.
+- To take one the moment it frees, run bin/worktree setup --wait 600 as a background task.
+- Lanes that look finished go at the next session-start sweep; to free them now, run
+  bin/worktree teardown --prune-merged in the primary. Tell the user about any other lane
+  that isn't yours:
+EOF
+  # The report is advice: however it fails, the exit code stays NO_LANE.
+  try cmd_lanes >&2
+}
+
+# lanes: report only. "Looks finished" is teardown's own test without its on-main case, since
+# a new lane's HEAD is on main too.
+cmd_lanes() {
+  [ $# -eq 0 ] || usage
+  for ln in $(entries | sort -n); do
+    wt=$(cat "$reg/$ln")
+    if ! is_lane "$wt"; then
+      printf 'lane %s  %s  gone: the next sweep frees it\n' "$ln" "${wt:-(no path)}"
+      continue
+    fi
+    branch=$(git -C "$wt" symbolic-ref --short -q HEAD || true)
+    head=$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)
+    busy=
+    if dirty "$wt"; then busy="uncommitted changes"; fi
+    if [ -n "$(lane_listeners "$ln")" ]; then busy="${busy:+$busy, }server running"; fi
+    if [ -z "$head" ] || ! merged_pr_head; then busy="${busy:+$busy, }no merged PR at its head"; fi
+    if [ -n "$busy" ]; then state="in use: $busy"
+    else state="looks finished: PR merged at its head, clean, no server"; fi
+    printf 'lane %s  %s  %s  %s\n' "$ln" "$(basename "$wt")" "${branch:-(detached)}" "$state"
+  done
+}
+
+_setup() {
+  record=$(worktree_env_record "$top") || die "can't find $top's git directory"
+  if [ -f "$top/worktree.env" ]; then
+    # A lane from before setup kept its record: adopt it once its registry entry vouches
+    # for it, so the loaders accept it from now on.
+    if [ ! -f "$record" ] && worktree_env_validate "$top" "$top/worktree.env" new 2>/dev/null; then
+      cp "$top/worktree.env" "$record"
+      # shellcheck disable=SC2154 # worktree_env_validate sets wte_lane
+      echo "recorded lane $wte_lane's worktree.env in $(dirname "$record")"
+    fi
+    worktree_read "$top" || die "this worktree's worktree.env is invalid (above). Remove it, then run bin/worktree setup again."
+    echo "lane $WORKTREE_LANE is already provisioned in $top"
+    return 0
+  fi
+  lane=$(locked "$reglock" _claim)
+  tmpf=$top/worktree.env.tmp.$$
+  trap 'rm -f "$tmpf"' EXIT
+  rm -f "$tmpf"
+  echo "# Written by bin/worktree setup. Its presence means the lane is provisioned." > "$tmpf"
+  env_line WORKTREE_ENV_VERSION "$WORKTREE_ENV_VERSION_NOW"
+  env_line WORKTREE_LANE "$lane"
+  env_line WORKTREE_PRIMARY "$primary"
+  # The loaders refuse to start in a linked worktree with no worktree.env. This lets the
+  # entry points that lane_provision calls start anyway.
+  WORKTREE_PROVISIONING=$top; export WORKTREE_PROVISIONING
+  try lane_provision "$lane"
+  unset WORKTREE_PROVISIONING
+  [ "$rc" -eq 0 ] || die "lane_provision $lane failed (exit $rc); worktree.env not written"
+  # The loaders check that this lists exactly the keys present.
+  envkeys=$(sed -n 's/=.*//p' "$tmpf" | tr '\n' , || true)
+  env_line WORKTREE_KEYS "${envkeys}WORKTREE_KEYS"
+  worktree_env_validate "$top" "$tmpf" new || die "refusing to install invalid lane metadata"
+  # The record first, then worktree.env, both through a rename, so a crash never leaves a
+  # half-written file that the hooks would take for a provisioned lane.
+  cp "$tmpf" "$record.tmp.$$" && mv -f "$record.tmp.$$" "$record"
+  mv -f "$tmpf" "$top/worktree.env"
+  rm -f "$top/tmp/worktree-setup.failed" "$top/tmp/worktree-setup.no-lane"
+  echo "lane $lane ready in $top"
+}
+
+# lane_set KEY VALUE, for lane_provision: one line of worktree.env. LANE_KEYS, when the lane
+# file sets it, is the only names allowed, and lane_check KEY VALUE can refuse a value.
+lane_set() {
+  case $1 in
+    ''|[0-9]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]*) die "lane_set: $1 must be an upper-case variable name" ;;
+    WORKTREE_*|LANE_MAX|LANE_KEYS|LANDING|MERGE|INSTALL|VERIFY|STAMPS|GENERATE|SKILL|HOOKS|TOOLING) die "lane_set: $1 is reserved for bin/worktree" ;;
+  esac
+  if [ -n "$LANE_KEYS" ]; then
+    case " $LANE_KEYS " in *" $1 "*) ;; *) die "lane_set: $1 isn't in LANE_KEYS ($LANE_KEYS)" ;; esac
+  fi
+  lane_check "$1" "$2" || die "lane_set: lane_check refused $1=$2"
+  if grep -q "^$1=" "$tmpf"; then die "lane_set: $1 is set twice"; fi
+  env_line "$1" "$2"
+}
+# The env hook and the loaders split worktree.env on "=", so the values stay unquoted and
+# limited to characters they all read the same way.
+env_line() {
+  case $2 in *[!A-Za-z0-9_./:@%+,=-]*) die "the value of $1 ('$2') has a character worktree.env can't hold unquoted" ;; esac
+  printf '%s=%s\n' "$1" "$2" >> "$tmpf"
+}
+_claim() { # under the registry lock: sweep, then reuse this worktree's lane or register a free one
+  mkdir -p "$reg"
+  sweep >&2
+  if e=$(lane_of "$top"); then echo "$e"; return 0; fi
+  e=$lo
+  while [ "$e" -le "$hi" ]; do
+    # -L too: -e misses a dangling symlink.
+    if [ ! -e "$reg/$e" ] && [ ! -L "$reg/$e" ] && ! ( lane_in_use "$e" ) >/dev/null 2>&1; then
+      # The entry goes in before any resource exists, so the sweep can tell a wiped
+      # registry from a dead lane.
+      printf '%s\n' "$top" > "$reg/$e"
+      echo "$e"
+      return 0
+    fi
+    e=$((e + 1))
+  done
+  exit "$NO_LANE"
+}
+
+cmd_info() {
+  case $# in
+    0) json= ;;
+    1) [ "$1" = --json ] || usage; json=1 ;;
+    *) usage ;;
+  esac
+  lane=
+  if is_lane "$top"; then
+    worktree_read "$top" || die "this worktree's worktree.env is invalid (above). Remove it, then run bin/worktree setup again."
+    lane=$WORKTREE_LANE
+  fi
+  if [ -n "$json" ]; then info_json; return 0; fi
+  if [ -n "$lane" ]; then
+    echo "checkout  $top (lane $lane)"
+    echo "primary   $primary"
+    lane_env_lines
+  else
+    echo "checkout  $top (primary; it keeps the project's defaults)"
+  fi
+  try lane_info "$lane"
+  [ "$rc" -eq 0 ] || die "lane_info failed (exit $rc)"
+}
+
+lane_env_lines() { grep -v -e '^#' -e '^WORKTREE_' "$top/worktree.env" || true; }
+
+# The same facts as info, as one JSON object: checkout, primary, lane (null in the
+# primary), env (worktree.env's values, as strings), and lane_info_json's object merged in.
+# The system perl's JSON::PP, which the hooks use too, so this needs no jq.
+info_json() {
+  # try in a command substitution, its status on the last line: try can't sit in a
+  # condition, and its output is the object.
+  out=$(try lane_info_json "$lane"; printf '\n%s' "$rc")
+  rc=${out##*"
+"} extra=${out%"
+"*}
+  [ "$rc" -eq 0 ] || die "lane_info_json failed (exit $rc)"
+  { if [ -n "$lane" ]; then lane_env_lines; fi; } |
+    /usr/bin/perl -MJSON::PP -e '
+      my ($checkout, $primary, $lane, $extra) = @ARGV;
+      my %env = map { chomp; /^([^=]+)=(.*)$/ ? ($1 => $2) : () } <STDIN>;
+      my $more = eval { JSON::PP->new->decode($extra) };
+      die "bin/worktree: lane_info_json printed no JSON object\n" unless ref $more eq "HASH";
+      my %info = (checkout => $checkout, primary => $primary,
+                  lane => $lane eq "" ? undef : 0 + $lane, env => \%env, %$more);
+      print JSON::PP->new->canonical->pretty->encode(\%info);' "$top" "$primary" "$lane" "$extra"
+}
+
+resolve() { # resolve NAME: set wt to the worktree that NAME names
+  case $1 in
+    */*) d=$1 ;;
+    *) d=$primary/.claude/worktrees/$1 ;;
+  esac
+  wt=$(cd "$d" 2>/dev/null && pwd -P) || die "no worktree at $d. NAME is a name under .claude/worktrees/ or a path."
+  is_lane "$wt" || die "$wt is not a linked worktree"
+  [ "$(cd "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" && pwd -P)" = "$common" ] \
+    || die "$wt is not a worktree of $primary"
+}
+need_primary() {
+  [ "$top" = "$primary" ] || die "$1 runs in the primary checkout. Run $primary/bin/worktree $1 there."
+}
+need_main() {
+  b=$(git symbolic-ref --short -q HEAD || true)
+  [ "$b" = main ] || die "$1 needs the primary on main; it is on ${b:-a detached HEAD}"
+}
+# Teardown counts untracked files, because removing the worktree deletes them. land and
+# sync count only tracked changes: a push and a fast-forward leave untracked files alone.
+dirty() { [ -n "$(git -C "$1" status --porcelain)" ]; }
+dirty_tracked() { [ -n "$(git -C "$1" status --porcelain --untracked-files=no)" ]; }
+
+cmd_teardown() {
+  case ${1:-} in
+    --stale) [ $# -eq 1 ] || usage; locked "$reglock" _sweep; return 0 ;;
+    --prune-merged) [ $# -eq 1 ] || usage; need_primary "teardown --prune-merged"; locked "$prunelock" _prune; return 0 ;;
+    ''|-*) usage ;;
+  esac
+  discard='' stale_main='' merged=''
+  case ${2:-} in '') ;; --discard) discard=1 ;; *) usage ;; esac
+  [ $# -le 2 ] || usage
+  [ "$top" = "$primary" ] || die "teardown NAME runs in the primary checkout, $primary. Run from inside the lane, it would leave the directory, and the next command would provision the lane again."
+  resolve "$1"
+  if [ "$LANDING" = pr ]; then
+    # Don't sync here: sync migrates the primary, which is more than a command named
+    # teardown should do. Say so when main is behind, since a lane whose PR just merged
+    # leaves it there.
+    if git fetch -q origin main 2>/dev/null && [ -n "$(git rev-list main..origin/main 2>/dev/null)" ]; then stale_main=1; fi
+  fi
+  locked "$prunelock" _teardown "$wt" "" "$discard"
+  if [ -n "$stale_main" ]; then warn "main is behind origin/main. Run bin/worktree sync to fast-forward it and migrate."; fi
+}
+
+# The lock every teardown of a named lane takes: prune-merged, merge's and teardown NAME. Two
+# of them on one lane raced: merge's saw the prune's deletions as uncommitted work, and removed files out from under it.
+prunelock=$primary/tmp/worktree-prune.lock
+
+# vanishing WT: WT is being removed under this teardown, by one that doesn't take the lock (a
+# harness cleaning up a finished subagent's worktree). It isn't a worktree any more, or every
+# change in it is a tracked file deleted from disk and it's gone within WORKTREE_GONE_WAIT
+# seconds. A deletion that stays is someone's change, and teardown refuses it.
+vanishing() {
+  is_lane "$1" || return 0
+  st=$(git -C "$1" status --porcelain 2>/dev/null) || return 0
+  [ -n "$st" ] || return 1
+  if printf '%s\n' "$st" | grep -qv '^ D '; then return 1; fi
+  gone_wait=0
+  while [ "$gone_wait" -lt "${WORKTREE_GONE_WAIT:-10}" ]; do
+    sleep 1
+    gone_wait=$((gone_wait + 1))
+    is_lane "$1" || return 0
+  done
+  return 1
+}
+
+# teardown_wt, under $prunelock: remove $wt, its branch and its lane. It refuses uncommitted
+# work, and a HEAD that isn't on main or the head of a merged PR, unless $discard. $merged,
+# which merge and prune-merged set, is a head already known to be a merged PR's, so GitHub
+# isn't asked again. A worktree something else is removing counts as torn down: the stale sweep
+# then drops its lane, and its branch goes.
+teardown_wt() {
+  if vanishing "$wt"; then
+    echo "$wt was already being torn down; sweeping what's left of its lane"
+    locked "$reglock" _sweep
+    if [ -n "${branch:-}" ] && git rev-parse -q --verify "refs/heads/$branch" >/dev/null; then git branch -q -D "$branch" || :; fi
+    return 0
+  fi
+  branch=$(git -C "$wt" symbolic-ref --short -q HEAD || true)
+  head=$(git -C "$wt" rev-parse HEAD)
+  on_main=
+  if git merge-base --is-ancestor "$head" main; then on_main=1; fi
+  if [ -z "$discard" ]; then
+    if dirty "$wt"; then
+      git -C "$wt" status --short >&2
+      die "$wt has uncommitted changes, counting untracked files, and removing it deletes them. Commit them, or pass --discard once the user agrees they can go."
+    fi
+    if [ -z "$on_main" ] && [ "$merged" != "$head" ] && ! merged_pr_head; then
+      die "$wt's HEAD ($head) isn't on main${branch:+ or the head of a merged PR}. Land it, or pass --discard once the user agrees the work can go."
+    fi
+  fi
+  unlock_for_teardown
+  teardown_hooks
+  lane=$(lane_of "$wt" || true)
+  # Stop the lane before its directory goes: a server or watcher left running writes files
+  # back into it, and the sweep then takes it for a live lane.
+  if [ -n "$lane" ]; then
+    try lane_stop "$lane"
+    [ "$rc" -eq 0 ] || die "lane_stop $lane failed (exit $rc), so $wt stays. Stop what still runs in it, then tear down again."
+  fi
+  if [ -n "$discard" ]; then git worktree remove --force "$wt"; else git worktree remove "$wt"; fi
+  if [ -n "$branch" ]; then
+    # -D past a squash merge: git branch -d can't see one, and merged_pr_head checked it.
+    if [ -n "$on_main" ]; then git branch -q -d "$branch"; else git branch -q -D "$branch"; fi
+  fi
+  echo "removed $wt${branch:+ and branch $branch}"
+  [ -n "$lane" ] || return 0
+  locked "$reglock" _drop "$lane"
+  # drop keeps the entry when the lane's resources survive, so the sweep retries. Say so
+  # here, and fail: until they go, setup treats the lane as in use.
+  [ ! -e "$reg/$lane" ] || die "removed $wt, but lane $lane's resources survived (above), so setup skips lane $lane. Its registry entry stays and the next sweep retries the drop; to retry now, run bin/worktree teardown --stale."
+}
+
+# worktree_lock WT: why WT is git-locked, if it is. Sets lock_reason, lock_kind (none, agent,
+# session or other) and lock_live. Claude Code locks the worktree of a session that entered it
+# ("claude session NAME (pid P start T)") and of a subagent's ("claude agent ID ..."), with
+# the start time in UTC. P is the session, a parent's for an agent, so a live P says a session
+# lives, not that the agent still runs. A P that's gone, or that now names a process with
+# another start time, leaves a stale lock.
+worktree_lock() {
+  lock_reason=$(cat "$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)/locked" 2>/dev/null) || { lock_kind=none lock_live=; return 0; }
+  lock_live=
+  case $lock_reason in
+    "claude agent "*) lock_kind=agent ;;
+    "claude session "*) lock_kind=session ;;
+    *) lock_kind=other; return 0 ;;
+  esac
+  lock_pid=$(printf '%s' "$lock_reason" | sed -n 's/.*(pid \([0-9][0-9]*\) start \(.*\))$/\1/p')
+  lock_start=$(printf '%s' "$lock_reason" | sed -n 's/.*(pid [0-9][0-9]* start \(.*\))$/\1/p' | tr -s ' ')
+  [ -n "$lock_pid" ] || { lock_kind=other; return 0; }
+  running=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$lock_pid" 2>/dev/null | sed 's/ *$//' | tr -s ' ')
+  if [ -n "$running" ] && [ "$running" = "$lock_start" ]; then lock_live=1; fi
+}
+
+# unlock_for_teardown: before an asked-for teardown (merge, teardown NAME) removes $wt. A stale
+# lock goes. A live session in the worktree refuses: it leaves with ExitWorktree. A live
+# agent's lock goes too, since its PR merged at its head or the user agreed to discard it:
+# the parent session keeps that lock long after the agent finishes and blocks the merge's teardown otherwise.
+# A lock Claude Code didn't set refuses, naming it.
+unlock_for_teardown() {
+  worktree_lock "$wt"
+  case $lock_kind in
+    none) return 0 ;;
+    other) die "$wt is locked ($lock_reason), and not by Claude Code, so its holder may still need it. Once it's done, run git worktree unlock $wt and tear down again." ;;
+    session) [ -z "$lock_live" ] || die "$wt is locked by a Claude Code session that's still in it ($lock_reason). That session leaves with ExitWorktree; then tear down again." ;;
+  esac
+  if [ -n "$lock_live" ]; then echo "unlocking $wt: Claude Code locked it for its agent ($lock_reason), and this teardown was asked for"
+  else echo "unlocking $wt: its lock's holder is gone ($lock_reason)"; fi
+  git worktree unlock "$wt"
+}
+
+# prune-merged, under its own lock: tear down every lane that looks finished, which is
+# lanes' test: its PR merged at its exact head, clean, no server. A lane merge --keep kept at
+# its head stays, since the session keeping it hasn't committed its next change yet. One
+# lane's failure is reported and the rest go on; the exit says whether any failed.
+prune_merged() {
+  failed=0
+  for ln in $(entries | sort -n); do
+    wt=$(cat "$reg/$ln")
+    is_lane "$wt" || continue # the stale sweep's to drop
+    branch=$(git -C "$wt" symbolic-ref --short -q HEAD || true)
+    head=$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)
+    [ -n "$branch" ] && [ -n "$head" ] || continue
+    [ "$(cat "$(git -C "$wt" rev-parse --absolute-git-dir)/worktree-keep" 2>/dev/null)" != "$head" ] || continue
+    ! dirty "$wt" || continue
+    [ -z "$(lane_listeners "$ln")" ] || continue
+    # Nobody asked for this teardown, so a lock with a live holder, or one Claude Code didn't
+    # set, keeps the lane: an agent its live parent locked may still be working in it.
+    worktree_lock "$wt"
+    if [ "$lock_kind" = other ] || [ -n "$lock_live" ]; then
+      echo "lane $ln: $wt is locked ($lock_reason), so the prune leaves it; bin/worktree merge or teardown ${wt##*/} takes it"
+      continue
+    fi
+    merged_pr_head || continue
+    echo "lane $ln: $wt's PR merged at its head; tearing it down"
+    discard='' merged=$head
+    try teardown_wt
+    if [ "$rc" -ne 0 ]; then warn "lane $ln: tearing down $wt failed (exit $rc, above); it stays"; failed=1; fi
+  done
+  return "$failed"
+}
+
+# teardown_hooks: run this machine's teardown hooks in $wt, before it goes. Each line of
+# ~/.config/worktree/teardown that isn't blank or a # comment is a command, such as
+# "ferry teardown --all". A failing hook keeps the worktree: the hook may be guarding work
+# only it can see. Hooks keep the terminal's stdin, so one can ask.
+teardown_hooks() {
+  hooks=$HOME/.config/worktree/teardown
+  [ -f "$hooks" ] || return 0
+  while IFS= read -r cmd <&3 || [ -n "$cmd" ]; do
+    case $cmd in '' | \#*) continue ;; esac
+    (cd "$wt" && sh -c "$cmd") \
+      || die "the teardown hook \`$cmd\` (from $hooks) failed, so $wt stays. Say what it printed to the user, and tear down again once it passes."
+  done 3< "$hooks"
+}
+
+# merged_pr_head: under PR landing, HEAD is exactly the head of a merged PR. A squash merge
+# never puts the lane's commits into main's history. Comparing HEAD with the merged head,
+# not just the PR's state, keeps commits made after the merge blocking teardown.
+merged_pr_head() {
+  [ "$LANDING" = pr ] && [ -n "$branch" ] || return 1
+  heads=$(gh_ pr list --head "$branch" --state merged --json headRefOid -q '.[].headRefOid' 2>/dev/null) || return 1
+  printf '%s\n' "$heads" | grep -qxF "$head"
+}
+
+# behind WT BASE: refuse a lane that lacks commits from BASE. Don't rebase for the agent: a
+# rebase changes the tree the landing check stamped.
+behind() {
+  # shellcheck disable=SC2086 # TOOLING is a list of pathspecs
+  tooling=$(git -C "$1" diff --name-only "HEAD...$2" -- $TOOLING | tr '\n' ' ')
+  warn "$branch lacks commits from $2. In $1, run git rebase $2${VERIFY:+, run $VERIFY again}, then land again."
+  # A lane's copy of the tooling dates from where it branched. Without this line the agent
+  # lands by stale instructions.
+  [ -z "$tooling" ] || warn "$2 changed the lane tooling (${tooling% }). After rebasing, reread $SKILL."
+  exit 1
+}
+
+# stamped WT: the landing check passed on WT's committed tree. The check writes HEAD^{tree}
+# to a stamp file only when every step passes.
+stamped() {
+  tree=$(git -C "$1" rev-parse 'HEAD^{tree}')
+  stamps=${WORKTREE_STAMPS:-$STAMPS}
+  found=$(
+    cd "$1"
+    if [ -f worktree.env ]; then worktree_read "$1" || exit 1; fi
+    eval "set -- $stamps"
+    for f in "$@"; do
+      if [ "$(cat "$f" 2>/dev/null)" = "$tree" ]; then echo "$f"; break; fi
+    done
+  )
+  [ -n "$found" ]
+}
+
+markdown_only() { [ -z "$(git -C "$1" diff --name-only "$2...HEAD" | grep -v '\.md$' || true)" ]; }
+
+# verified WT BASE REASON: how land vouches for WT's tree, in mode, and in why for the commit
+# status (GitHub caps a status description at 140 characters):
+#   markdown  only Markdown changed
+#   skip      --no-verify REASON: the reason goes in the PR
+#   stamped   the landing check passed on this tree
+#             (PR landing runs the check now when the tree has no stamp, and pushes nothing
+#             unless it passes)
+verified() {
+  mode=stamped why=
+  [ -n "$VERIFY" ] || return 0
+  name=$(basename "$1")
+  if markdown_only "$1" "$2"; then
+    mode=markdown why="lane $name: only Markdown changed, which $VERIFY doesn't cover"
+    echo "only Markdown changed, so no $VERIFY run is needed"
+  elif [ -n "$3" ]; then
+    mode=skip; echo "not verified: $3"
+  elif stamped "$1"; then
+    why="lane $name: $VERIFY passed on this tree"
+    echo "verified by $VERIFY"
+  elif [ "$LANDING" = pr ]; then
+    echo "running $VERIFY on this commit; nothing is pushed unless it passes"
+    if [ -n "${main_sha:-}" ]; then watched_check "$1"; else try "$1/$VERIFY"; fi
+    [ -z "${moved_to:-}" ] || main_moved "$moved_to" "$moved_files"
+    case $rc in
+      0) ;;
+      *) die "$VERIFY failed (exit $rc; above), so nothing was pushed. Fix it, commit, and land again." ;;
+    esac
+    stamped "$1" || die "$VERIFY passed, but no stamp matches $1's tree, so nothing was pushed"
+    why="lane $name: $VERIFY passed on this tree"
+  else
+    die "no passing $VERIFY run stamped this commit's tree. With nothing uncommitted, run $VERIFY in $1, then land again. If the change can't affect what the check covers, pass --no-verify REASON; the reason goes in the PR."
+  fi
+}
+
+# post_status: record the check on the pushed commit, for branch protection to require.
+# After the push: GitHub takes no status for a commit it lacks. Off until the repo opts in with
+# git config worktree.postStatus true, since a token or broker may refuse status posts. The
+# status is named after the check's command, like land-check for bin/land-check.
+post_status() {
+  [ -n "$why" ] || return 0
+  [ "$(git config --bool worktree.postStatus 2>/dev/null)" = true ] || return 0
+  context=$(basename "${VERIFY%% *}")
+  gh_ api -X POST "repos/{owner}/{repo}/statuses/$sha" -f state=success -f "context=$context" \
+    -f "description=$why" >/dev/null \
+    || die "pushed $branch, but posting the $context status on $sha failed. Land again to retry; the push is then a no-op."
+  echo "posted the $context status on $sha"
+}
+
+# check_and_push WT REASON: vouch for WT's HEAD (verified) and push exactly that commit, as sha.
+# The invariant that keeps a landing from undoing main: the commit checked is the commit pushed
+# and merged, so nothing creates or amends a commit once the check starts.
+check_and_push() {
+  sha=$(git -C "$1" rev-parse HEAD)
+  verified "$1" origin/main "$2"
+  [ "$(git -C "$1" rev-parse HEAD)" = "$sha" ] || die "$branch moved during the check, so nothing was pushed. Land again."
+  # The lease pins what an earlier land pushed, or that the branch is new.
+  expect=
+  if git -C "$1" fetch -q origin "refs/heads/$branch" 2>/dev/null; then expect=$(git -C "$1" rev-parse FETCH_HEAD); fi
+  git -C "$1" push -q --force-with-lease="refs/heads/$branch:$expect" origin "$sha:refs/heads/$branch" || die "pushing $branch failed"
+  case $mode in stamped|markdown) post_status ;; esac
+}
+
+# land's notes in a PR description. Landing again replaces them, so they never pile up.
+strip_notes() {
+  awk -v a="$review_note" -v b="$skip_note" '
+    index($0, a) == 1 || index($0, b) == 1 { next }
+    { line[++n] = $0 }
+    END { while (n > 0 && line[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print line[i] }'
+}
+
+cmd_land_pr() {
+  msg='' body='' skip=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --message|--body)
+        [ -f "${2:-}" ] || die "$1 needs a file"
+        f=$(cd "$(dirname "$2")" && pwd -P)/$(basename "$2")
+        if [ "$1" = --message ]; then msg=$f; else body=$f; fi
+        shift 2 ;;
+      --no-verify) [ -n "${2:-}" ] || die "--no-verify needs a reason"; skip=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  is_lane "$top" || die "land runs from a lane, not the primary checkout"
+  if dirty_tracked "$top"; then git status --short --untracked-files=no >&2; die "commit or drop the tracked changes first"; fi
+  branch=$(git symbolic-ref --short -q HEAD) || die "HEAD is detached; land needs the lane's branch"
+  [ "$branch" != main ] || die "this lane is on main; land pushes a branch of its own"
+  # Fetch before comparing, so the PR holds what will merge.
+  git fetch -q origin main || die "couldn't fetch origin's main"
+  # A lane behind main rebases before the check, since the check must see what will merge,
+  # and a busy main moves while an agent rebases by hand. A change to the lane tooling still
+  # stops it: the agent rereads the skill first.
+  if ! git merge-base --is-ancestor origin/main HEAD; then
+    # shellcheck disable=SC2086 # TOOLING is a list of pathspecs
+    [ -z "$(git diff --name-only "HEAD...origin/main" -- $TOOLING)" ] || behind "$top" origin/main
+    wt=$top
+    main_sha=$(git rev-parse origin/main)
+    rebase_retry="land again"
+    rebase_lane
+  fi
+  count=$(git rev-list --count origin/main..HEAD)
+  [ "$count" -gt 0 ] || die "$branch has no commits that origin/main lacks"
+  # GitHub titles a squash of several commits after the branch name, so a lane lands as
+  # one commit, whose message becomes the squash commit's. It squashes before the check, onto
+  # the lane's own base: origin/main is shared, and moves whenever any checkout fetches.
+  if [ -n "$msg" ]; then
+    git reset -q --soft "$(git merge-base HEAD origin/main)"
+    git commit -q -F "$msg" || die "committing with $msg failed; the lane's changes are staged"
+  elif [ "$count" -gt 1 ]; then
+    git log --oneline origin/main..HEAD >&2
+    die "$branch has $count commits, and a lane lands as one. Write its message to a file and pass --message FILE."
+  fi
+  check_and_push "$top" "$skip"
+  title=$(git log -1 --format=%s)
+  num=$(gh_ pr list --head "$branch" --state open --json number -q '.[0].number // empty') \
+    || die "pushed $branch, but listing its pull requests failed"
+  # Open PRs from before land ran the full check may still carry this line.
+  review_note="Opened for review before the full check:"
+  skip_note="Not verified with \`$VERIFY\`:"
+  # The description is its own document, for reviewers. Without --body an open PR keeps
+  # it: merge lands again, and must not replace it with the commit body.
+  if [ -n "$body" ]; then text=$(cat "$body")
+  elif [ -n "$num" ]; then
+    text=$(gh_ pr view "$num" --json body -q .body) || die "pushed $branch, but reading pull request #$num's description failed"
+  else text=$(git log -1 --format=%b); fi
+  text=$(printf '%s\n' "$text" | strip_notes)
+  case $mode in
+    skip) text="$text
+
+$skip_note $skip" ;;
+  esac
+  if [ -n "$num" ]; then
+    # REST, not gh pr edit, which also reads org data and fails under a token without read:org.
+    gh_ api -X PATCH "repos/{owner}/{repo}/pulls/$num" -f "title=$title" -f "body=$text" >/dev/null \
+      || die "pushed $branch, but updating pull request #$num failed"
+    echo "pushed $branch and updated pull request #$num"
+  else
+    gh_ pr create --base main --head "$branch" --title "$title" --body "$text" >/dev/null \
+      || die "pushed $branch, but opening its pull request failed"
+    echo "pushed $branch and opened its pull request"
+  fi
+  gh_ pr view "$branch" --json url -q .url
+}
+
+# pr_state: the lane's PR, into num, state and prhead.
+pr_state() {
+  pr=$(cd "$wt" && gh_ pr view "$branch" --json number,state,headRefOid -q '"\(.number) \(.state) \(.headRefOid)"') \
+    || die "$branch has no pull request; land it first"
+  [ -n "$pr" ] || die "$branch has no pull request; land it first"
+  # shellcheck disable=SC2086 # split the PR fields
+  set -- $pr
+  num=$1 state=$2 prhead=$3
+}
+
+# merge NAME: reuse a checked head behind disjoint main, otherwise rebase when needed.
+# Check and push the result and squash-merge it, pinned to its SHA. No lock is held across the
+# check, so main may move while it runs. One pass is enough when main's new commits touch none
+# of the lane's files, so the checked head merges as it is. When they touch one, nothing merges: the check stops at once
+# (watch_main), or merge stops before sending it (main_untouched), and says whether to merge
+# again or resolve a conflict first (main_moved). The PR's head must be the lane's HEAD, so
+# what merges is what the reviewer saw, rebased. Once the repo has checks they must pass.
+cmd_merge() {
+  [ "$LANDING" = pr ] && [ "$MERGE" = yes ] || die "this repo has no merge command; the user merges PRs, then an agent runs bin/worktree sync"
+  keep='' name='' as_checked=''
+  for a do
+    case $a in
+      --keep) keep=1 ;;
+      --as-checked) as_checked=1 ;;
+      -*) usage ;;
+      *) [ -z "$name" ] || usage; name=$a ;;
+    esac
+  done
+  [ -n "$name" ] || usage
+  need_primary merge
+  need_main merge
+  merge_target "$name"
+  if [ "$state" = MERGED ] && [ "$prhead" = "$head" ]; then
+    echo "pull request #$num is already merged"
+    sync_locked
+    after_merge
+    return 0
+  fi
+  git fetch -q origin main || die "couldn't fetch origin's main"
+  # The main this merge checks against, by SHA: origin/main is shared, and moves whenever any
+  # checkout fetches. orig is where the PR is, for main_moved to put the lane back.
+  main_sha=$(git rev-parse origin/main) orig=$head
+  behind=
+  git -C "$wt" merge-base --is-ancestor "$main_sha" HEAD || behind=1
+  if [ -n "$as_checked" ]; then
+    as_checked_target || die "$reason. Run bin/worktree merge ${wt##*/} without --as-checked."
+  elif [ -z "$behind" ] || ! as_checked_target; then
+    [ -z "$behind" ] || rebase_lane
+    check_and_push "$wt" ""
+    head=$sha orig=$sha
+  fi
+  # GitHub can report the previous head for a few seconds after a push: read it again until it matches, for WORKTREE_MERGE_WAIT seconds.
+  pr_state
+  waited=0
+  while [ "$prhead" != "$head" ] && [ "$waited" -lt "${WORKTREE_MERGE_WAIT:-30}" ]; do
+    sleep 2
+    waited=$((waited + 2))
+    pr_state
+  done
+  [ "$state" = OPEN ] || die "pull request #$num is $state"
+  [ "$prhead" = "$head" ] || die "pull request #$num's head is $prhead ${waited}s after the push, but $wt is at $head"
+  checks=$(cd "$wt" && gh_ pr view "$branch" --json statusCheckRollup -q '.statusCheckRollup | length') \
+    || die "couldn't read pull request #$num's checks"
+  if [ "$checks" -gt 0 ]; then
+    rc=0
+    (cd "$wt" && gh_ pr checks "$branch" >/dev/null 2>&1) || rc=$?
+    case $rc in
+      0) ;;
+      8) die "pull request #$num's checks are still running. Watch them with: gh pr checks $branch --watch" ;;
+      *) die "pull request #$num's checks didn't pass. See: gh pr checks $branch" ;;
+    esac
+  fi
+  main_untouched
+  send_merge
+  echo "merged pull request #$num"
+  sync_locked || die "pull request #$num merged, but syncing the primary failed (above). Fix the cause, then run bin/worktree sync."
+  after_merge
+}
+
+# as_checked_target, for merge --as-checked: merge the head that passed its landing check as
+# it is, behind main or not. One pass is enough when main moved into none of the lane's files
+# (a second check after a move that touches none of them costs a check's time for little), so
+# no rebase and no second check. A move into a file the lane changes needs both, conflict or
+# not, since the pass never saw the two together. A textual conflict needs them too: GitHub's mergeable says whether there is one, and it reads UNKNOWN while it computes,
+# for up to WORKTREE_MERGE_WAIT seconds.
+as_checked_target() {
+  stamped "$wt" || { reason="no landing check stamped $wt's tree"; return 1; }
+  base=$(git -C "$wt" merge-base HEAD "$main_sha") || die "couldn't find the merge base with main"
+  shared=$(shared_files "$main_sha" "$base") || die "couldn't compare the lane's files with main"
+  if [ -n "$shared" ]; then
+    reason="since $branch's check, origin/main changed ${shared% }, which $branch changes too, so the check didn't see them together"
+    return 1
+  fi
+  waited=0
+  while :; do
+    mergeable=$(cd "$wt" && gh_ pr view "$branch" --json mergeable -q .mergeable) || die "couldn't read whether pull request #$num conflicts with main"
+    [ "$mergeable" = UNKNOWN ] && [ "$waited" -lt "${WORKTREE_MERGE_WAIT:-30}" ] || break
+    sleep 2
+    waited=$((waited + 2))
+  done
+  case $mergeable in
+    MERGEABLE) ;;
+    CONFLICTING)
+      reason="pull request #$num conflicts with main, so it needs a rebase and a fresh check"
+      return 1 ;;
+    *) die "GitHub hasn't said whether pull request #$num conflicts with main (mergeable: $mergeable). Try again in a moment." ;;
+  esac
+  if git -C "$wt" merge-base --is-ancestor "$main_sha" HEAD; then echo "$branch contains origin/main; merging its checked head"
+  else echo "$branch is behind origin/main, which changed none of its files; merging its checked head as it is, with no rebase or second check"; fi
+}
+
+# after_merge: tear the merged lane down, since lanes are scarce. --keep leaves it for the
+# next change in place instead, and marks it kept at the merged head, so prune-merged leaves
+# it until it moves on.
+after_merge() {
+  if [ -n "$keep" ]; then
+    echo "$head" > "$(git -C "$wt" rev-parse --absolute-git-dir)/worktree-keep"
+    echo "kept $wt for its next change (--keep). To go on in it: git -C $wt rebase --onto origin/main $head"
+    return 0
+  fi
+  try locked "$prunelock" _teardown "$wt" "$head" "" "$branch"
+  [ "$rc" -eq 0 ] || die "pull request #$num merged, but tearing down $wt failed (above). Fix the cause, then run bin/worktree teardown ${wt##*/}."
+}
+
+# send_merge: the squash merge, pinned to the checked head (GitHub answers 409 if the PR's head
+# differs; nothing pins its base). A failed reply reads the PR first, so a merge is never sent
+# twice. After GitHub's explicit "Base branch was modified", which means this send did
+# nothing, it stops if main's new commits touch the lane's files, and otherwise resends.
+send_merge() {
+  title="$(git -C "$wt" log -1 --format=%s) (#$num)"
+  message=$(git -C "$wt" log -1 --format=%b)
+  wait=${WORKTREE_MERGE_WAIT:-2} tries=0
+  while :; do
+    if out=$(cd "$wt" && gh_ api -X PUT "repos/{owner}/{repo}/pulls/$num/merge" -f merge_method=squash \
+        -f "sha=$head" -f "commit_title=$title" -f "commit_message=$message" 2>&1); then
+      return 0
+    fi
+    state=$(cd "$wt" && gh_ pr view "$branch" --json state -q .state 2>/dev/null || true)
+    if [ "$state" = MERGED ]; then
+      echo "the merge reply failed, but pull request #$num is merged"
+      return 0
+    fi
+    [ "$state" = OPEN ] || die "merging pull request #$num failed, and its state can't be read: $out"
+    case $out in
+      *"Base branch was modified"*)
+        main_untouched
+        tries=$((tries + 1))
+        [ "$tries" -lt 5 ] || die "merging pull request #$num failed: $out"
+        sleep "$wait"
+        continue ;;
+    esac
+    die "merging pull request #$num failed: $out. Nothing merged. If main now conflicts with it, run merge again to rebase and check it."
+  done
+}
+
+# merge_target NAME: the lane NAME names, its branch, HEAD and PR (pr_state), checked
+# against what merge needs: an attached HEAD the PR is at, and no tracked changes.
+merge_target() {
+  resolve "$1"
+  branch=$(git -C "$wt" symbolic-ref --short -q HEAD) || die "$wt has a detached HEAD"
+  head=$(git -C "$wt" rev-parse HEAD)
+  pr_state
+  [ "$state" = MERGED ] && [ "$prhead" = "$head" ] && return 0
+  [ "$state" = OPEN ] || die "pull request #$num is $state"
+  [ "$prhead" = "$head" ] || die "pull request #$num's head is $prhead, but $wt is at $head, so the review hasn't seen the lane as it is. Land again, then merge."
+  if dirty_tracked "$wt"; then git -C "$wt" status --short --untracked-files=no >&2; die "$wt has tracked changes; commit or drop them first"; fi
+}
+
+# rebase_lane: rebase the lane onto origin/main, for land and merge. On a conflict, abort, so
+# the lane is as it was, and stop: resolving it is the agent's work. rebase_retry says what to
+# run after resolving it.
+rebase_lane() {
+  echo "$branch is behind origin/main; rebasing it in $wt"
+  try git -C "$wt" rebase -q "$main_sha"
+  if [ "$rc" -ne 0 ]; then
+    conflicts=$(git -C "$wt" diff --name-only --diff-filter=U | tr '\n' ' ')
+    git -C "$wt" rebase --abort || true
+    die "rebasing $branch onto origin/main conflicts${conflicts:+ in ${conflicts% }}. Aborted the rebase, so $wt is as it was. In $wt: git rebase origin/main, $resolve_hint, commit, ${rebase_retry:-land again, then merge again}."
+  fi
+  regenerate_lane
+  # shellcheck disable=SC2086 # TOOLING is a list of pathspecs
+  tooling=$(git -C "$wt" diff --name-only ORIG_HEAD HEAD -- $TOOLING | tr '\n' ' ')
+  [ -z "$tooling" ] || warn "origin/main changed the lane tooling (${tooling% }); merge lands with the lane's rebased copy."
+}
+
+# regenerate_lane: after a clean rebase, rewrite the lane's generated files (lane_regenerate),
+# since main and the lane may both have changed what they're generated from, and fold
+# them into the lane's commit (a lane lands as one) when they changed, so the landing check
+# judges the files the tree would generate.
+regenerate_lane() {
+  try lane_regenerate "$wt"
+  [ "$rc" -eq 0 ] || die "regenerating the generated files in $wt after the rebase failed (exit $rc; above). Fix it in the lane, commit, then merge again."
+  dirty_tracked "$wt" || return 0
+  git -C "$wt" commit -q -a --amend --no-edit || die "folding the regenerated files into $wt's commit failed"
+  echo "regenerated the generated files in $wt and folded them into its commit"
+}
+
+# watched_check WT: merge's check, with watch_main beside it. The check runs in a process
+# group of its own, so the watcher can stop all of it at once, as Ctrl-C would. Its perl
+# parent stops it too if merge dies first, so no check outlives its merge. A stopped check
+# gets up to 2 minutes to clean up before main_moved touches the lane it runs from; moved_to
+# is then the main that stopped it.
+watched_check() {
+  moved_to='' moved_files=''
+  watch=$(mktemp -d "${TMPDIR:-/tmp}/worktree-watch.XXXXXX")
+  perl -MPOSIX=:sys_wait_h -e '
+    setpgrp(0, 0) or die "bin/worktree: setpgrp: $!\n";
+    my $parent = getppid();
+    my $pid = fork() // die "bin/worktree: fork: $!\n";
+    if ($pid == 0) { exec(@ARGV); exit 127 }
+    $SIG{TERM} = "IGNORE";
+    my ($done, $stopping);
+    while (($done = waitpid($pid, WNOHANG)) == 0) {
+      if (!$stopping && getppid() != $parent) { kill("TERM", -$$); $stopping = 1 }
+      select(undef, undef, undef, 0.2);
+    }
+    exit 1 if $done < 0;
+    exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$1/$VERIFY" &
+  check=$!
+  watch_main "$1" &
+  watcher=$!
+  rc=0
+  wait "$check" || rc=$?
+  kill "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || true
+  if [ -s "$watch/moved" ]; then
+    read -r moved_to moved_files < "$watch/moved"
+    i=0
+    while kill -s 0 -- "-$check" 2>/dev/null && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
+  fi
+  rm -rf "$watch"
+}
+
+# watch_main WT: look at origin's main every WORKTREE_MAIN_POLL seconds while the check runs.
+# When main gains commits that touch a file the lane changed, the pass wouldn't vouch for what
+# merges, and couldn't be reused after a rebase, so stop the check now. A move that touches none of them lets it finish, and its pass is enough.
+watch_main() {
+  seen=$main_sha
+  while kill -s 0 "$check" 2>/dev/null; do
+    sleep "${WORKTREE_MAIN_POLL:-30}" </dev/null >/dev/null 2>&1
+    now=$(git -C "$1" ls-remote origin refs/heads/main 2>/dev/null | cut -f1)
+    [ -n "$now" ] && [ "$now" != "$seen" ] || continue
+    fetch_main_objects 2>/dev/null || continue
+    seen=$now
+    shared=$(shared_files "$now")
+    if [ -n "$shared" ]; then
+      echo "$now $shared" > "$watch/moved"
+      echo "origin/main moved to $(printf %.12s "$now"), changing ${shared% }, which $branch changes too; stopping the check"
+      kill -s TERM -- "-$check" 2>/dev/null || true
+      return 0
+    fi
+    echo "origin/main moved to $(printf %.12s "$now"), changing none of $branch's files; the check goes on"
+  done
+}
+
+# fetch_main_objects: fetch origin's main for its commits alone. No refs move: origin/main
+# and FETCH_HEAD are shared with every checkout, and a sync fetching at the same moment
+# fails on the ref's lock (a landing check caught this between two merges).
+fetch_main_objects() { git -C "$wt" fetch -q --no-write-fetch-head --refmap= origin main; }
+
+# shared_files SHA [FROM]: the files, space-separated, that both the lane and main's commits
+# from FROM (main_sha by default) to SHA change. Empty means the lane's pass still vouches for
+# it on SHA.
+shared_files() {
+  lane_paths=$(git -C "$wt" diff --no-renames --name-only "$main_sha...HEAD") || return 1
+  main_paths=$(git -C "$wt" diff --no-renames --name-only "${2:-$main_sha}" "$1") || return 1
+  printf '%s\n\n%s\n' "$lane_paths" "$main_paths" |
+    awk 'NF == 0 { main = 1; next } !main { lane[$0] = 1; next } lane[$0] { printf "%s ", $0 }'
+}
+
+# main_untouched: GitHub's merge pins the head but not the base, so look at origin's main once
+# more just before sending it. A move into the lane's files stops the merge; any other move
+# merges the checked head as it is.
+main_untouched() {
+  now=$(git ls-remote origin refs/heads/main | cut -f1)
+  [ -n "$now" ] || die "couldn't read origin's main, so nothing merged. Run merge again."
+  [ "$now" != "$main_sha" ] || return 0
+  fetch_main_objects || die "couldn't fetch origin's main, so nothing merged. Run merge again."
+  shared=$(shared_files "$now") || die "couldn't compare the lane's files with main"
+  [ -n "$shared" ] || return 0
+  main_moved "$now" "$shared"
+}
+
+# main_moved SHA FILES: origin's main moved to SHA, changing FILES the lane changes too, so
+# nothing merges. Put a lane merge rebased back at the PR's head, where merging again starts,
+# then say whether the lane rebases onto SHA cleanly (merge again) or conflicts (resolve it).
+main_moved() {
+  if [ "$(git -C "$wt" rev-parse HEAD)" != "$orig" ]; then
+    git -C "$wt" reset -q --keep "$orig" || die "origin/main moved during the check, and putting $wt back at $orig failed (above)"
+  fi
+  fetch_main_objects 2>/dev/null || true
+  set -- "$1" "${2% }"
+  moved="origin/main moved to $(printf %.12s "$1") after merge fetched it, changing $2, which $branch changes too, so the check doesn't vouch for what would merge. Nothing merged, and $wt is at pull request #$num's head."
+  set +e
+  out=$(git -C "$wt" merge-tree --write-tree --name-only "$1" HEAD 2>&1)
+  mrc=$?
+  set -e
+  case $mrc in
+    0) die "$moved It rebases onto main cleanly: run bin/worktree merge ${wt##*/} again, which rebases and checks it." ;;
+    1)
+      conflicts=$(printf '%s\n' "$out" | sed -n '2,/^$/p' | sed '/^$/d' | sort -u | tr '\n' ' ')
+      die "$moved Rebasing it onto main conflicts in ${conflicts% }. In $wt: git fetch origin main, git rebase origin/main, $resolve_hint, commit, land again, then merge again." ;;
+    *) die "$moved Run bin/worktree merge ${wt##*/} again, which rebases and checks it." ;;
+  esac
+}
+
+# sync_locked: merges finish independently, and the primary has one index and one database,
+# so syncs run one at a time, for the seconds each takes. The kernel drops the lock with its
+# holder, however it dies.
+sync_locked() {
+  mkdir -p "$primary/tmp"
+  perl -MFcntl=:flock -e 'open(my $l, ">>", shift) or die "bin/worktree: $!\n"; flock($l, LOCK_EX) or die "bin/worktree: $!\n";
+    system(@ARGV); exit($? == -1 ? 1 : $? & 127 ? 128 + ($? & 127) : $? >> 8)' "$primary/tmp/sync.lock" "$self" _sync
+}
+
+cmd_sync() {
+  [ "$LANDING" = pr ] || die "this repo lands locally: run bin/worktree land NAME in the primary"
+  need_primary sync
+  need_main sync
+  if dirty_tracked "$primary"; then git status --short --untracked-files=no >&2; die "the primary has tracked changes"; fi
+  git fetch -q origin main || die "couldn't fetch origin's main"
+  if [ -n "$(git rev-list origin/main..main)" ]; then
+    git log --oneline origin/main..main >&2
+    die "main has commits origin/main lacks. Those need a pull request."
+  fi
+  git merge -q --ff-only origin/main || die "couldn't fast-forward main to origin/main"
+  after_ff
+}
+
+# land NAME, local landing: fast-forward the primary's main to the lane.
+cmd_land_local() {
+  name='' skip=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --no-verify) [ -n "${2:-}" ] || die "--no-verify needs a reason"; skip=$2; shift 2 ;;
+      -*) usage ;;
+      *) [ -z "$name" ] || usage; name=$1; shift ;;
+    esac
+  done
+  [ -n "$name" ] || die "usage: bin/worktree land NAME, in the primary checkout"
+  need_primary "land $name"
+  need_main land
+  resolve "$name"
+  branch=$(git -C "$wt" symbolic-ref --short -q HEAD) || die "$wt has a detached HEAD"
+  [ "$branch" != main ] || die "$wt is on main"
+  for c in "$primary" "$wt"; do
+    if dirty_tracked "$c"; then git -C "$c" status --short --untracked-files=no >&2; die "$c has tracked changes"; fi
+  done
+  if ! git -C "$wt" merge-base --is-ancestor main HEAD; then
+    if [ -n "$VERIFY" ]; then behind "$wt" main; fi
+    git -C "$wt" rebase -q main >&2 || die "rebasing $branch onto main stopped. Resolve it in $wt (or git rebase --abort there), then land again."
+    regenerate_lane
+  fi
+  [ -n "$(git -C "$wt" rev-list main..HEAD)" ] || die "$branch has no commits that main lacks"
+  verified "$wt" main "$skip"
+  git merge -q --ff-only "$branch" || die "couldn't fast-forward main to $branch"
+  echo "main fast-forwarded to $branch; the user pushes it"
+  after_ff
+}
+
+# after_ff, in the primary after main moved: migrate, then install. Each step writes the
+# commit it finished at to a marker in the git directory, so a run after a failed step
+# tries again though main hasn't moved.
+after_ff() {
+  now=$(git rev-parse HEAD)
+  install=${WORKTREE_INSTALL:-$INSTALL}
+  echo "main is at $(git log -1 --format='%h %s')"
+  clear_lane_env
+  done_at=$(cat "$common/worktree-migrated" 2>/dev/null || true)
+  if [ "$done_at" != "$now" ]; then
+    try lane_migrate "$done_at" "$now"
+    [ "$rc" -eq 0 ] || die "NOT MIGRATED: migrating the primary's database failed. Fix the cause, then run bin/worktree sync again."
+    echo "$now" > "$common/worktree-migrated"
+    # A migration that rewrites a tracked schema file means the primary's
+    # database had drifted from the committed schema.
+    if dirty_tracked "$primary"; then
+      git status --short --untracked-files=no >&2
+      warn "migrating changed tracked files in $primary, so its database differs from the schema main records. Look before the next land."
+    fi
+  fi
+  [ -n "$install" ] || return 0
+  last=$(cat "$common/worktree-installed" 2>/dev/null || true)
+  if [ "$last" = "$now" ]; then echo "installed"; return 0; fi
+  echo "installing: $install"
+  try eval "$install"
+  if [ "$rc" -ne 0 ]; then
+    echo "NOT INSTALLED: '$install' failed. The user runs it in $primary: cd $primary && $(echo "$install" | sed 's/sudo -n /sudo /')" >&2
+    exit 1
+  fi
+  echo "$now" > "$common/worktree-installed"
+  try lane_installed "$last" "$now"
+  [ "$rc" -eq 0 ] || warn "lane_installed failed (exit $rc)"
+}
+
+# clear_lane_env: an agent that just left a lane still has the lane's values exported, like its
+# database name. Unset LANE_KEYS when the lane file names them. Otherwise unset what the
+# inherited WORKTREE_KEYS lists, only when it came from a lane of this primary, and never a
+# variable the shell itself needs.
+clear_lane_env() {
+  if [ -n "$LANE_KEYS" ]; then
+    # shellcheck disable=SC2086 # a list of names
+    unset $LANE_KEYS 2>/dev/null || true
+  elif [ -n "${WORKTREE_LANE:-}" ] && [ "${WORKTREE_PRIMARY:-}" = "$primary" ]; then
+    for k in $(printf '%s' "${WORKTREE_KEYS:-}" | tr , ' '); do
+      case $k in
+        PATH|HOME|USER|SHELL|TMPDIR|PWD|LANG|TERM|*[!A-Z0-9_]*) ;;
+        *) unset "$k" 2>/dev/null || true ;;
+      esac
+    done
+  fi
+  unset WORKTREE_ENV_VERSION WORKTREE_LANE WORKTREE_PRIMARY WORKTREE_KEYS
+}
+
+cmd=${1:-}
+[ $# -eq 0 ] || shift
+case $cmd in
+  setup) cmd_setup "$@" ;;
+  lanes) cmd_lanes "$@" ;;
+  next) cmd_next "$@" ;;
+  info) cmd_info "$@" ;;
+  teardown) cmd_teardown "$@" ;;
+  land) if [ "$LANDING" = local ]; then cmd_land_local "$@"; else cmd_land_pr "$@"; fi ;;
+  merge) cmd_merge "$@" ;;
+  sync) [ $# -eq 0 ] || usage; sync_locked ;;
+  _sync) cmd_sync ;;
+  reset-db) [ $# -eq 0 ] || usage; lane_reset_db ;;
+  _setup|_claim) "$cmd" ;;
+  _sweep) mkdir -p "$reg"; sweep ;;
+  _drop) drop "$1" ;;
+  _prune) merged='' discard=''; prune_merged ;;
+  # _teardown WT MERGED DISCARD [BRANCH], under $prunelock: teardown_wt with those set.
+  _teardown) wt=$1 merged=$2 discard=$3 branch=${4:-}; teardown_wt ;;
+  *) usage ;;
+esac

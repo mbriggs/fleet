@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Waits for a pull request's CI on its current head commit and exits with the result.
+# CI is the head's GitHub Actions runs and its commit statuses, such as the
+# land-check status bin/worktree land posts.
+#
+#   bin/pr-wait <pr-number|branch>
+#
+# Exit codes: 0 every run and status for the head passed, 1 a run failed or was
+# cancelled or a status is failure or error, 2 usage or lookup error, 3 no run
+# or status appeared for the head in time.
+# Run it in the background and read its exit code. Don't wrap it in a command
+# that replaces that code, like `bin/pr-wait 12; echo done`.
+#
+# On failure it prints each failed job and step and a short log excerpt, so the
+# full log only needs reading when the excerpt isn't enough, and each failed
+# status's context, state and description. It always ends
+# with the PR's inline review comment count.
+#
+# gh runs through /opt/hallpass/bin/hallpass when that exists. PR_WAIT_GH
+# overrides the command, and PR_WAIT_POLL and PR_WAIT_APPEAR the poll interval
+# and how long to wait for a run or status to appear, both in seconds.
+set -uo pipefail
+
+usage() { echo "usage: bin/pr-wait <pr-number|branch>" >&2; exit 2; }
+[ $# -eq 1 ] || usage
+target=$1
+
+if [ -n "${PR_WAIT_GH:-}" ]; then
+  read -r -a GH <<< "$PR_WAIT_GH"
+elif [ -x /opt/hallpass/bin/hallpass ]; then
+  GH=(/opt/hallpass/bin/hallpass gh)
+else
+  GH=(gh)
+fi
+poll=${PR_WAIT_POLL:-20}
+appear=${PR_WAIT_APPEAR:-300}
+
+gh_() { "${GH[@]}" "$@"; }
+
+pr=$(gh_ pr view "$target" --json number,headRefOid,headRefName \
+  --jq '[.number, .headRefOid, .headRefName] | @tsv' 2>/dev/null) || { echo "pr-wait: no pull request for $target" >&2; exit 2; }
+IFS=$'\t' read -r number head branch <<< "$pr"
+[ -n "$head" ] || { echo "pr-wait: no head commit for $target" >&2; exit 2; }
+echo "pr-wait: PR #$number head ${head:0:7} ($branch)"
+
+# Runs for exactly this head. A rebase or new push changes the head, so runs
+# for older commits never count.
+runs_for_head() {
+  gh_ run list --branch "$branch" --limit 30 --json databaseId,headSha \
+    --jq ".[] | select(.headSha == \"$head\") | .databaseId" 2>/dev/null
+}
+
+# The head's commit statuses, one context, state and description line each.
+# The combined status keeps only the latest status for each context.
+statuses_for_head() {
+  gh_ api "repos/{owner}/{repo}/commits/$head/status" \
+    --jq '.statuses[] | [.context, .state, .description] | @tsv' 2>/dev/null
+}
+
+waited=0
+ids=$(runs_for_head); sts=$(statuses_for_head)
+while [ -z "$ids" ] && [ -z "$sts" ]; do
+  if [ "$waited" -ge "$appear" ]; then
+    echo "pr-wait: no CI run for ${head:0:7} and no commit status after ${appear}s" >&2; exit 3
+  fi
+  sleep "$poll"; waited=$((waited + poll))
+  ids=$(runs_for_head); sts=$(statuses_for_head)
+done
+# bin/worktree land posts its status right after the push, so Actions may not
+# list the head's run yet. Give it one poll before concluding there is none.
+[ -n "$ids" ] || sleep "$poll"
+
+# wait_runs: wait on each run for the head not already waited on.
+failed=(); seen=" "
+wait_runs() {
+  for id in $(runs_for_head); do
+    case "$seen" in *" $id "*) continue ;; esac
+    seen="$seen$id "
+    last=""
+    while :; do
+      state=$(gh_ run view "$id" --json name,status,conclusion --jq '[.name, .status, .conclusion] | @tsv' 2>/dev/null) || state=""
+      IFS=$'\t' read -r name status conclusion <<< "$state"
+      if [ "$status" = "completed" ]; then break; fi
+      if [ "$status" != "$last" ] && [ -n "$status" ]; then echo "pr-wait: $name ($id) $status"; last=$status; fi
+      sleep "$poll"
+    done
+    echo "pr-wait: $name ($id) $conclusion"
+    case "$conclusion" in success|skipped|neutral) ;; *) failed+=("$id") ;; esac
+  done
+}
+
+# wait_statuses: wait until no status for the head is pending, then report each.
+bad_statuses=()
+wait_statuses() {
+  shown=" "
+  while :; do
+    sts=$(statuses_for_head); pending=0
+    while IFS=$'\t' read -r ctx st desc; do
+      [ "$st" = pending ] || continue
+      pending=1
+      case "$shown" in *" $ctx "*) ;; *) echo "pr-wait: $ctx (status) pending"; shown="$shown$ctx " ;; esac
+    done <<< "$sts"
+    [ "$pending" = 1 ] || break
+    sleep "$poll"
+  done
+  while IFS=$'\t' read -r ctx st desc; do
+    [ -n "$ctx" ] || continue
+    echo "pr-wait: $ctx (status) $st"
+    [ "$st" = success ] || bad_statuses+=("$ctx $st: $desc")
+  done <<< "$sts"
+}
+
+wait_runs
+wait_statuses
+wait_runs # runs Actions listed while the statuses settled
+
+for id in "${failed[@]+"${failed[@]}"}"; do
+  echo "--- run $id failed jobs and steps"
+  gh_ run view "$id" --json jobs --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") |
+    "\(.name): \(.conclusion)" + ([.steps[]? | select(.conclusion == "failure") | "\n  step: \(.name)"] | join(""))' 2>/dev/null
+  echo "--- log excerpt (gh run view $id --log-failed for all of it)"
+  gh_ run view "$id" --log-failed 2>/dev/null | cut -f3- | sed -E 's/^[0-9T:.-]+Z //' |
+    grep -vE '^##\[(group|endgroup)\]|\(pass\)|^\s*$' |
+    grep -iE -B3 -A8 'error|fail|✗|expected|advisor|vulnerab|exit code' | tail -40
+done
+
+for s in "${bad_statuses[@]+"${bad_statuses[@]}"}"; do
+  echo "--- status $s"
+done
+
+comments=$(gh_ api "repos/{owner}/{repo}/pulls/$number/comments" --jq length 2>/dev/null || echo "?")
+echo "pr-wait: PR #$number has $comments inline review comments"
+
+if [ ${#failed[@]} -gt 0 ] || [ ${#bad_statuses[@]} -gt 0 ]; then echo "pr-wait: FAILED"; exit 1; fi
+echo "pr-wait: passed"
+exit 0

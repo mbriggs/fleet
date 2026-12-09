@@ -1,0 +1,46 @@
+#!/bin/sh
+# Stamped landing check for fleet.
+# Refuses uncommitted changes, runs clippy + cargo test + Playwright dashboard e2e,
+# and stamps HEAD^{tree} into $primary/tmp/verify/<run>/verified only when every check passes.
+set -eu
+
+case ${1:-all} in
+  all) ;;
+  *)
+    echo "usage: bin/verify [all]" >&2
+    exit 2 ;;
+esac
+
+self_dir=$(cd "$(dirname "$0")" && pwd -P)
+top=$(git -C "$self_dir" rev-parse --show-toplevel)
+top=$(cd "$top" && pwd -P)
+cd "$top"
+
+# shellcheck source=/dev/null
+. "$top/bin/worktree-env.sh"
+worktree_load "$top"
+
+if [ -n "$(git status --porcelain)" ]; then
+  git status --short >&2
+  echo "bin/verify: commit or discard uncommitted changes before verifying" >&2
+  exit 1
+fi
+
+common=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)" && pwd -P)
+primary=$(dirname "$common")
+tree=$(git rev-parse 'HEAD^{tree}')
+
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build
+
+if [ ! -d "$top/tests/e2e/node_modules" ] || [ "$top/tests/e2e/package-lock.json" -nt "$top/tests/e2e/node_modules" ]; then
+  (cd "$top/tests/e2e" && npm ci --prefer-offline --no-audit --no-fund)
+fi
+(cd "$top/tests/e2e" && FLEET_BIN="$top/target/debug/fleet" npx playwright test)
+
+stamp_dir="$primary/tmp/verify/$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$stamp_dir"
+printf '%s\n' "$tree" > "$stamp_dir/verified.tmp"
+mv "$stamp_dir/verified.tmp" "$stamp_dir/verified"
+echo "bin/verify: stamped $tree at $stamp_dir/verified"
