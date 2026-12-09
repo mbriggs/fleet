@@ -9,7 +9,7 @@ import {
 } from './views/roster.js';
 import { openAgent, refreshAgent } from './views/conversation.js';
 import {
-  setPanel, saveDefinitionEditor, closeRawModal, openKbdModal, closeKbdModal,
+  setPanel, saveDefinitionEditor, saveRoutineEditor, closeRawModal, openKbdModal, closeKbdModal,
   loadMemoryPanel, saveMemoryPath, loadMemoryPage,
 } from './views/panels.js';
 
@@ -98,8 +98,9 @@ export function trapModalTab(container, e) {
 }
 
 document.addEventListener('keydown', (e) => {
-  // Cmd/Ctrl+S saves active Definition or Memory editor
+  // Cmd/Ctrl+S saves active Definition, Routine, or Memory editor
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+    if ($('routineEditor')) { e.preventDefault(); saveRoutineEditor(); return; }
     if ($('defEditor')) { e.preventDefault(); saveDefinitionEditor(); return; }
     const activeMem = document.activeElement?.dataset?.memText || [...state.memEditing][0];
     if (activeMem) {

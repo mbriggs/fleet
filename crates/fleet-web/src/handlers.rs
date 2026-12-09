@@ -10,20 +10,21 @@ use fleet_api::{
     AddArtifactRequest, AddScheduleRequest, AgentDetailDto, AgentSourceResponse, AgentSummaryDto,
     AnswerQuestionRequest, AnswerQuestionResponse, AppendMemoryRequest, AppendMemoryResponse,
     ArtifactsListResponse, AskRequest, AskResponse, AuthNonceResponse, CancelScheduleResponse,
-    ConversationSessionDto, CreateAgentRequest, DoctorCheckItem, DoctorResponse, HealthResponse,
-    MemoryFileResponse, MemoryListResponse, MemorySearchResponse, MetricsListResponse,
-    NotificationDto, NotifyRequest, QuestionDto, RateSessionRequest, RawLogResponse,
-    RecordMetricRequest, ResumeSessionRequest, SchedulesListResponse, SendMessageRequest,
-    SendMessageResponse, SessionDetailResponse, SessionEventDto, SessionSummaryDto,
-    TriggerAgentRequest, UpdateAgentSourceRequest, WriteMemoryRequest,
+    ConversationSessionDto, CreateAgentRequest, CreateRoutineRequest, DoctorCheckItem,
+    DoctorResponse, HealthResponse, MemoryFileResponse, MemoryListResponse, MemorySearchResponse,
+    MetricsListResponse, NotificationDto, NotifyRequest, QuestionDto, RateSessionRequest,
+    RawLogResponse, RecordMetricRequest, ResumeSessionRequest, RoutineSourceResponse,
+    RoutineSummaryDto, SchedulesListResponse, SendMessageRequest, SendMessageResponse,
+    SessionDetailResponse, SessionEventDto, SessionSummaryDto, TriggerAgentRequest,
+    UpdateAgentSourceRequest, UpdateRoutineSourceRequest, WriteMemoryRequest,
 };
 use fleet_core::agent::{CalibrationSuggestion, PauseAction};
 use fleet_core::caller::Caller;
 use fleet_core::error::FleetError;
-use fleet_core::ids::{AgentId, OneShotId, QuestionId, RelMemoryPath};
+use fleet_core::ids::{AgentId, OneShotId, QuestionId, RelMemoryPath, RoutineId};
 use fleet_core::message::{OneShotStatus, QuestionStatus};
 use fleet_core::session::TriggerKind;
-use fleet_runtime::{CalibrationMode, CreateAgentInput, FleetService};
+use fleet_runtime::{CalibrationMode, CreateAgentInput, CreateRoutineInput, FleetService};
 use serde::Deserialize;
 
 use crate::error::{ApiError, ApiResult};
@@ -182,9 +183,11 @@ pub async fn api_create_agent(
 
 pub async fn api_get_agent(
     State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
     Path(name): Path<String>,
 ) -> ApiResult<Json<AgentDetailDto>> {
     let id = AgentId::new(name)?;
+    caller.authorize_agent_scope(&id)?;
     let detail = svc.get_agent_detail(&id).await?;
     let guardrails = detail.summary.agent.meta.guardrails.clone();
     Ok(Json(AgentDetailDto {
@@ -297,7 +300,7 @@ async fn set_agent_pause_state(
     action: PauseAction,
 ) -> ApiResult<Json<serde_json::Value>> {
     let id = AgentId::new(name)?;
-    let rt = svc.set_agent_paused(caller, &id, action).await?;
+    let rt = svc.set_paused(caller, &id, None, action).await?;
     Ok(Json(serde_json::json!({
         "agent_id": id,
         "paused": rt.schedule_state.is_paused(),
@@ -351,6 +354,165 @@ pub async fn api_put_agent_source(
     Ok(Json(serde_json::json!({ "name": updated.meta.name })))
 }
 
+// --- Routines ---
+
+pub async fn api_list_routines(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Vec<RoutineSummaryDto>>> {
+    let id = AgentId::new(name)?;
+    caller.authorize_agent_scope(&id)?;
+    let detail = svc.get_agent_detail(&id).await?;
+    Ok(Json(
+        detail
+            .summary
+            .routines
+            .into_iter()
+            .map(to_routine_summary_dto)
+            .collect(),
+    ))
+}
+
+pub async fn api_create_routine(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path(name): Path<String>,
+    Json(req): Json<CreateRoutineRequest>,
+) -> ApiResult<(StatusCode, Json<RoutineSummaryDto>)> {
+    let agent_id = AgentId::new(name)?;
+    let created = svc
+        .create_routine(
+            &caller,
+            &agent_id,
+            CreateRoutineInput {
+                name: req.name,
+                template: req.template,
+                schedule: req.schedule,
+                description: req.description,
+                instructions: req.instructions,
+            },
+        )
+        .await?;
+    let detail = svc.get_agent_detail(&agent_id).await?;
+    let summary = detail
+        .summary
+        .routines
+        .into_iter()
+        .find(|r| r.routine.meta.name == created.meta.name)
+        .map(to_routine_summary_dto)
+        .ok_or_else(|| {
+            ApiError(FleetError::Internal(
+                "newly created routine missing from summary".to_owned(),
+            ))
+        })?;
+    Ok((StatusCode::CREATED, Json(summary)))
+}
+
+pub async fn api_delete_routine(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path((name, routine)): Path<(String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let agent_id = AgentId::new(name)?;
+    let routine_id = RoutineId::new(routine)?;
+    svc.delete_routine(&caller, &agent_id, &routine_id).await?;
+    Ok(Json(serde_json::json!({
+        "agent_id": agent_id,
+        "deleted": routine_id,
+    })))
+}
+
+pub async fn api_get_routine_source(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path((name, routine)): Path<(String, String)>,
+) -> ApiResult<Json<RoutineSourceResponse>> {
+    let agent_id = AgentId::new(name)?;
+    let routine_id = RoutineId::new(routine)?;
+    let (path, content) = svc
+        .get_routine_source(&caller, &agent_id, &routine_id)
+        .await?;
+    Ok(Json(RoutineSourceResponse { path, content }))
+}
+
+pub async fn api_put_routine_source(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path((name, routine)): Path<(String, String)>,
+    Json(req): Json<UpdateRoutineSourceRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let agent_id = AgentId::new(name)?;
+    let routine_id = RoutineId::new(routine)?;
+    let updated = svc
+        .update_routine_source(&caller, &agent_id, &routine_id, &req.content)
+        .await?;
+    Ok(Json(serde_json::json!({
+        "agent_id": agent_id,
+        "name": updated.meta.name,
+    })))
+}
+
+pub async fn api_trigger_routine(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path((name, routine)): Path<(String, String)>,
+    body: Option<Json<TriggerAgentRequest>>,
+) -> ApiResult<Json<SessionSummaryDto>> {
+    let agent_id = AgentId::new(name)?;
+    let routine_id = RoutineId::new(routine)?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let trigger = req.trigger.unwrap_or(TriggerKind::Manual);
+    let mut session = svc
+        .trigger_routine(
+            &caller,
+            &agent_id,
+            &routine_id,
+            trigger,
+            req.prompt_override,
+        )
+        .await?;
+    if req.wait {
+        session = svc.wait_for_session(&session.id).await?;
+    }
+    Ok(Json(SessionSummaryDto::from(&session)))
+}
+
+pub async fn api_pause_routine(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path((name, routine)): Path<(String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    set_routine_pause_state(&svc, &caller, name, routine, PauseAction::Pause).await
+}
+
+pub async fn api_unpause_routine(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path((name, routine)): Path<(String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    set_routine_pause_state(&svc, &caller, name, routine, PauseAction::Unpause).await
+}
+
+async fn set_routine_pause_state(
+    svc: &FleetService,
+    caller: &Caller,
+    name: String,
+    routine: String,
+    action: PauseAction,
+) -> ApiResult<Json<serde_json::Value>> {
+    let agent_id = AgentId::new(name)?;
+    let routine_id = RoutineId::new(routine)?;
+    let rt = svc
+        .set_paused(caller, &agent_id, Some(&routine_id), action)
+        .await?;
+    Ok(Json(serde_json::json!({
+        "agent_id": agent_id,
+        "routine_id": routine_id,
+        "paused": rt.schedule_state.is_paused(),
+    })))
+}
+
 // --- Sessions ---
 
 #[derive(Debug, Deserialize)]
@@ -367,18 +529,33 @@ const fn default_list_limit() -> usize {
 
 pub async fn api_list_sessions(
     State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
     Query(q): Query<ListSessionsQuery>,
 ) -> ApiResult<Json<Vec<SessionSummaryDto>>> {
-    let agent = q.agent.map(AgentId::new).transpose()?;
+    let requested = q.agent.map(AgentId::new).transpose()?;
+    let agent = match &caller {
+        Caller::Operator => requested,
+        Caller::Agent(auth) if auth.has(fleet_core::agent::AgentCapability::DispatchAgents) => {
+            requested
+        }
+        Caller::Agent(auth) => {
+            if let Some(ref target) = requested {
+                caller.authorize_agent_scope(target)?;
+            }
+            Some(auth.agent_id.clone())
+        }
+    };
     let sessions = svc.list_sessions(agent, q.limit.clamp(1, 500)).await?;
     Ok(Json(sessions.iter().map(SessionSummaryDto::from).collect()))
 }
 
 pub async fn api_get_session(
     State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<SessionDetailResponse>> {
     let (session, events, artifacts) = svc.get_session_detail(&id).await?;
+    caller.authorize_agent_scope(&session.agent_id)?;
     Ok(Json(SessionDetailResponse {
         session: SessionSummaryDto::from(&session),
         events: events.iter().map(SessionEventDto::from).collect(),
@@ -388,8 +565,11 @@ pub async fn api_get_session(
 
 pub async fn api_session_raw_log(
     State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<RawLogResponse>> {
+    let (session, _, _) = svc.get_session_detail(&id).await?;
+    caller.authorize_agent_scope(&session.agent_id)?;
     let slice = svc.read_raw_log_tail(&id).await?;
     Ok(Json(RawLogResponse {
         raw: slice.raw,
@@ -635,7 +815,13 @@ pub async fn api_add_schedule(
     Json(req): Json<AddScheduleRequest>,
 ) -> ApiResult<Json<fleet_core::message::OneShotSchedule>> {
     let sched = svc
-        .add_one_shot(&caller, req.agent_id, req.run_at, req.prompt_override)
+        .add_one_shot(
+            &caller,
+            req.agent_id,
+            req.routine_id,
+            req.run_at,
+            req.prompt_override,
+        )
         .await?;
     Ok(Json(sched))
 }
@@ -698,6 +884,20 @@ async fn drive_live_socket(mut socket: WebSocket, svc: Arc<FleetService>) {
     }
 }
 
+fn to_routine_summary_dto(r: fleet_runtime::RoutineSummary) -> RoutineSummaryDto {
+    RoutineSummaryDto {
+        name: r.routine.meta.name,
+        description: r.routine.meta.description,
+        schedule: r.routine.meta.schedule,
+        model: r.routine.meta.model,
+        delivery: r.routine.meta.delivery,
+        next_run_at: r.next_run_at,
+        paused: r.runtime.schedule_state.is_paused(),
+        circuit_tripped: r.runtime.schedule_state.is_circuit_tripped(),
+        consecutive_failures: r.runtime.schedule_state.consecutive_failures(),
+    }
+}
+
 fn to_agent_summary_dto(s: fleet_runtime::AgentSummary) -> AgentSummaryDto {
     AgentSummaryDto {
         name: s.agent.meta.name,
@@ -705,8 +905,6 @@ fn to_agent_summary_dto(s: fleet_runtime::AgentSummary) -> AgentSummaryDto {
         description: s.agent.meta.description,
         harness: s.agent.meta.harness,
         model: s.agent.meta.model,
-        schedule: s.agent.meta.schedule,
-        enabled: s.agent.meta.enabled,
         next_run_at: s.next_run_at,
         paused: s.runtime.schedule_state.is_paused(),
         circuit_tripped: s.runtime.schedule_state.is_circuit_tripped(),
@@ -714,6 +912,7 @@ fn to_agent_summary_dto(s: fleet_runtime::AgentSummary) -> AgentSummaryDto {
         repo_path: s.agent.meta.repo,
         delivery: s.agent.meta.delivery,
         handoff_default: s.agent.meta.handoff_default,
+        routines: s.routines.into_iter().map(to_routine_summary_dto).collect(),
         running: s.running,
         waiting: s.waiting,
         last_status: s.last_status,

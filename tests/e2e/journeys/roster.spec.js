@@ -64,9 +64,9 @@ test.describe('Agent roster', () => {
     await expect(page.locator('#naErr')).toHaveText('Give the agent a name.');
   });
 
-  test('a repo becomes an agent that works through handoffs', async ({ page, fleet }) => {
+  test('a workspace becomes an agent that works through handoffs and routines', async ({ page, fleet }) => {
     await page.locator('#btnNewAgent').click();
-    await page.getByRole('button', { name: 'Repo' }).click();
+    await page.getByRole('button', { name: 'Workspace' }).click();
     await page.locator('#nrName').fill('scratch');
     await page.locator('#nrPath').fill(fleet.daemon.home);
     await page.getByRole('button', { name: 'Create agent' }).click();
@@ -86,11 +86,11 @@ test.describe('Agent roster', () => {
     expect(overflow).toBeLessThanOrEqual(0);
   });
 
-  test('a scheduled agent shows its next departure; the assistant is on call', async ({ page }) => {
+  test('a scheduled workspace shows its next routine; ops is on call', async ({ page }) => {
     const nightly = agentRow(page, 'nightly');
     await expect(nightly.locator('.agent-next')).toContainText(/^(\w{3} )?03:00/);
-    await expect(nightly.locator('.agent-next')).toContainText('0 3 * * *');
-    await expect(agentRow(page, 'concierge').locator('.agent-next')).toHaveText('On call');
+    await expect(nightly.locator('.agent-next')).toContainText('1 routine');
+    await expect(agentRow(page, 'ops').locator('.agent-next')).toHaveText('On call');
     await expect(agentRow(page, 'perf-check').locator('.agent-next')).toHaveText('On request');
   });
 

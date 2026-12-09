@@ -4,7 +4,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{AgentId, SessionId, clip_chars};
+use crate::agent::AgentKind;
+use crate::ids::{AgentId, RoutineId, SessionId, clip_chars};
 use crate::session::{SessionEvent, SessionEventKind, SessionRecord};
 
 pub const BRIEFING_MESSAGES: usize = 20;
@@ -36,6 +37,26 @@ pub struct SessionWithEvents<'a> {
     pub events: &'a [SessionEvent],
 }
 
+/// Compact routine summary included in an agent's session briefing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutineBriefingItem {
+    pub name: RoutineId,
+    pub description: String,
+    pub schedule: Option<String>,
+    pub paused: bool,
+    pub circuit_tripped: bool,
+}
+
+/// Compact fleet-wide agent summary included in the `ops` coordinator's briefing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetAgentBriefingItem {
+    pub name: AgentId,
+    pub kind: AgentKind,
+    pub repo: Option<String>,
+    pub routines: Vec<RoutineId>,
+    pub running_sessions: usize,
+}
+
 /// Context passed into [`build_briefing`].
 #[derive(Debug, Clone)]
 pub struct BriefingInput<'a> {
@@ -44,6 +65,10 @@ pub struct BriefingInput<'a> {
     pub agent_notes_path: &'a str,
     pub agent_notes: Option<&'a str>,
     pub shared_memory: Option<&'a str>,
+    /// Routines owned by this agent.
+    pub routines: &'a [RoutineBriefingItem],
+    /// Fleet-wide agents overview (populated for `ops`).
+    pub fleet_agents: &'a [FleetAgentBriefingItem],
     /// Recent sessions for this agent, newest first.
     pub recent_sessions: &'a [SessionWithEvents<'a>],
 }
@@ -99,6 +124,12 @@ pub fn build_briefing(input: &BriefingInput<'_>) -> Briefing {
 
     if let Some(mem_section) = build_memory_section(input, &mut briefing) {
         sections.push(mem_section);
+    }
+    if let Some(routines_section) = build_routines_section(input) {
+        sections.push(routines_section);
+    }
+    if let Some(fleet_section) = build_fleet_overview_section(input) {
+        sections.push(fleet_section);
     }
     if let Some(sibling_section) = build_siblings_section(input, &mut briefing) {
         sections.push(sibling_section);
@@ -160,6 +191,58 @@ fn build_memory_section(input: &BriefingInput<'_>, briefing: &mut Briefing) -> O
     (!mem.is_empty()).then(|| format!("## Your memory\n{}", mem.join("\n\n")))
 }
 
+fn build_routines_section(input: &BriefingInput<'_>) -> Option<String> {
+    if input.routines.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(input.routines.len());
+    for r in input.routines {
+        let state = if r.circuit_tripped {
+            "circuit tripped"
+        } else if r.paused {
+            "paused"
+        } else if r.schedule.is_some() {
+            "active"
+        } else {
+            "manual"
+        };
+        let sched = r.schedule.as_deref().unwrap_or("manual");
+        let desc = sanitize_inline_turn(&r.description, 160);
+        if desc.is_empty() {
+            lines.push(format!("- `{}` ({sched}, {state})", r.name));
+        } else {
+            lines.push(format!("- `{}` ({sched}, {state}): {desc}", r.name));
+        }
+    }
+    Some(format!("## Your routines\n{}", lines.join("\n")))
+}
+
+fn build_fleet_overview_section(input: &BriefingInput<'_>) -> Option<String> {
+    if input.fleet_agents.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(input.fleet_agents.len());
+    for a in input.fleet_agents {
+        let kind = match a.kind {
+            AgentKind::Ops => "ops",
+            AgentKind::Workspace => "workspace",
+        };
+        let mut parts = vec![kind.to_owned()];
+        if let Some(repo) = &a.repo {
+            parts.push(format!("repo {}", sanitize_inline_turn(repo, 120)));
+        }
+        if !a.routines.is_empty() {
+            let names: Vec<&str> = a.routines.iter().map(RoutineId::as_str).collect();
+            parts.push(format!("routines: {}", names.join(", ")));
+        }
+        if a.running_sessions > 0 {
+            parts.push(format!("{} running", a.running_sessions));
+        }
+        lines.push(format!("- `{}` ({})", a.name, parts.join(" · ")));
+    }
+    Some(format!("## Fleet agents\n{}", lines.join("\n")))
+}
+
 fn build_siblings_section(input: &BriefingInput<'_>, briefing: &mut Briefing) -> Option<String> {
     let mut running = Vec::new();
     for entry in input
@@ -185,10 +268,13 @@ fn build_siblings_section(input: &BriefingInput<'_>, briefing: &mut Briefing) ->
             _ => None,
         });
         let started = entry.session.started_at.unwrap_or(entry.session.created_at);
+        let label = match &entry.session.routine_id {
+            Some(routine) => format!("{} · routine {routine}", entry.session.trigger),
+            None => entry.session.trigger.to_string(),
+        };
         let mut line = format!(
-            "- session {} ({}), started {} UTC, status {}\n  asked: {}",
+            "- session {} ({label}), started {} UTC, status {}\n  asked: {}",
             entry.session.id.short(),
-            entry.session.trigger,
             started.format("%H:%M"),
             entry.session.status,
             sanitize_inline_turn(asked, 300)
@@ -390,7 +476,7 @@ mod tests {
     fn sample_session(id: &str, agent: &AgentId, status: SessionStatus) -> SessionRecord {
         let def = build_template_agent(
             agent.clone(),
-            AgentTemplate::Default,
+            AgentTemplate::Workspace,
             HarnessKind::Script,
             None,
             None,
@@ -399,6 +485,7 @@ mod tests {
         SessionRecord {
             id: SessionId::parse(id).unwrap(),
             agent_id: agent.clone(),
+            routine_id: None,
             trigger: TriggerKind::Message,
             handoff_mode: None,
             status,
@@ -480,6 +567,20 @@ mod tests {
             agent_notes_path: "agents/ops.md",
             agent_notes: Some("remember MARKER-ALPHA"),
             shared_memory: None,
+            routines: &[RoutineBriefingItem {
+                name: RoutineId::new("retro").unwrap(),
+                description: "Weekly retro".to_owned(),
+                schedule: Some("0 10 * * SUN".to_owned()),
+                paused: false,
+                circuit_tripped: false,
+            }],
+            fleet_agents: &[FleetAgentBriefingItem {
+                name: AgentId::new("gs").unwrap(),
+                kind: AgentKind::Workspace,
+                repo: Some("~/src/gs".to_owned()),
+                routines: vec![RoutineId::new("perf").unwrap()],
+                running_sessions: 1,
+            }],
             recent_sessions: &recent,
         });
 
@@ -488,6 +589,18 @@ mod tests {
         assert!(briefing.text.contains("MARKER-ALPHA"));
         assert!(briefing.text.contains("you: status?"));
         assert!(briefing.text.contains("agent: all green"));
+        assert!(briefing.text.contains("## Your routines"));
+        assert!(
+            briefing
+                .text
+                .contains("`retro` (0 10 * * SUN, active): Weekly retro")
+        );
+        assert!(briefing.text.contains("## Fleet agents"));
+        assert!(
+            briefing
+                .text
+                .contains("`gs` (workspace · repo ~/src/gs · routines: perf · 1 running)")
+        );
     }
 
     #[test]

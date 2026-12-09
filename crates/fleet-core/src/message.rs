@@ -2,7 +2,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString, IntoStaticStr};
 
-use crate::ids::{AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, SessionId};
+use crate::ids::{
+    AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, RoutineId, SessionId,
+};
 
 /// Explicit lifecycle state for an agent question (`fleet ask`).
 #[derive(
@@ -130,6 +132,8 @@ impl OneShotStatus {
 pub struct OneShotSchedule {
     pub id: OneShotId,
     pub agent_id: AgentId,
+    #[serde(default)]
+    pub routine_id: Option<RoutineId>,
     pub prompt_override: Option<String>,
     pub run_at: DateTime<Utc>,
     pub status: OneShotStatus,

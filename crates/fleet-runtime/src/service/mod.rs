@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use fleet_core::agent::{
-    AgentDef, AgentKind, AgentRuntimeState, AgentTemplate, CalibrationSuggestion, DeliveryPolicy,
-    HandoffMode, HarnessKind, OverlapPolicy, PauseAction, ResolvedWorkspaceMode, WorkspacePolicy,
+    AgentDef, AgentKind, AgentTemplate, CalibrationSuggestion, DeliveryPolicy, HandoffMode,
+    HarnessKind, OverlapPolicy, PauseAction, ResolvedWorkspaceMode, RuntimeState, WorkspacePolicy,
     build_template_agent, suggest_guardrails,
 };
 use fleet_core::briefing::LastLine;
@@ -19,13 +19,17 @@ use fleet_core::config::{FleetConfig, FleetPaths, expand_tilde};
 use fleet_core::error::{FleetError, Result};
 use fleet_core::events::{ChangeScope, DomainEvent};
 use fleet_core::ids::{
-    AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, SessionId,
+    AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, RoutineId, SessionId,
     validate_artifact_location,
 };
 use fleet_core::message::{
     ArtifactRecord, AskOutcome, MemoryFileSummary, MemoryMetricChart, MemorySearchHit,
     MemoryTarget, MetricPoint, NotificationRecord, OneShotSchedule, OneShotStatus, QuestionRecord,
     QuestionStatus,
+};
+use fleet_core::routine::{
+    RoutineDef, RoutineTemplate, build_template_routine, parse_routine_markdown,
+    validate_routine_mutation,
 };
 use fleet_core::session::{
     ExecutionSnapshot, SessionEvent, SessionEventKind, SessionRecord, SessionStatus, TriggerKind,
@@ -70,12 +74,31 @@ pub struct CreateAgentInput {
     pub post_check: Option<String>,
 }
 
+/// Parameters for creating a new routine under an agent via [`FleetService::create_routine`].
+#[derive(Debug, Clone)]
+pub struct CreateRoutineInput {
+    pub name: RoutineId,
+    pub template: RoutineTemplate,
+    pub schedule: Option<String>,
+    pub description: Option<String>,
+    pub instructions: Option<String>,
+}
+
+/// Aggregated status summary for one routine owned by an agent.
+#[derive(Debug, Clone)]
+pub struct RoutineSummary {
+    pub routine: RoutineDef,
+    pub runtime: RuntimeState,
+    pub next_run_at: Option<DateTime<Utc>>,
+}
+
 /// Aggregated roster summary for one agent.
 #[derive(Debug, Clone)]
 pub struct AgentSummary {
     pub agent: AgentDef,
     pub kind: AgentKind,
-    pub runtime: AgentRuntimeState,
+    pub runtime: RuntimeState,
+    pub routines: Vec<RoutineSummary>,
     pub next_run_at: Option<DateTime<Utc>>,
     pub running: usize,
     pub waiting: usize,
@@ -163,6 +186,8 @@ pub(crate) struct SessionOpening {
     pub reset_reason: Option<String>,
 }
 
+type QueueKey = (AgentId, Option<RoutineId>);
+
 /// Deep capability facade owning every domain invariant, session actor, and state transition.
 /// Transports (`fleet-web`, `fleet-cli`, `fleet-telegram`, `scheduler`) call only this surface.
 pub struct FleetService {
@@ -177,7 +202,7 @@ pub struct FleetService {
     pub(crate) active_sessions: Mutex<HashMap<SessionId, ActiveSessionHandle>>,
     pub(crate) active_pgids: Arc<StdRwLock<HashMap<SessionId, i32>>>,
     pub(crate) session_quotas: Mutex<HashMap<SessionId, SessionQuota>>,
-    pub(crate) agent_queues: Mutex<HashMap<AgentId, Arc<Mutex<()>>>>,
+    pub(crate) agent_queues: Mutex<HashMap<QueueKey, Arc<Mutex<()>>>>,
     pub(crate) session_tokens: RwLock<HashMap<String, SessionAuth>>,
     pub(crate) inline_waiters: Mutex<HashMap<QuestionId, oneshot::Sender<String>>>,
     pub(crate) web_auth_nonces: Mutex<HashMap<String, Instant>>,
@@ -400,36 +425,53 @@ impl FleetService {
     pub async fn delete_agent(&self, caller: &Caller, id: &AgentId) -> Result<()> {
         caller.require_operator()?;
         self.agents.delete(id).await?;
+        let _ = self.db.delete_runtime(id.clone(), None).await;
         self.emit(DomainEvent::Changed {
             scope: ChangeScope::Agents,
         });
         Ok(())
     }
 
-    pub async fn set_agent_paused(
+    /// Pause or unpause an agent (master switch across all its routines) or one specific routine.
+    pub async fn set_paused(
         &self,
         caller: &Caller,
-        id: &AgentId,
+        agent_id: &AgentId,
+        routine_id: Option<&RoutineId>,
         action: PauseAction,
-    ) -> Result<AgentRuntimeState> {
-        caller.require_schedule_management()?;
-        if let Caller::Agent(auth) = caller
-            && auth.agent_id != *id
-        {
-            caller.require_dispatch()?;
+    ) -> Result<RuntimeState> {
+        if let Some(rid) = routine_id {
+            caller.authorize_agent_scope(agent_id)?;
+            let _ = self.agents.get_routine(agent_id, rid).await?;
+        } else {
+            caller.require_schedule_management()?;
+            if let Caller::Agent(auth) = caller
+                && auth.agent_id != *agent_id
+            {
+                caller.require_dispatch()?;
+            }
+            let _ = self.agents.get(agent_id).await?;
         }
-        // Verify agent exists before mutating runtime state.
-        let _ = self.agents.get(id).await?;
         // Only an operator may clear a tripped circuit breaker.
         if matches!(caller, Caller::Agent(_)) && action == PauseAction::Unpause {
-            let current = self.db.get_agent_runtime(id.clone()).await?;
+            let current = self
+                .db
+                .get_runtime(agent_id.clone(), routine_id.cloned())
+                .await?;
             if current.schedule_state.is_circuit_tripped() {
+                let target = match routine_id {
+                    Some(rid) => format!("routine '{agent_id}:{rid}'"),
+                    None => format!("agent '{agent_id}'"),
+                };
                 return Err(FleetError::Forbidden(format!(
-                    "only an operator may unpause circuit-tripped agent '{id}'"
+                    "only an operator may unpause circuit-tripped {target}"
                 )));
             }
         }
-        let state = self.db.set_agent_paused(id.clone(), action).await?;
+        let state = self
+            .db
+            .set_paused(agent_id.clone(), routine_id.cloned(), action)
+            .await?;
         self.emit(DomainEvent::Changed {
             scope: ChangeScope::Agents,
         });
@@ -457,12 +499,101 @@ impl FleetService {
         Ok(suggestion)
     }
 
-    /// Find the agent bound to `ChannelBinding::TelegramDefault` (concierge), if any.
-    pub async fn find_telegram_concierge(&self) -> Result<Option<AgentDef>> {
+    /// Find the agent bound to `ChannelBinding::TelegramDefault` (`ops`), if any.
+    pub async fn find_telegram_ops(&self) -> Result<Option<AgentDef>> {
         let all = self.agents.list().await?;
         Ok(all
             .into_iter()
             .find(|a| a.meta.channel == Some(fleet_core::agent::ChannelBinding::TelegramDefault)))
+    }
+
+    // --- Routine management (operator, self-scoped agent, or `ops`) ---
+
+    pub async fn create_routine(
+        &self,
+        caller: &Caller,
+        agent_id: &AgentId,
+        input: CreateRoutineInput,
+    ) -> Result<RoutineDef> {
+        caller.authorize_agent_scope(agent_id)?;
+        let parent = self.agents.get(agent_id).await?;
+        let mut draft = build_template_routine(
+            input.name,
+            input.template,
+            input.schedule,
+            input.description,
+            &self.agents.routines_dir_for(agent_id),
+        );
+        if let Some(instructions) = input.instructions {
+            draft.instructions = instructions;
+        }
+        validate_routine_mutation(caller, &parent.meta, &draft, None)?;
+        let created = self.agents.create_routine(agent_id, &draft).await?;
+        self.emit(DomainEvent::Changed {
+            scope: ChangeScope::Agents,
+        });
+        Ok(created)
+    }
+
+    pub async fn get_routine_source(
+        &self,
+        caller: &Caller,
+        agent_id: &AgentId,
+        routine_id: &RoutineId,
+    ) -> Result<(String, String)> {
+        caller.authorize_agent_scope(agent_id)?;
+        let (path, content) = self
+            .agents
+            .read_routine_source(agent_id, routine_id)
+            .await?;
+        Ok((path.display().to_string(), content))
+    }
+
+    pub async fn update_routine_source(
+        &self,
+        caller: &Caller,
+        agent_id: &AgentId,
+        routine_id: &RoutineId,
+        content: &str,
+    ) -> Result<RoutineDef> {
+        caller.authorize_agent_scope(agent_id)?;
+        let parent = self.agents.get(agent_id).await?;
+        let existing = parent.routine(routine_id);
+        let path = self.agents.routine_path_for(agent_id, routine_id);
+        let parsed = parse_routine_markdown(content, &path)?;
+        if &parsed.meta.name != routine_id {
+            return Err(FleetError::InvalidInput(format!(
+                "frontmatter name '{}' must match routine '{routine_id}'",
+                parsed.meta.name
+            )));
+        }
+        validate_routine_mutation(caller, &parent.meta, &parsed, existing)?;
+        let updated = self
+            .agents
+            .save_routine_source(agent_id, routine_id, content)
+            .await?;
+        self.emit(DomainEvent::Changed {
+            scope: ChangeScope::Agents,
+        });
+        Ok(updated)
+    }
+
+    pub async fn delete_routine(
+        &self,
+        caller: &Caller,
+        agent_id: &AgentId,
+        routine_id: &RoutineId,
+    ) -> Result<()> {
+        caller.authorize_agent_scope(agent_id)?;
+        self.agents.delete_routine(agent_id, routine_id).await?;
+        let _ = self
+            .db
+            .delete_runtime(agent_id.clone(), Some(routine_id.clone()))
+            .await;
+        self.emit(DomainEvent::Changed {
+            scope: ChangeScope::Agents,
+        });
+        Ok(())
     }
 
     // --- Triggering, messaging & resuming sessions ---
@@ -479,7 +610,7 @@ impl FleetService {
         let effective_trigger = match caller {
             Caller::Operator => trigger,
             Caller::Agent(_) => {
-                let rt = self.db.get_agent_runtime(agent_id.clone()).await?;
+                let rt = self.db.get_runtime(agent_id.clone(), None).await?;
                 if !rt.schedule_state.allows_scheduled_run() {
                     return Err(FleetError::Forbidden(format!(
                         "cannot dispatch paused or circuit-tripped agent '{agent_id}'"
@@ -489,8 +620,59 @@ impl FleetService {
             }
         };
         let prompt = prompt_override.unwrap_or_else(|| agent.instructions.clone());
+        let snapshot = ExecutionSnapshot::from_agent(&agent, None);
+        let overlap = agent.meta.overlap;
         self.enqueue_session(
             agent,
+            snapshot,
+            overlap,
+            effective_trigger,
+            None,
+            prompt,
+            SessionOpening::default(),
+            None,
+        )
+        .await
+    }
+
+    /// Trigger a specific named routine belonging to `agent_id`.
+    /// Operators, `ops` (`DispatchAgents`), and the owning agent itself may trigger its routines.
+    pub async fn trigger_routine(
+        self: &Arc<Self>,
+        caller: &Caller,
+        agent_id: &AgentId,
+        routine_id: &RoutineId,
+        trigger: TriggerKind,
+        prompt_override: Option<String>,
+    ) -> Result<SessionRecord> {
+        caller.authorize_agent_scope(agent_id)?;
+        let agent = self.agents.get(agent_id).await?;
+        let routine = agent
+            .routine(routine_id)
+            .ok_or_else(|| FleetError::not_found("routine", format!("{agent_id}:{routine_id}")))?
+            .clone();
+        let effective_trigger = match caller {
+            Caller::Operator => trigger,
+            Caller::Agent(_) => {
+                let rt = self
+                    .db
+                    .get_runtime(agent_id.clone(), Some(routine_id.clone()))
+                    .await?;
+                if rt.schedule_state.is_circuit_tripped() {
+                    return Err(FleetError::Forbidden(format!(
+                        "cannot trigger circuit-tripped routine '{agent_id}:{routine_id}'"
+                    )));
+                }
+                TriggerKind::Manual
+            }
+        };
+        let prompt = prompt_override.unwrap_or_else(|| routine.instructions.clone());
+        let snapshot = ExecutionSnapshot::from_routine(&agent, &routine);
+        let overlap = routine.meta.overlap;
+        self.enqueue_session(
+            agent,
+            snapshot,
+            overlap,
             effective_trigger,
             None,
             prompt,
@@ -505,12 +687,28 @@ impl FleetService {
         self: &Arc<Self>,
         one_shot_id: OneShotId,
         agent_id: &AgentId,
+        routine_id: Option<&RoutineId>,
         prompt_override: Option<String>,
     ) -> Result<SessionRecord> {
         let agent = self.agents.get(agent_id).await?;
-        let prompt = prompt_override.unwrap_or_else(|| agent.instructions.clone());
+        let (snapshot, overlap, prompt) = if let Some(rid) = routine_id {
+            let routine = agent
+                .routine(rid)
+                .ok_or_else(|| FleetError::not_found("routine", format!("{agent_id}:{rid}")))?;
+            let snap = ExecutionSnapshot::from_routine(&agent, routine);
+            let ov = routine.meta.overlap;
+            let p = prompt_override.unwrap_or_else(|| routine.instructions.clone());
+            (snap, ov, p)
+        } else {
+            let snap = ExecutionSnapshot::from_agent(&agent, None);
+            let ov = agent.meta.overlap;
+            let p = prompt_override.unwrap_or_else(|| agent.instructions.clone());
+            (snap, ov, p)
+        };
         self.enqueue_session(
             agent,
+            snapshot,
+            overlap,
             TriggerKind::OneShot,
             None,
             prompt,
@@ -521,8 +719,8 @@ impl FleetService {
     }
 
     /// Send a human message to an agent.
-    /// Repo agents start a handoff session; routine/concierge agents continue their latest
-    /// resumable session if idle within `conversation_idle_minutes`, else start a parallel one.
+    /// Repo-backed workspace agents start a handoff session; `ops` and repo-less agents continue
+    /// their latest resumable non-routine session if idle within `conversation_idle_minutes`.
     pub async fn send_message(
         self: &Arc<Self>,
         caller: &Caller,
@@ -538,16 +736,19 @@ impl FleetService {
             ));
         }
         let agent = self.agents.get(agent_id).await?;
-        let kind = agent.meta.kind();
 
-        if kind == AgentKind::Repo || mode.is_some() {
+        if agent.meta.repo.is_some() || mode.is_some() {
             let handoff_mode = mode
                 .or(agent.meta.handoff_default)
                 .unwrap_or(HandoffMode::Send);
             let prompt = format_handoff_prompt(handoff_mode, trimmed);
+            let snapshot = ExecutionSnapshot::from_agent(&agent, Some(handoff_mode));
+            let overlap = agent.meta.overlap;
             return self
                 .enqueue_session(
                     agent,
+                    snapshot,
+                    overlap,
                     TriggerKind::Handoff,
                     Some(handoff_mode),
                     prompt,
@@ -565,8 +766,12 @@ impl FleetService {
             return Ok(session);
         }
 
+        let snapshot = ExecutionSnapshot::from_agent(&agent, None);
+        let overlap = agent.meta.overlap;
         self.enqueue_session(
             agent,
+            snapshot,
+            overlap,
             TriggerKind::Message,
             None,
             trimmed.to_owned(),
@@ -627,7 +832,10 @@ impl FleetService {
             .agents
             .get(&existing.agent_id)
             .await
-            .map_or(OverlapPolicy::Allow, |a| a.meta.overlap);
+            .map_or(OverlapPolicy::Allow, |a| match &existing.routine_id {
+                Some(rid) => a.routine(rid).map_or(a.meta.overlap, |r| r.meta.overlap),
+                None => a.meta.overlap,
+            });
 
         let (control_tx, control_rx) = watch::channel(ControlSignal::Running);
         let (state_tx, _) = watch::channel(SessionStatus::Running);
@@ -692,9 +900,15 @@ impl FleetService {
         Ok(marked)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal session enqueue helper bundling session creation parameters"
+    )]
     async fn enqueue_session(
         self: &Arc<Self>,
         agent: AgentDef,
+        snapshot: ExecutionSnapshot,
+        overlap: OverlapPolicy,
         trigger: TriggerKind,
         handoff_mode: Option<HandoffMode>,
         prompt: String,
@@ -703,12 +917,15 @@ impl FleetService {
     ) -> Result<SessionRecord> {
         let is_human_message = matches!(trigger, TriggerKind::Message | TriggerKind::Handoff);
         let atomic_skip_if_executing = !is_human_message
-            && agent.meta.overlap == OverlapPolicy::Skip
+            && overlap == OverlapPolicy::Skip
             && matches!(trigger, TriggerKind::Schedule | TriggerKind::OneShot);
-        if !is_human_message && agent.meta.overlap == OverlapPolicy::CancelPrevious {
+        if !is_human_message && overlap == OverlapPolicy::CancelPrevious {
             let active = self
                 .db
-                .list_executing_sessions(agent.meta.name.clone())
+                .list_executing_sessions_for_routine(
+                    agent.meta.name.clone(),
+                    snapshot.routine_id.clone(),
+                )
                 .await?;
             for prev in &active {
                 let _ = self.cancel_session_internal(&prev.id).await;
@@ -722,7 +939,6 @@ impl FleetService {
             )));
         }
 
-        let snapshot = ExecutionSnapshot::from_agent(&agent, handoff_mode);
         let session_id = SessionId::generate();
         let log_path = self
             .paths
@@ -790,7 +1006,7 @@ impl FleetService {
         let record_clone = record.clone();
         self.spawn_task(svc.execute_new_session(
             record_clone,
-            agent.meta.overlap,
+            overlap,
             opening,
             control_tx,
             control_rx,
@@ -1283,8 +1499,11 @@ impl FleetService {
         limit: usize,
     ) -> Result<Vec<MetricPoint>> {
         let effective_agent = match caller {
-            Caller::Agent(auth) => Some(auth.agent_id.clone()),
             Caller::Operator => agent_id,
+            Caller::Agent(auth) if auth.has(fleet_core::agent::AgentCapability::DispatchAgents) => {
+                agent_id
+            }
+            Caller::Agent(auth) => Some(auth.agent_id.clone()),
         };
         self.db
             .list_metrics(effective_agent, metric_name, limit)
@@ -1336,19 +1555,29 @@ impl FleetService {
         &self,
         caller: &Caller,
         agent_id: AgentId,
+        routine_id: Option<RoutineId>,
         run_at: DateTime<Utc>,
         prompt_override: Option<String>,
     ) -> Result<OneShotSchedule> {
-        caller.require_schedule_management()?;
-        if let Caller::Agent(auth) = caller
-            && (auth.agent_id != agent_id || prompt_override.is_some())
+        caller.authorize_agent_scope(&agent_id)?;
+        let agent = self.agents.get(&agent_id).await?;
+        if let Some(rid) = &routine_id
+            && agent.routine(rid).is_none()
         {
-            caller.require_dispatch()?;
+            return Err(FleetError::not_found(
+                "routine",
+                format!("{agent_id}:{rid}"),
+            ));
         }
-        let _ = self.agents.get(&agent_id).await?;
         let sched = self
             .db
-            .add_one_shot(OneShotId::generate(), agent_id, prompt_override, run_at)
+            .add_one_shot(
+                OneShotId::generate(),
+                agent_id,
+                routine_id,
+                prompt_override,
+                run_at,
+            )
             .await?;
         self.emit(DomainEvent::Changed {
             scope: ChangeScope::Agents,
@@ -1364,13 +1593,12 @@ impl FleetService {
     }
 
     pub async fn cancel_one_shot(&self, caller: &Caller, id: &OneShotId) -> Result<bool> {
-        caller.require_schedule_management()?;
-        if let Caller::Agent(auth) = caller {
+        if let Caller::Agent(_) = caller {
             let pending = self.db.list_one_shots(Some(OneShotStatus::Pending)).await?;
-            if let Some(target) = pending.into_iter().find(|os| &os.id == id)
-                && target.agent_id != auth.agent_id
-            {
-                caller.require_dispatch()?;
+            if let Some(target) = pending.into_iter().find(|os| &os.id == id) {
+                caller.authorize_agent_scope(&target.agent_id)?;
+            } else {
+                return Ok(false);
             }
         }
         let cancelled = self.db.cancel_one_shot(id.clone()).await?;
@@ -1411,13 +1639,15 @@ impl FleetService {
         self.db.set_telegram_offset(offset).await
     }
 
-    pub(crate) async fn acquire_agent_queue_slot(&self, agent_id: &AgentId) -> OwnedMutexGuard<()> {
+    pub(crate) async fn acquire_agent_queue_slot(
+        &self,
+        agent_id: &AgentId,
+        routine_id: Option<&RoutineId>,
+    ) -> OwnedMutexGuard<()> {
+        let key = (agent_id.clone(), routine_id.cloned());
         let mutex = {
             let mut map = self.agent_queues.lock().await;
-            Arc::clone(
-                map.entry(agent_id.clone())
-                    .or_insert_with(|| Arc::new(Mutex::new(()))),
-            )
+            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
         };
         mutex.lock_owned().await
     }
@@ -1441,10 +1671,10 @@ impl FleetService {
             i64::try_from(cfg.conversation_idle_minutes.saturating_mul(60)).unwrap_or(43_200);
         let Some(prev) = self
             .db
-            .list_sessions(Some(agent_id.clone()), 1)
+            .list_sessions(Some(agent_id.clone()), 10)
             .await?
             .into_iter()
-            .next()
+            .find(|s| s.routine_id.is_none())
         else {
             return Ok((None, None));
         };
@@ -1623,7 +1853,7 @@ mod tests {
             &Caller::Operator,
             CreateAgentInput {
                 name: id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -1635,7 +1865,7 @@ mod tests {
         .await
         .unwrap();
 
-        let md = "---\nname: helper\ndescription: Helper\nenabled: true\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho \"FLEET_SESSION_ID=native-1\"\necho \"FLEET_SUMMARY=ok\"\n";
+        let md = "---\nname: helper\ndescription: Helper\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho \"FLEET_SESSION_ID=native-1\"\necho \"FLEET_SUMMARY=ok\"\n";
         svc.update_agent_source(&Caller::Operator, &id, md)
             .await
             .unwrap();
@@ -1727,7 +1957,7 @@ mod tests {
             &Caller::Operator,
             CreateAgentInput {
                 name: other_id.clone(),
-                template: AgentTemplate::Default,
+                template: AgentTemplate::Workspace,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -1742,6 +1972,7 @@ mod tests {
             .add_one_shot(
                 &Caller::Operator,
                 id.clone(),
+                None,
                 Utc::now() + chrono::Duration::hours(1),
                 None,
             )
@@ -1751,6 +1982,7 @@ mod tests {
             .add_one_shot(
                 &Caller::Operator,
                 other_id.clone(),
+                None,
                 Utc::now() + chrono::Duration::hours(1),
                 None,
             )
@@ -1775,6 +2007,164 @@ mod tests {
             !svc.cancel_one_shot(&Caller::Operator, &other_os.id)
                 .await
                 .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_agent_and_ops_manage_routines_with_scope_and_permission_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = FleetPaths::from_root(tmp.path().to_path_buf(), 0);
+        let svc = FleetService::boot(paths, FleetConfig::default(), None)
+            .await
+            .unwrap();
+
+        let gs = AgentId::new("gs").unwrap();
+        let fleet_ws = AgentId::new("fleet-ws").unwrap();
+        let ops = AgentId::new("ops").unwrap();
+        for (name, template, repo) in [
+            (
+                &gs,
+                AgentTemplate::Workspace,
+                Some(tmp.path().display().to_string()),
+            ),
+            (
+                &fleet_ws,
+                AgentTemplate::Workspace,
+                Some(tmp.path().display().to_string()),
+            ),
+            (&ops, AgentTemplate::Ops, None),
+        ] {
+            svc.create_agent(
+                &Caller::Operator,
+                CreateAgentInput {
+                    name: name.clone(),
+                    template,
+                    harness: Some(HarnessKind::Script),
+                    repo,
+                    description: None,
+                    workspace: Some(WorkspacePolicy::Readonly),
+                    delivery: Some(DeliveryPolicy::Report),
+                    post_check: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        let gs_caller = Caller::Agent(SessionAuth {
+            session_id: SessionId::generate(),
+            agent_id: gs.clone(),
+            capabilities: Vec::new(),
+        });
+        let ops_caller = Caller::Agent(SessionAuth {
+            session_id: SessionId::generate(),
+            agent_id: ops.clone(),
+            capabilities: vec![
+                fleet_core::agent::AgentCapability::DispatchAgents,
+                fleet_core::agent::AgentCapability::ManageSchedules,
+                fleet_core::agent::AgentCapability::WriteSharedMemory,
+            ],
+        });
+
+        let r_id = RoutineId::new("perf").unwrap();
+        // Workspace agent can create, edit, pause/unpause, and trigger its OWN routine.
+        let created = svc
+            .create_routine(
+                &gs_caller,
+                &gs,
+                CreateRoutineInput {
+                    name: r_id.clone(),
+                    template: RoutineTemplate::PerfMonitor,
+                    schedule: Some("0 7 * * *".to_owned()),
+                    description: None,
+                    instructions: Some("echo \"FLEET_SUMMARY=perf ok\"\n".to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.meta.name, r_id);
+        assert_eq!(created.meta.schedule.as_deref(), Some("0 7 * * *"));
+
+        // Workspace agent CANNOT create or touch another workspace's routines.
+        assert!(matches!(
+            svc.create_routine(
+                &gs_caller,
+                &fleet_ws,
+                CreateRoutineInput {
+                    name: r_id.clone(),
+                    template: RoutineTemplate::Default,
+                    schedule: None,
+                    description: None,
+                    instructions: Some("echo hi".to_owned()),
+                },
+            )
+            .await,
+            Err(FleetError::Forbidden(_))
+        ));
+
+        // `ops` CAN create and manage routines on any workspace agent.
+        let ops_created = svc
+            .create_routine(
+                &ops_caller,
+                &fleet_ws,
+                CreateRoutineInput {
+                    name: r_id.clone(),
+                    template: RoutineTemplate::Default,
+                    schedule: None,
+                    description: Some("Created by ops".to_owned()),
+                    instructions: Some("echo \"FLEET_SUMMARY=ops routine ok\"\n".to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ops_created.meta.name, r_id);
+
+        // Self-trigger runs the routine session tagged with `routine_id`.
+        let sess = svc
+            .trigger_routine(&gs_caller, &gs, &r_id, TriggerKind::Manual, None)
+            .await
+            .unwrap();
+        assert_eq!(sess.routine_id.as_ref(), Some(&r_id));
+        let done = svc.wait_for_session(&sess.id).await.unwrap();
+        assert_eq!(done.status, SessionStatus::Completed);
+
+        // Self-scoped source read/edit.
+        let (_, r_src) = svc
+            .get_routine_source(&gs_caller, &gs, &r_id)
+            .await
+            .unwrap();
+        let edited_src = r_src.replace("perf ok", "perf updated");
+        svc.update_routine_source(&gs_caller, &gs, &r_id, &edited_src)
+            .await
+            .unwrap();
+
+        // Routine pause / unpause + summary visibility.
+        svc.set_paused(&gs_caller, &gs, Some(&r_id), PauseAction::Pause)
+            .await
+            .unwrap();
+        let detail = svc.get_agent_detail(&gs).await.unwrap();
+        assert_eq!(detail.summary.kind, AgentKind::Workspace);
+        assert_eq!(detail.summary.routines.len(), 1);
+        assert!(
+            detail.summary.routines[0]
+                .runtime
+                .schedule_state
+                .is_paused()
+        );
+
+        svc.set_paused(&gs_caller, &gs, Some(&r_id), PauseAction::Unpause)
+            .await
+            .unwrap();
+
+        // Routine delete removes file + runtime row.
+        svc.delete_routine(&gs_caller, &gs, &r_id).await.unwrap();
+        assert!(
+            svc.get_agent_detail(&gs)
+                .await
+                .unwrap()
+                .summary
+                .routines
+                .is_empty()
         );
     }
 }

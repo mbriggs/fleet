@@ -2,10 +2,12 @@ use std::str::FromStr;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use fleet_core::agent::{
-    AgentRuntimeState, HandoffMode, HarnessKind, ResolvedWorkspaceMode, ScheduleState,
+    HandoffMode, HarnessKind, ResolvedWorkspaceMode, RuntimeState, ScheduleState,
 };
 use fleet_core::error::{FleetError, Result};
-use fleet_core::ids::{AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, SessionId};
+use fleet_core::ids::{
+    AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, RoutineId, SessionId,
+};
 use fleet_core::message::{
     ArtifactRecord, MetricPoint, NotificationRecord, OneShotSchedule, OneShotStatus,
     QuestionRecord, QuestionStatus,
@@ -15,12 +17,13 @@ use fleet_core::session::{
 };
 use rusqlite::{Connection, Row};
 
-pub(crate) const SCHEMA_VERSION: i64 = 4;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 
 pub(crate) const SCHEMA_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     agent_id TEXT NOT NULL,
+    routine_id TEXT,
     trigger_kind TEXT NOT NULL,
     handoff_mode TEXT,
     status TEXT NOT NULL,
@@ -53,6 +56,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_agent_created ON sessions(agent_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_agent_routine_created ON sessions(agent_id, routine_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
 
 CREATE TABLE IF NOT EXISTS session_events (
@@ -122,6 +126,7 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_session ON artifacts(session_id);
 CREATE TABLE IF NOT EXISTS one_shots (
     id TEXT PRIMARY KEY,
     agent_id TEXT NOT NULL,
+    routine_id TEXT,
     prompt_override TEXT,
     run_at TEXT NOT NULL,
     status TEXT NOT NULL,
@@ -131,13 +136,15 @@ CREATE TABLE IF NOT EXISTS one_shots (
 
 CREATE INDEX IF NOT EXISTS idx_one_shots_due ON one_shots(status, run_at);
 
-CREATE TABLE IF NOT EXISTS agent_runtime (
-    agent_id TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS schedule_runtime (
+    agent_id TEXT NOT NULL,
+    routine_id TEXT NOT NULL DEFAULT '',
     schedule_state TEXT NOT NULL DEFAULT 'active',
     consecutive_failures INTEGER NOT NULL DEFAULT 0,
     tripped_error TEXT,
     last_scheduled_at TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (agent_id, routine_id)
 );
 
 CREATE TABLE IF NOT EXISTS telegram_state (
@@ -152,7 +159,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
 );
 ";
 
-pub(crate) const SESSION_COLUMNS: &str = "id, agent_id, trigger_kind, handoff_mode, status, snapshot_json, harness, model, native_session_id, workdir, lane_branch, workspace_mode, pgid, prompt, summary, error, exit_code, input_tokens, output_tokens, cost_usd, turns, duration_ms, post_check_passed, pr_url, rating, feedback_note, log_path, created_at, started_at, finished_at";
+pub(crate) const SESSION_COLUMNS: &str = "id, agent_id, routine_id, trigger_kind, handoff_mode, status, snapshot_json, harness, model, native_session_id, workdir, lane_branch, workspace_mode, pgid, prompt, summary, error, exit_code, input_tokens, output_tokens, cost_usd, turns, duration_ms, post_check_passed, pr_url, rating, feedback_note, log_path, created_at, started_at, finished_at";
 
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     let mut version: i64 = conn
@@ -194,6 +201,42 @@ fn apply_migration_step(conn: &mut Connection, from_version: i64) -> Result<()> 
             )
             .map_err(sql_err)?;
         }
+        4 => {
+            add_column_if_missing(&tx, "sessions", "routine_id", "TEXT")?;
+            add_column_if_missing(&tx, "one_shots", "routine_id", "TEXT")?;
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_agent_routine_created
+                     ON sessions(agent_id, routine_id, created_at DESC);
+                 CREATE TABLE IF NOT EXISTS schedule_runtime (
+                     agent_id TEXT NOT NULL,
+                     routine_id TEXT NOT NULL DEFAULT '',
+                     schedule_state TEXT NOT NULL DEFAULT 'active',
+                     consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                     tripped_error TEXT,
+                     last_scheduled_at TEXT,
+                     updated_at TEXT NOT NULL,
+                     PRIMARY KEY (agent_id, routine_id)
+                 );",
+            )
+            .map_err(sql_err)?;
+            let has_legacy_table: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'agent_runtime'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(sql_err)?;
+            if has_legacy_table > 0 {
+                tx.execute_batch(
+                    "INSERT OR IGNORE INTO schedule_runtime
+                         (agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at)
+                     SELECT agent_id, '', schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at
+                     FROM agent_runtime;
+                     DROP TABLE agent_runtime;",
+                )
+                .map_err(sql_err)?;
+            }
+        }
         other => {
             return Err(FleetError::Store(format!(
                 "no migration path from schema version {other} to {SCHEMA_VERSION}"
@@ -203,6 +246,30 @@ fn apply_migration_step(conn: &mut Connection, from_version: i64) -> Result<()> 
     tx.pragma_update(None, "user_version", from_version + 1)
         .map_err(sql_err)?;
     tx.commit().map_err(sql_err)?;
+    Ok(())
+}
+
+fn add_column_if_missing(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    column: &str,
+    col_type: &str,
+) -> Result<()> {
+    let mut stmt = tx
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(sql_err)?;
+    let existing = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(sql_err)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(sql_err)?;
+    if !existing.iter().any(|c| c == column) {
+        tx.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {col_type}"),
+            [],
+        )
+        .map_err(sql_err)?;
+    }
     Ok(())
 }
 
@@ -247,6 +314,7 @@ pub(crate) fn row_to_session(row: &Row<'_>) -> Result<SessionRecord> {
     Ok(SessionRecord {
         id: head.id,
         agent_id: head.agent_id,
+        routine_id: head.routine_id,
         trigger: head.trigger,
         handoff_mode: head.handoff_mode,
         status: head.status,
@@ -281,6 +349,7 @@ pub(crate) fn row_to_session(row: &Row<'_>) -> Result<SessionRecord> {
 struct SessionHead {
     id: SessionId,
     agent_id: AgentId,
+    routine_id: Option<RoutineId>,
     trigger: TriggerKind,
     handoff_mode: Option<HandoffMode>,
     status: SessionStatus,
@@ -326,6 +395,11 @@ struct SessionTiming {
 fn decode_session_head(row: &Row<'_>) -> Result<SessionHead> {
     let id = SessionId::parse(row.get::<_, String>("id").map_err(sql_err)?)?;
     let agent_id = AgentId::new(row.get::<_, String>("agent_id").map_err(sql_err)?)?;
+    let routine_id = row
+        .get::<_, Option<String>>("routine_id")
+        .map_err(sql_err)?
+        .map(RoutineId::new)
+        .transpose()?;
     let trigger = TriggerKind::from_str(&row.get::<_, String>("trigger_kind").map_err(sql_err)?)?;
     let handoff_mode = row
         .get::<_, Option<String>>("handoff_mode")
@@ -339,6 +413,7 @@ fn decode_session_head(row: &Row<'_>) -> Result<SessionHead> {
     Ok(SessionHead {
         id,
         agent_id,
+        routine_id,
         trigger,
         handoff_mode,
         status,
@@ -521,6 +596,11 @@ pub(crate) fn row_to_one_shot(row: &Row<'_>) -> Result<OneShotSchedule> {
     Ok(OneShotSchedule {
         id: OneShotId::parse(row.get::<_, String>("id").map_err(sql_err)?)?,
         agent_id: AgentId::new(row.get::<_, String>("agent_id").map_err(sql_err)?)?,
+        routine_id: row
+            .get::<_, Option<String>>("routine_id")
+            .map_err(sql_err)?
+            .map(RoutineId::new)
+            .transpose()?,
         prompt_override: row.get("prompt_override").map_err(sql_err)?,
         run_at: parse_ts(&row.get::<_, String>("run_at").map_err(sql_err)?)?,
         status: OneShotStatus::from_str(&row.get::<_, String>("status").map_err(sql_err)?)?,
@@ -533,8 +613,7 @@ pub(crate) fn row_to_one_shot(row: &Row<'_>) -> Result<OneShotSchedule> {
     })
 }
 
-pub(crate) fn row_to_runtime(row: &Row<'_>) -> Result<AgentRuntimeState> {
-    let agent_id = AgentId::new(row.get::<_, String>("agent_id").map_err(sql_err)?)?;
+fn decode_schedule_state(row: &Row<'_>, label: &str) -> Result<ScheduleState> {
     let state_str: String = row.get("schedule_state").map_err(sql_err)?;
     let consecutive_failures = u32::try_from(
         row.get::<_, i64>("consecutive_failures")
@@ -543,6 +622,36 @@ pub(crate) fn row_to_runtime(row: &Row<'_>) -> Result<AgentRuntimeState> {
     )
     .unwrap_or(u32::MAX);
     let tripped_error: Option<String> = row.get("tripped_error").map_err(sql_err)?;
+    match state_str.as_str() {
+        "active" => Ok(ScheduleState::Active {
+            consecutive_failures,
+        }),
+        "paused" => Ok(ScheduleState::PausedByOperator {
+            consecutive_failures,
+        }),
+        "circuit_tripped" => Ok(ScheduleState::CircuitTripped {
+            consecutive_failures,
+            last_error: tripped_error,
+        }),
+        other => Err(FleetError::Store(format!(
+            "invalid schedule_state '{other}' for {label}"
+        ))),
+    }
+}
+
+pub(crate) fn row_to_runtime(row: &Row<'_>) -> Result<RuntimeState> {
+    let agent_id = AgentId::new(row.get::<_, String>("agent_id").map_err(sql_err)?)?;
+    let raw_routine: String = row.get("routine_id").map_err(sql_err)?;
+    let routine_id = if raw_routine.is_empty() {
+        None
+    } else {
+        Some(RoutineId::new(raw_routine)?)
+    };
+    let label = match &routine_id {
+        Some(rid) => format!("routine '{agent_id}:{rid}'"),
+        None => format!("agent '{agent_id}'"),
+    };
+    let schedule_state = decode_schedule_state(row, &label)?;
     let last_scheduled_at = row
         .get::<_, Option<String>>("last_scheduled_at")
         .map_err(sql_err)?
@@ -550,26 +659,9 @@ pub(crate) fn row_to_runtime(row: &Row<'_>) -> Result<AgentRuntimeState> {
         .transpose()?;
     let updated_at = parse_ts(&row.get::<_, String>("updated_at").map_err(sql_err)?)?;
 
-    let schedule_state = match state_str.as_str() {
-        "active" => ScheduleState::Active {
-            consecutive_failures,
-        },
-        "paused" => ScheduleState::PausedByOperator {
-            consecutive_failures,
-        },
-        "circuit_tripped" => ScheduleState::CircuitTripped {
-            consecutive_failures,
-            last_error: tripped_error,
-        },
-        other => {
-            return Err(FleetError::Store(format!(
-                "invalid schedule_state '{other}' for agent '{agent_id}'"
-            )));
-        }
-    };
-
-    Ok(AgentRuntimeState {
+    Ok(RuntimeState {
         agent_id,
+        routine_id,
         schedule_state,
         last_scheduled_at,
         updated_at,

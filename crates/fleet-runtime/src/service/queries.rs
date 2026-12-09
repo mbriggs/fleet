@@ -2,7 +2,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use chrono::Utc;
-use fleet_core::agent::{next_cron_after, suggest_guardrails};
+use fleet_core::agent::{RuntimeState, ScheduleState, next_cron_after, suggest_guardrails};
 use fleet_core::briefing::last_line_of;
 use fleet_core::error::{FleetError, Result};
 use fleet_core::ids::{AgentId, RelMemoryPath, SessionId};
@@ -12,6 +12,7 @@ use fleet_store::AgentRosterStats;
 
 use super::{
     AgentDetail, AgentSummary, ConversationSession, FleetService, HealthSummary, RawLogSlice,
+    RoutineSummary,
 };
 
 const MAX_RAW_LOG_BYTES: u64 = 256 * 1024;
@@ -160,16 +161,48 @@ impl FleetService {
 
 fn build_agent_summary(
     agent: fleet_core::agent::AgentDef,
-    stats: AgentRosterStats,
+    mut stats: AgentRosterStats,
 ) -> AgentSummary {
+    let now = Utc::now();
     let id = agent.meta.name.clone();
     let kind = agent.meta.kind();
-    let next_run_at = match &agent.meta.schedule {
-        Some(expr) if agent.meta.enabled && stats.runtime.schedule_state.allows_scheduled_run() => {
-            next_cron_after(expr, Utc::now()).ok().flatten()
-        }
-        _ => None,
-    };
+    let agent_allows = stats.runtime.schedule_state.allows_scheduled_run();
+    let mut next_run_at: Option<chrono::DateTime<Utc>> = None;
+
+    let routines: Vec<RoutineSummary> = agent
+        .routines
+        .iter()
+        .map(|routine| {
+            let runtime = stats
+                .routine_runtimes
+                .remove(&routine.meta.name)
+                .unwrap_or_else(|| RuntimeState {
+                    agent_id: id.clone(),
+                    routine_id: Some(routine.meta.name.clone()),
+                    schedule_state: ScheduleState::default(),
+                    last_scheduled_at: None,
+                    updated_at: now,
+                });
+            let r_next = match &routine.meta.schedule {
+                Some(expr) if agent_allows && runtime.schedule_state.allows_scheduled_run() => {
+                    next_cron_after(expr, now).ok().flatten()
+                }
+                _ => None,
+            };
+            if let Some(t) = r_next {
+                next_run_at = Some(match next_run_at {
+                    Some(existing) => existing.min(t),
+                    None => t,
+                });
+            }
+            RoutineSummary {
+                routine: routine.clone(),
+                runtime,
+                next_run_at: r_next,
+            }
+        })
+        .collect();
+
     let last_line = last_line_of(&stats.latest_events);
     let latest = stats.latest_session.as_ref();
     let notes_path = RelMemoryPath::for_agent(&id);
@@ -179,6 +212,7 @@ fn build_agent_summary(
         agent,
         kind,
         runtime: stats.runtime,
+        routines,
         next_run_at,
         running: stats.running,
         waiting: stats.waiting,

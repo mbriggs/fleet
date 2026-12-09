@@ -8,7 +8,8 @@ use crate::agent::{
     AgentCapability, AgentDef, DeliveryPolicy, Guardrails, HandoffMode, HarnessKind, NotifyPolicy,
     PermissionMode, ResolvedWorkspaceMode, WorkspacePolicy,
 };
-use crate::ids::{AgentId, QuestionId, SecretKey, SessionId};
+use crate::ids::{AgentId, QuestionId, RoutineId, SecretKey, SessionId};
+use crate::routine::RoutineDef;
 
 /// Explicit session lifecycle status with validated transitions.
 #[derive(
@@ -218,6 +219,8 @@ pub struct ExecutionSnapshot {
     pub guardrails: Guardrails,
     pub extra_args: Vec<String>,
     pub handoff_mode: Option<HandoffMode>,
+    #[serde(default)]
+    pub routine_id: Option<RoutineId>,
     pub capabilities: Vec<AgentCapability>,
     pub instructions: String,
 }
@@ -257,8 +260,68 @@ impl ExecutionSnapshot {
             guardrails: agent.meta.guardrails.clone(),
             extra_args: agent.meta.extra_args.clone(),
             handoff_mode,
+            routine_id: None,
             capabilities,
             instructions: agent.instructions.clone(),
+        }
+    }
+
+    /// Build a snapshot for a routine owned by `agent`.
+    /// Routines inherit operational settings (`harness`, `repo`, `workspace`, `secrets`, `env`,
+    /// `guardrails`, `post_check`, `extra_args`, `capabilities`) from `agent` and clamp
+    /// permissions so a routine can never exceed its parent agent.
+    #[must_use]
+    pub fn from_routine(agent: &AgentDef, routine: &RoutineDef) -> Self {
+        let harness = agent.meta.harness;
+        let permissions = match routine.meta.permissions {
+            Some(rp) => restrict_permission_mode(agent.meta.permissions, rp),
+            None => agent.meta.permissions,
+        };
+        let instructions = if harness == HarnessKind::Script || agent.instructions.trim().is_empty()
+        {
+            routine.instructions.clone()
+        } else if routine.instructions.trim().is_empty() {
+            agent.instructions.clone()
+        } else {
+            format!(
+                "{}\n\n## Routine: {}\n{}",
+                agent.instructions.trim(),
+                routine.meta.name,
+                routine.instructions.trim()
+            )
+        };
+
+        Self {
+            harness,
+            model: routine
+                .meta
+                .model
+                .clone()
+                .or_else(|| agent.meta.model.clone()),
+            effort: routine
+                .meta
+                .effort
+                .clone()
+                .or_else(|| agent.meta.effort.clone()),
+            repo: agent.meta.repo.clone(),
+            workspace_policy: agent.meta.workspace,
+            delivery: routine.meta.delivery.unwrap_or(agent.meta.delivery),
+            permissions,
+            notify: routine.meta.notify.unwrap_or(agent.meta.notify),
+            pre_check: routine
+                .meta
+                .pre_check
+                .clone()
+                .or_else(|| agent.meta.pre_check.clone()),
+            post_check: agent.meta.post_check.clone(),
+            secrets: agent.meta.secrets.clone(),
+            env: agent.meta.env.clone(),
+            guardrails: agent.meta.guardrails.clone(),
+            extra_args: agent.meta.extra_args.clone(),
+            handoff_mode: None,
+            routine_id: Some(routine.meta.name.clone()),
+            capabilities: agent.meta.capabilities.clone(),
+            instructions,
         }
     }
 
@@ -279,7 +342,7 @@ impl ExecutionSnapshot {
     }
 }
 
-const fn permission_rank(mode: PermissionMode) -> u8 {
+pub(crate) const fn permission_rank(mode: PermissionMode) -> u8 {
     match mode {
         PermissionMode::ReadOnly => 0,
         PermissionMode::WorkspaceWrite => 1,
@@ -300,6 +363,8 @@ const fn restrict_permission_mode(a: PermissionMode, b: PermissionMode) -> Permi
 pub struct SessionRecord {
     pub id: SessionId,
     pub agent_id: AgentId,
+    #[serde(default)]
+    pub routine_id: Option<RoutineId>,
     pub trigger: TriggerKind,
     pub handoff_mode: Option<HandoffMode>,
     pub status: SessionStatus,
@@ -491,5 +556,50 @@ mod tests {
             assert!(!trigger.human_label().is_empty());
         }
         assert!(TriggerKind::from_str("unknown").is_err());
+    }
+
+    #[test]
+    fn execution_snapshot_from_routine_clamps_permissions_and_combines_instructions() {
+        use std::path::Path;
+
+        use crate::agent::{AgentTemplate, build_template_agent};
+        use crate::routine::{RoutineTemplate, build_template_routine};
+
+        let mut agent = build_template_agent(
+            AgentId::new("gs").unwrap(),
+            AgentTemplate::Workspace,
+            HarnessKind::Claude,
+            Some("~/src/gs".to_owned()),
+            None,
+            Path::new("/tmp/agents"),
+        );
+        agent.meta.permissions = PermissionMode::ReadOnly;
+        agent.meta.env.insert("SHARED".to_owned(), "1".to_owned());
+
+        let mut routine = build_template_routine(
+            RoutineId::new("perf").unwrap(),
+            RoutineTemplate::PerfMonitor,
+            None,
+            None,
+            Path::new("/tmp/agents/gs/routines"),
+        );
+        routine.meta.permissions = Some(PermissionMode::FullAccess);
+
+        let snap = ExecutionSnapshot::from_routine(&agent, &routine);
+        assert_eq!(snap.routine_id.as_ref().unwrap().as_str(), "perf");
+        assert_eq!(snap.permissions, PermissionMode::ReadOnly);
+        assert_eq!(snap.repo.as_deref(), Some("~/src/gs"));
+        assert_eq!(snap.env.get("SHARED").map(String::as_str), Some("1"));
+        assert!(snap.instructions.contains("## Routine: perf"));
+        assert!(
+            snap.instructions
+                .contains("dispatch agent for this workspace")
+        );
+
+        // Script parent agents use raw routine instructions without Markdown wrapper.
+        agent.meta.harness = HarnessKind::Script;
+        routine.instructions = "echo hi".to_owned();
+        let script_snap = ExecutionSnapshot::from_routine(&agent, &routine);
+        assert_eq!(script_snap.instructions, "echo hi");
     }
 }

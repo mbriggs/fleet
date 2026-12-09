@@ -35,54 +35,63 @@ Read this repository and explain what `fleet` installs on my machine, what stays
    fleet open
    ```
 
-4. Create a first agent from a template and run it once in the foreground against an existing git repository:
+4. Create a workspace agent for an existing git repository, attach a named routine, and run it once in the foreground:
 
    ```sh
-   fleet agent init issue-triage --template issue-triage --harness claude --repo ~/src/my-app
-   fleet run issue-triage --wait
+   fleet agent init my-app --harness claude --repo ~/src/my-app
+   fleet routine init my-app:issue-triage --template issue-triage
+   fleet run my-app:issue-triage --wait
    ```
 
-   Routine templates start with `enabled: false`, which pauses only cron scheduling. Manual `fleet run` still runs immediately and streams the session to the dashboard.
+   Routines with a `schedule` run automatically on their cron unless paused via `fleet pause my-app:issue-triage` (or `fleet pause my-app` to pause all routines on that workspace). Manual `fleet run my-app:issue-triage` runs immediately and streams into `my-app`'s unified conversation in the dashboard.
 
 All local state lives under `$FLEET_HOME`, which defaults to `~/.local/share/fleet`. To remove the LaunchAgent, synced skills, and `~/.local/bin/fleet` while keeping `$FLEET_HOME` intact, run `fleet uninstall`. To delete `$FLEET_HOME` as well, pass `--purge`.
 
 ## Common usage
 
-### Define, calibrate, and run agents
+### One logical agent per workspace, plus `ops` and `home`
 
-Each agent is a Markdown file with YAML frontmatter under `$FLEET_AGENTS_DIR`, which defaults to `$FLEET_HOME/agents`. To track your agent definitions in git, set `agents_dir` in `$FLEET_HOME/config.toml` to a repository directory.
+Each workspace gets one logical agent with one roster row, one unified conversation, and one agent memory file (`memory/agents/<name>.md`). That agent handles interactive dispatch (`send`, `ask`, `design`) and hosts any number of named recurring routines that run concurrently and share its memory.
+
+- `ops` (template `ops`) is the top-level fleet coordinator bound to Telegram, with cross-agent dispatch and routine management across the whole fleet. Fleet-wide recurring jobs like `retro` or `infra` live as routines under `ops`.
+- Workspace agents (template `workspace`, the default) own one repository each.
+- `home` (template `home`) is an optional catch-all workspace for personal notes, research, and tasks that do not belong to a single project repository.
+
+Agents live at `$FLEET_AGENTS_DIR/<name>/agent.md` with their routines at `$FLEET_AGENTS_DIR/<name>/routines/<routine>.md`. To track your agent definitions in git, set `agents_dir` in `$FLEET_HOME/config.toml` to a repository directory. Operational settings (`harness`, `repo`, `workspace`, `secrets`, `env`, `post_check`, `guardrails`, `extra_args`) stay on the parent agent; routines declare only schedule, prompt, `pre_check`, and light overrides (`delivery`, `permissions`, `model`, `effort`, `overlap`, `missed_schedule`, `notify`).
 
 ```markdown
+<!-- agents/my-app/routines/issue-triage.md -->
 ---
 name: issue-triage
 description: Triage new GitHub issues and open decision-free PRs
-harness: claude
-repo: ~/src/my-app
 schedule: "0 */4 * * *"
 delivery: pr
-enabled: false
-guardrails:
-  max_turns: 40
-  timeout_secs: 900
+pre_check: "gh issue list --state open --json number -q 'length > 0' | grep -q true"
 ---
 
 Inspect newly opened GitHub issues. Implement clear fixes in a lane and open a PR.
 Call `fleet ask` before changing public APIs or making product tradeoffs.
 ```
 
-Built-in templates in `crates/fleet-core/src/agent.rs` are `default`, `issue-triage`, `perf-monitor`, `infra-monitor`, `retro`, `concierge`, and `repo`. `concierge` and `repo` templates start enabled; routine templates start with `enabled: false` so you can calibrate guardrails from sample runs before enabling cron runs.
+Built-in agent templates in `crates/fleet-core/src/agent.rs` are `workspace`, `home`, and `ops`. Built-in routine templates in `crates/fleet-core/src/routine.rs` are `default`, `issue-triage`, `perf-monitor`, `infra-monitor`, and `retro`.
 
 ```sh
-# Calibrate a scheduled agent from sample runs
-fleet run issue-triage --calibrate --wait
-fleet agent calibrate issue-triage --apply
+# Set up ops, a catch-all home workspace, and a code workspace
+fleet agent init ops --template ops --harness claude
+fleet agent init home --template home --harness claude --repo ~/home
+fleet agent init my-app --harness claude --repo ~/src/my-app
 
-# Register a repository agent and send it a handoff
-fleet agent init my-repo --template repo --harness claude --repo ~/src/my-repo
-fleet message my-repo "Add pagination to the events endpoint" --mode design
+# Add, run, pause, and calibrate
+fleet routine init my-app:issue-triage --template issue-triage
+fleet run my-app:issue-triage --calibrate --wait
+fleet agent calibrate my-app --apply
+fleet pause my-app:issue-triage
+
+# Dispatch interactive work to a workspace agent
+fleet send my-app "Add pagination to the events endpoint" --mode design
 ```
 
-`fleet agent calibrate --apply` computes `max_turns`, `timeout_secs`, and budget guardrails from completed sample runs and updates the agent file. For `repo` agents, `fleet message` accepts `--mode send` to implement and report back, `--mode ask` for a read-only answer, or `--mode design` to agree on a plan first. For `concierge` and routine agents, `fleet message` sends a direct message in that agent's conversation thread.
+`fleet agent calibrate --apply` computes `max_turns`, `timeout_secs`, and budget guardrails from completed runs and updates the agent file. For repo-backed workspace agents, `fleet send` (or `fleet message`) accepts `--mode send` to implement and report back, `--mode ask` for a read-only answer, or `--mode design` to agree on a plan first. For `ops`, `fleet send` continues its conversation thread.
 
 ### Answer questions, resume, and take over sessions
 
@@ -100,11 +109,11 @@ fleet attach <session-id> --rex
 
 ### Schedule one-shot runs
 
-To trigger an agent once at a relative offset or RFC 3339 timestamp without changing its cron schedule, use `fleet schedule`:
+To trigger an agent or routine once at a relative offset or RFC 3339 timestamp without changing its cron schedule, use `fleet schedule`:
 
 ```sh
-fleet schedule add issue-triage --at +30m
-fleet schedule add perf-monitor --at 2026-12-09T03:00:00Z
+fleet schedule add my-app:issue-triage --at +30m
+fleet schedule add my-app:perf-monitor --at 2026-12-09T03:00:00Z
 fleet schedule list
 ```
 
@@ -117,25 +126,26 @@ printf '%s' "$BOT_TOKEN" | fleet telegram setup --token-stdin --user-id 12345678
 fleet restart
 ```
 
-In Telegram, inline buttons and message replies answer parked `fleet ask` prompts. Free-form messages route to your `concierge` agent, while slash commands dispatch directly in the daemon without routing through an LLM:
+In Telegram, inline buttons and message replies answer parked `fleet ask` prompts. Free-form messages route to your `ops` agent (which can inspect, dispatch, and edit routines across workspaces over chat), while slash commands dispatch directly in the daemon without routing through an LLM:
 
 - `/status`, `/agents`, and `/memory <query>` query local state directly.
-- `/run <agent>`, `/pause <agent>`, and `/unpause <agent>` control scheduled agents.
-- `/send <agent> <brief>`, `/ask <agent> <brief>`, and `/design <agent> <brief>` start repo handoffs.
+- `/run <agent[:routine]>`, `/pause <agent[:routine]>`, and `/unpause <agent[:routine]>` control agents and routines.
+- `/send <agent> <brief>`, `/ask <agent> <brief>`, and `/design <agent> <brief>` dispatch work directly to a workspace agent.
 
 ### Commands available inside an agent session
 
-Every new session receives a briefing assembled from shared memory, that agent's own notes, sibling sessions running in parallel, and that agent's last 20 conversation messages. Inside a running session, `fleet` exposes scoped verbs for that session:
+Every new session receives a briefing assembled from shared memory, that agent's own notes, its routine list (plus a fleet overview for `ops`), sibling sessions running in parallel, and that agent's last 20 conversation messages. Inside a running session, `fleet` exposes scoped verbs for that session:
 
 - `fleet ask "<question>" --option A --option B` requests a decision from the operator.
 - `fleet notify "<message>"` sends a fire-and-forget update to the dashboard and Telegram.
+- `fleet routine list|init|show|edit|delete` and `fleet run|pause|unpause <agent:routine>` let a workspace agent manage its own routines (and `ops` manage routines across any agent) within the parent agent's permission bounds.
 - `fleet memory list|show|append|search` reads and writes Markdown notes under `$FLEET_HOME/memory/` with SQLite FTS5 search.
 - `fleet metric record <name> <value> --unit <unit>` records numeric time-series points that render as charts in the dashboard.
 - `fleet artifact add <kind> <label> <url-or-path>` attaches pull requests or report links to the session.
 
 ## Architecture and security
 
-`fleet` compiles into a single Rust binary from the workspace in `Cargo.toml` and embeds the unbundled HTML, CSS, and ES module dashboard from `assets/dashboard/`. Session history, events, questions, metrics, schedules, and the FTS5 memory index live in one WAL-mode SQLite database at `$FLEET_HOME/fleet.db`. Agent definitions live in `agents/*.md`, notes live in `memory/*.md`, and local credentials live in `secrets.toml`, `web.token` (the fallback bearer token for `/auth` and API calls), and `web.cookie`.
+`fleet` compiles into a single Rust binary from the workspace in `Cargo.toml` and embeds the unbundled HTML, CSS, and ES module dashboard from `assets/dashboard/`. Session history, events, questions, metrics, schedules, routine runtime state, and the FTS5 memory index live in one WAL-mode SQLite database at `$FLEET_HOME/fleet.db`. Agent definitions live in `agents/<name>/agent.md` with routines in `agents/<name>/routines/<routine>.md`, notes live in `memory/*.md`, and local credentials live in `secrets.toml`, `web.token` (the fallback bearer token for `/auth` and API calls), and `web.cookie`.
 
 ```mermaid
 flowchart LR

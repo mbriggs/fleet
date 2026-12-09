@@ -6,18 +6,23 @@ use fleet_api::{
     AddArtifactRequest, AddScheduleRequest, AgentSourceResponse, AgentSummaryDto,
     AnswerQuestionRequest, AnswerQuestionResponse, AppendMemoryRequest, AppendMemoryResponse,
     ArtifactsListResponse, AskRequest, AskResponse, AuthNonceResponse, CancelScheduleResponse,
-    CreateAgentRequest, HealthResponse, MemoryFileResponse, MemoryListResponse,
-    MemorySearchResponse, MetricsListResponse, NotifyRequest, QuestionDto, RateSessionRequest,
-    RawLogResponse, RecordMetricRequest, ResumeSessionRequest, SchedulesListResponse,
-    SendMessageRequest, SendMessageResponse, SessionDetailResponse, SessionSummaryDto,
-    TriggerAgentRequest,
+    CreateAgentRequest, CreateRoutineRequest, HealthResponse, MemoryFileResponse,
+    MemoryListResponse, MemorySearchResponse, MetricsListResponse, NotifyRequest, QuestionDto,
+    RateSessionRequest, RawLogResponse, RecordMetricRequest, ResumeSessionRequest,
+    RoutineSourceResponse, RoutineSummaryDto, SchedulesListResponse, SendMessageRequest,
+    SendMessageResponse, SessionDetailResponse, SessionSummaryDto, TriggerAgentRequest,
+    UpdateRoutineSourceRequest,
 };
 use fleet_core::agent::{
     AgentTemplate, CalibrationSuggestion, DeliveryPolicy, HandoffMode, HarnessKind, WorkspacePolicy,
 };
 use fleet_core::config::{FleetPaths, format_url_host, is_loopback_host};
-use fleet_core::ids::{AgentId, RelMemoryPath, SecretKey, validate_native_session_id};
+use fleet_core::ids::{
+    AgentId, RelMemoryPath, RoutineId, SecretKey, parse_agent_or_routine_target,
+    validate_native_session_id,
+};
 use fleet_core::message::{AskOutcome, MemoryTarget, OneShotSchedule};
+use fleet_core::routine::RoutineTemplate;
 use fleet_core::session::TriggerKind;
 use fleet_harness::adapter_for;
 use fleet_store::{
@@ -27,7 +32,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::process::Command;
 
 use crate::args::{
-    AgentCmd, ArtifactCmd, MemoryCmd, MetricCmd, ScheduleCmd, SecretCmd, TelegramCmd,
+    AgentCmd, ArtifactCmd, MemoryCmd, MetricCmd, RoutineCmd, ScheduleCmd, SecretCmd, TelegramCmd,
 };
 use crate::client::UdsClient;
 
@@ -180,8 +185,6 @@ pub async fn handle_agent(client: &UdsClient, cmd: AgentCmd) -> Result<()> {
             .await
         }
         AgentCmd::Show { name } => agent_show(client, &name).await,
-        AgentCmd::Pause { name } => agent_pause(client, &name).await,
-        AgentCmd::Unpause { name } => agent_unpause(client, &name).await,
         AgentCmd::Calibrate { name, apply, json } => {
             let mode = if apply {
                 CalibrationApply::Apply
@@ -228,13 +231,20 @@ async fn agent_list(client: &UdsClient, fmt: OutputFormat) -> Result<()> {
         return print_json(&agents);
     }
     for a in agents {
+        let routine_tag = if a.routines.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<&str> = a.routines.iter().map(|r| r.name.as_str()).collect();
+            format!(" [routines: {}]", names.join(", "))
+        };
         println!(
-            "{:<20} {:<10} {:<8} {:<10} {}",
+            "{:<20} {:<10} {:<8} {:<10} {}{}",
             a.name,
             format!("{:?}", a.kind).to_ascii_lowercase(),
             a.harness,
             format_agent_state(&a),
-            a.description
+            a.description,
+            routine_tag
         );
     }
     Ok(())
@@ -277,19 +287,43 @@ async fn agent_show(client: &UdsClient, name: &str) -> Result<()> {
     Ok(())
 }
 
-async fn agent_pause(client: &UdsClient, name: &str) -> Result<()> {
+pub async fn handle_pause(client: &UdsClient, target: &str) -> Result<()> {
+    let (agent_id, maybe_routine) = parse_agent_or_routine_target(target)?;
+    if let Some(routine_id) = maybe_routine {
+        let _: serde_json::Value = client
+            .post_empty(&format!(
+                "/api/agents/{}/routines/{}/pause",
+                enc(agent_id.as_str()),
+                enc(routine_id.as_str())
+            ))
+            .await?;
+        println!("Paused routine '{agent_id}:{routine_id}'.");
+        return Ok(());
+    }
     let _: serde_json::Value = client
-        .post_empty(&format!("/api/agents/{}/pause", enc(name)))
+        .post_empty(&format!("/api/agents/{}/pause", enc(agent_id.as_str())))
         .await?;
-    println!("Paused '{name}'.");
+    println!("Paused '{agent_id}'.");
     Ok(())
 }
 
-async fn agent_unpause(client: &UdsClient, name: &str) -> Result<()> {
+pub async fn handle_unpause(client: &UdsClient, target: &str) -> Result<()> {
+    let (agent_id, maybe_routine) = parse_agent_or_routine_target(target)?;
+    if let Some(routine_id) = maybe_routine {
+        let _: serde_json::Value = client
+            .post_empty(&format!(
+                "/api/agents/{}/routines/{}/unpause",
+                enc(agent_id.as_str()),
+                enc(routine_id.as_str())
+            ))
+            .await?;
+        println!("Unpaused routine '{agent_id}:{routine_id}'.");
+        return Ok(());
+    }
     let _: serde_json::Value = client
-        .post_empty(&format!("/api/agents/{}/unpause", enc(name)))
+        .post_empty(&format!("/api/agents/{}/unpause", enc(agent_id.as_str())))
         .await?;
-    println!("Unpaused '{name}'.");
+    println!("Unpaused '{agent_id}'.");
     Ok(())
 }
 
@@ -326,9 +360,246 @@ async fn agent_delete(client: &UdsClient, name: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn handle_run(
+pub async fn handle_routine(client: &UdsClient, cmd: RoutineCmd) -> Result<()> {
+    match cmd {
+        RoutineCmd::List { agent, json } => {
+            routine_list(client, agent, OutputFormat::from_json_flag(json)).await
+        }
+        RoutineCmd::Init {
+            target,
+            template,
+            schedule,
+            description,
+            instructions,
+            instructions_stdin,
+        } => {
+            routine_init(
+                client,
+                RoutineInitArgs {
+                    target,
+                    template,
+                    schedule,
+                    description,
+                    instructions,
+                    instructions_stdin,
+                },
+            )
+            .await
+        }
+        RoutineCmd::Show { target } => routine_show(client, &target).await,
+        RoutineCmd::Edit {
+            target,
+            stdin,
+            file,
+        } => {
+            let source = if stdin {
+                RoutineEditSource::Stdin
+            } else {
+                RoutineEditSource::File(file)
+            };
+            routine_edit(client, &target, source).await
+        }
+        RoutineCmd::Delete { target } => routine_delete(client, &target).await,
+    }
+}
+
+struct RoutineInitArgs {
+    target: String,
+    template: String,
+    schedule: Option<String>,
+    description: Option<String>,
+    instructions: Option<String>,
+    instructions_stdin: bool,
+}
+
+enum RoutineEditSource {
+    Stdin,
+    File(Option<String>),
+}
+
+async fn routine_init(client: &UdsClient, args: RoutineInitArgs) -> Result<()> {
+    let (agent_id, routine_id) = resolve_routine_target(&args.target)?;
+    let resolved_instructions = if args.instructions_stdin {
+        Some(read_stdin_text("routine instructions")?)
+    } else {
+        args.instructions
+    };
+    let req = CreateRoutineRequest {
+        name: routine_id,
+        template: RoutineTemplate::from_str(&args.template)?,
+        schedule: args.schedule,
+        description: args.description,
+        instructions: resolved_instructions,
+    };
+    let created: RoutineSummaryDto = client
+        .post(
+            &format!("/api/agents/{}/routines", enc(agent_id.as_str())),
+            &req,
+        )
+        .await?;
+    println!("Created routine '{agent_id}:{}'", created.name);
+    Ok(())
+}
+
+async fn routine_show(client: &UdsClient, target: &str) -> Result<()> {
+    let (agent_id, routine_id) = resolve_routine_target(target)?;
+    let src: RoutineSourceResponse = client
+        .get(&format!(
+            "/api/agents/{}/routines/{}/source",
+            enc(agent_id.as_str()),
+            enc(routine_id.as_str())
+        ))
+        .await?;
+    println!("{}", src.content);
+    Ok(())
+}
+
+async fn routine_edit(client: &UdsClient, target: &str, source: RoutineEditSource) -> Result<()> {
+    let (agent_id, routine_id) = resolve_routine_target(target)?;
+    let content = match source {
+        RoutineEditSource::Stdin => read_stdin_text("routine Markdown source")?,
+        RoutineEditSource::File(Some(path)) => std::fs::read_to_string(&path)
+            .with_context(|| format!("reading routine source from '{path}'"))?,
+        RoutineEditSource::File(None) => {
+            bail!("pass --stdin or --file <path> to update routine source")
+        }
+    };
+    let _: serde_json::Value = client
+        .put(
+            &format!(
+                "/api/agents/{}/routines/{}/source",
+                enc(agent_id.as_str()),
+                enc(routine_id.as_str())
+            ),
+            &UpdateRoutineSourceRequest { content },
+        )
+        .await?;
+    println!("Updated routine '{agent_id}:{routine_id}'.");
+    Ok(())
+}
+
+async fn routine_delete(client: &UdsClient, target: &str) -> Result<()> {
+    let (agent_id, routine_id) = resolve_routine_target(target)?;
+    let _: serde_json::Value = client
+        .delete(&format!(
+            "/api/agents/{}/routines/{}",
+            enc(agent_id.as_str()),
+            enc(routine_id.as_str())
+        ))
+        .await?;
+    println!("Deleted routine '{agent_id}:{routine_id}'.");
+    Ok(())
+}
+
+fn resolve_routine_target(target: &str) -> Result<(AgentId, RoutineId)> {
+    resolve_routine_target_with_env(target, std::env::var("FLEET_AGENT_ID").ok().as_deref())
+}
+
+fn resolve_routine_target_with_env(
+    target: &str,
+    env_agent: Option<&str>,
+) -> Result<(AgentId, RoutineId)> {
+    if target.contains(':') {
+        let (a, maybe_r) = parse_agent_or_routine_target(target)?;
+        let r = maybe_r.context("missing routine name after ':'")?;
+        return Ok((a, r));
+    }
+    let agent_name = env_agent.filter(|s| !s.trim().is_empty()).context(
+        "specify '<agent>:<routine>' (agent prefix can only be omitted inside an active session)",
+    )?;
+    Ok((AgentId::new(agent_name)?, RoutineId::new(target)?))
+}
+
+fn read_stdin_text(label: &str) -> Result<String> {
+    use std::io::Read;
+    let mut buf = String::new();
+    std::io::stdin()
+        .take(256 * 1024)
+        .read_to_string(&mut buf)
+        .with_context(|| format!("reading {label} from stdin"))?;
+    if buf.trim().is_empty() {
+        bail!("{label} read from stdin was empty");
+    }
+    Ok(buf)
+}
+
+fn format_routine_state(r: &RoutineSummaryDto) -> &'static str {
+    if r.circuit_tripped {
+        "tripped"
+    } else if r.paused {
+        "paused"
+    } else if r.schedule.is_some() {
+        "active"
+    } else {
+        "manual"
+    }
+}
+
+fn print_routine_row(agent_id: &AgentId, r: &RoutineSummaryDto) {
+    println!(
+        "{:<24} {:<16} {:<10} {}",
+        format!("{agent_id}:{}", r.name),
+        r.schedule.as_deref().unwrap_or("manual"),
+        format_routine_state(r),
+        r.description
+    );
+}
+
+async fn routine_list(client: &UdsClient, agent: Option<String>, fmt: OutputFormat) -> Result<()> {
+    let effective_agent = agent.or_else(|| {
+        std::env::var("FLEET_AGENT_ID")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    });
+    if let Some(a) = effective_agent {
+        return routine_list_for_agent(client, &a, fmt).await;
+    }
+    routine_list_all_agents(client, fmt).await
+}
+
+async fn routine_list_for_agent(client: &UdsClient, agent: &str, fmt: OutputFormat) -> Result<()> {
+    let agent_id = AgentId::new(agent)?;
+    let routines: Vec<RoutineSummaryDto> = client
+        .get(&format!("/api/agents/{}/routines", enc(agent_id.as_str())))
+        .await?;
+    if fmt == OutputFormat::Json {
+        return print_json(&routines);
+    }
+    for r in &routines {
+        print_routine_row(&agent_id, r);
+    }
+    Ok(())
+}
+
+async fn routine_list_all_agents(client: &UdsClient, fmt: OutputFormat) -> Result<()> {
+    let agents: Vec<AgentSummaryDto> = client.get("/api/agents").await?;
+    if fmt == OutputFormat::Json {
+        let rows: Vec<serde_json::Value> = agents
+            .into_iter()
+            .flat_map(|a| {
+                let agent_name = a.name;
+                a.routines.into_iter().map(move |r| {
+                    serde_json::json!({
+                        "agent_id": agent_name,
+                        "routine": r,
+                    })
+                })
+            })
+            .collect();
+        return print_json(&rows);
+    }
+    for a in &agents {
+        for r in &a.routines {
+            print_routine_row(&a.name, r);
+        }
+    }
+    Ok(())
+}
+
+async fn trigger_routine_call(
     client: &UdsClient,
-    agent: String,
+    agent_id: &AgentId,
+    routine_id: &RoutineId,
     prompt: Option<String>,
     trigger: TriggerKind,
     wait: WaitMode,
@@ -340,7 +611,48 @@ pub async fn handle_run(
         wait: wait == WaitMode::Wait,
     };
     let session: SessionSummaryDto = client
-        .post(&format!("/api/agents/{}/run", enc(&agent)), &req)
+        .post(
+            &format!(
+                "/api/agents/{}/routines/{}/run",
+                enc(agent_id.as_str()),
+                enc(routine_id.as_str())
+            ),
+            &req,
+        )
+        .await?;
+    if fmt == OutputFormat::Json {
+        return print_json(&session);
+    }
+    println!(
+        "{} {}:{} ({})",
+        session.id.short(),
+        session.agent_id,
+        routine_id,
+        session.status
+    );
+    Ok(())
+}
+
+pub async fn handle_run(
+    client: &UdsClient,
+    agent: String,
+    prompt: Option<String>,
+    trigger: TriggerKind,
+    wait: WaitMode,
+    fmt: OutputFormat,
+) -> Result<()> {
+    let (agent_id, maybe_routine) = parse_agent_or_routine_target(&agent)?;
+    if let Some(routine_id) = maybe_routine {
+        return trigger_routine_call(client, &agent_id, &routine_id, prompt, trigger, wait, fmt)
+            .await;
+    }
+    let req = TriggerAgentRequest {
+        trigger: Some(trigger),
+        prompt_override: prompt,
+        wait: wait == WaitMode::Wait,
+    };
+    let session: SessionSummaryDto = client
+        .post(&format!("/api/agents/{}/run", enc(agent_id.as_str())), &req)
         .await?;
     if fmt == OutputFormat::Json {
         return print_json(&session);
@@ -398,10 +710,14 @@ pub async fn handle_sessions(
         return print_json(&sessions);
     }
     for s in sessions {
+        let label = match &s.routine_id {
+            Some(r) => format!("{}:{r}", s.agent_id),
+            None => s.agent_id.to_string(),
+        };
         println!(
-            "{}  {:<18} {:<12} {:<8} {}",
+            "{}  {:<24} {:<12} {:<8} {}",
             s.id.short(),
-            s.agent_id,
+            label,
             s.status,
             s.harness,
             s.created_at.format("%Y-%m-%d %H:%M UTC")
@@ -923,7 +1239,7 @@ async fn artifact_list(client: &UdsClient, session_id: &str, fmt: OutputFormat) 
 
 pub async fn handle_schedule(client: &UdsClient, cmd: ScheduleCmd) -> Result<()> {
     match cmd {
-        ScheduleCmd::Add { agent, at, prompt } => schedule_add(client, agent, &at, prompt).await,
+        ScheduleCmd::Add { target, at, prompt } => schedule_add(client, target, &at, prompt).await,
         ScheduleCmd::List { all, json } => {
             let scope = if all {
                 ScheduleScope::All
@@ -944,25 +1260,30 @@ enum ScheduleScope {
 
 async fn schedule_add(
     client: &UdsClient,
-    agent: String,
+    target: String,
     at: &str,
     prompt: Option<String>,
 ) -> Result<()> {
     let run_at = parse_run_at(at, Utc::now())?;
+    let (agent_id, routine_id) = parse_agent_or_routine_target(&target)?;
     let sched: OneShotSchedule = client
         .post(
             "/api/schedules",
             &AddScheduleRequest {
-                agent_id: AgentId::new(agent)?,
+                agent_id,
+                routine_id,
                 run_at,
                 prompt_override: prompt,
             },
         )
         .await?;
+    let label = match &sched.routine_id {
+        Some(r) => format!("{}:{r}", sched.agent_id),
+        None => sched.agent_id.to_string(),
+    };
     println!(
-        "Scheduled {} for '{}' at {}",
+        "Scheduled {} for '{label}' at {}",
         sched.id.short(),
-        sched.agent_id,
         sched.run_at
     );
     Ok(())
@@ -977,10 +1298,14 @@ async fn schedule_list(client: &UdsClient, scope: ScheduleScope, fmt: OutputForm
         return print_json(&list);
     }
     for s in list {
+        let label = match &s.routine_id {
+            Some(r) => format!("{}:{r}", s.agent_id),
+            None => s.agent_id.to_string(),
+        };
         println!(
-            "{}  {:<18} {:?}  {}",
+            "{}  {:<24} {:?}  {}",
             s.id.short(),
-            s.agent_id,
+            label,
             s.status,
             s.run_at
         );
@@ -1302,7 +1627,7 @@ mod tests {
 
         let req = build_create_agent_request(AgentInitArgs {
             name: "perf".to_owned(),
-            template: "perf-monitor".to_owned(),
+            template: "workspace".to_owned(),
             harness: Some("claude".to_owned()),
             repo: Some("~/src/app".to_owned()),
             description: Some("Benchmarks".to_owned()),
@@ -1315,6 +1640,16 @@ mod tests {
 
         let url = build_metrics_url(Some("perf"), Some("p95 ms"), 25);
         assert_eq!(url, "/api/metrics?limit=25&agent=perf&name=p95%20ms");
+
+        let (a, r) = resolve_routine_target_with_env("gs:triage", None).unwrap();
+        assert_eq!(a.as_str(), "gs");
+        assert_eq!(r.as_str(), "triage");
+
+        let (a, r) = resolve_routine_target_with_env("perf", Some("gs")).unwrap();
+        assert_eq!(a.as_str(), "gs");
+        assert_eq!(r.as_str(), "perf");
+
+        assert!(resolve_routine_target_with_env("perf", None).is_err());
     }
 
     #[tokio::test]

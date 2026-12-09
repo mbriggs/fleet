@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
-use fleet_core::agent::{AgentRuntimeState, PauseAction, ScheduleState};
+use fleet_core::agent::{PauseAction, RuntimeState, ScheduleState};
 use fleet_core::error::{FleetError, Result};
 use fleet_core::ids::{
-    AgentId, OneShotId, QuestionId, RelMemoryPath, SessionId, validate_artifact_location,
+    AgentId, OneShotId, QuestionId, RelMemoryPath, RoutineId, SessionId, validate_artifact_location,
 };
 use fleet_core::message::{
     ArtifactRecord, MemorySearchHit, MetricPoint, NotificationRecord, OneShotSchedule,
@@ -29,10 +29,9 @@ use super::{
 };
 
 const QUESTION_COLUMNS: &str = "id, session_id, agent_id, status, body, options_json, answer, external_id, created_at, answered_at";
-const RUNTIME_COLUMNS: &str =
-    "agent_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at";
+const RUNTIME_COLUMNS: &str = "agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at";
 const ONE_SHOT_COLUMNS: &str =
-    "id, agent_id, prompt_override, run_at, status, session_id, created_at";
+    "id, agent_id, routine_id, prompt_override, run_at, status, session_id, created_at";
 
 fn begin_immediate(conn: &mut Connection) -> Result<Transaction<'_>> {
     conn.transaction_with_behavior(TransactionBehavior::Immediate)
@@ -123,6 +122,7 @@ pub(crate) fn insert_session(
     overlap_guard: InsertOverlapGuard,
 ) -> Result<SessionRecord> {
     let created_at = Utc::now();
+    let routine_id = req.snapshot.routine_id.clone();
     let snapshot_json = serde_json::to_string(&req.snapshot)
         .map_err(|e| FleetError::Store(format!("serializing snapshot: {e}")))?;
     let status = SessionStatus::Queued;
@@ -131,27 +131,44 @@ pub(crate) fn insert_session(
     let tx = begin_immediate(conn)?;
     if overlap_guard == InsertOverlapGuard::RejectIfExecuting {
         let exec_list = SessionStatus::EXECUTING_SQL_LIST;
-        let check_sql = format!(
-            "SELECT COUNT(*) FROM sessions WHERE agent_id = ?1 AND status IN ({exec_list})"
-        );
-        let active_count: i64 = tx
-            .query_row(&check_sql, params![req.agent_id.as_str()], |r| r.get(0))
-            .map_err(sql_err)?;
+        let active_count: i64 = if let Some(rid) = &routine_id {
+            let check_sql = format!(
+                "SELECT COUNT(*) FROM sessions
+                 WHERE agent_id = ?1 AND routine_id = ?2 AND status IN ({exec_list})"
+            );
+            tx.query_row(
+                &check_sql,
+                params![req.agent_id.as_str(), rid.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?
+        } else {
+            let check_sql = format!(
+                "SELECT COUNT(*) FROM sessions
+                 WHERE agent_id = ?1 AND routine_id IS NULL AND status IN ({exec_list})"
+            );
+            tx.query_row(&check_sql, params![req.agent_id.as_str()], |r| r.get(0))
+                .map_err(sql_err)?
+        };
         if active_count > 0 {
+            let target = match &routine_id {
+                Some(rid) => format!("routine '{}:{rid}'", req.agent_id),
+                None => format!("agent '{}'", req.agent_id),
+            };
             return Err(FleetError::Conflict(format!(
-                "agent '{}' already has {active_count} active session(s); skipped per overlap=skip",
-                req.agent_id
+                "{target} already has {active_count} active session(s); skipped per overlap=skip"
             )));
         }
     }
     tx.execute(
         "INSERT INTO sessions (
-            id, agent_id, trigger_kind, handoff_mode, status, snapshot_json,
+            id, agent_id, routine_id, trigger_kind, handoff_mode, status, snapshot_json,
             harness, model, workdir, lane_branch, workspace_mode, prompt, log_path, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             req.id.as_str(),
             req.agent_id.as_str(),
+            routine_id.as_ref().map(RoutineId::as_str),
             req.trigger.as_str(),
             handoff_str,
             status.as_str(),
@@ -188,6 +205,7 @@ pub(crate) fn insert_session(
     Ok(SessionRecord {
         id: req.id,
         agent_id: req.agent_id,
+        routine_id,
         trigger: req.trigger,
         handoff_mode: req.handoff_mode,
         status,
@@ -549,6 +567,34 @@ pub(crate) fn list_executing_sessions(
     query_list(conn, &sql, params![agent_id.as_str()], row_to_session)
 }
 
+pub(crate) fn list_executing_sessions_for_routine(
+    conn: &Connection,
+    agent_id: &AgentId,
+    routine_id: Option<&RoutineId>,
+) -> Result<Vec<SessionRecord>> {
+    let exec_list = SessionStatus::EXECUTING_SQL_LIST;
+    if let Some(rid) = routine_id {
+        let sql = format!(
+            "SELECT {SESSION_COLUMNS} FROM sessions
+             WHERE agent_id = ?1 AND routine_id = ?2 AND status IN ({exec_list})
+             ORDER BY created_at DESC"
+        );
+        query_list(
+            conn,
+            &sql,
+            params![agent_id.as_str(), rid.as_str()],
+            row_to_session,
+        )
+    } else {
+        let sql = format!(
+            "SELECT {SESSION_COLUMNS} FROM sessions
+             WHERE agent_id = ?1 AND routine_id IS NULL AND status IN ({exec_list})
+             ORDER BY created_at DESC"
+        );
+        query_list(conn, &sql, params![agent_id.as_str()], row_to_session)
+    }
+}
+
 pub(crate) fn count_sessions_by_status(conn: &Connection) -> Result<(usize, usize)> {
     let exec_list = SessionStatus::EXECUTING_SQL_LIST;
     let running_sql = format!("SELECT COUNT(*) FROM sessions WHERE status IN ({exec_list})");
@@ -633,7 +679,7 @@ pub(crate) fn list_agent_roster_stats(
     conn: &Connection,
     agent_ids: &[AgentId],
 ) -> Result<HashMap<AgentId, AgentRosterStats>> {
-    let runtimes = load_all_runtimes(conn)?;
+    let (runtimes, mut all_routine_runtimes) = load_all_runtimes(conn)?;
     let running_counts = load_executing_counts_by_agent(conn)?;
     let waiting_counts = load_pending_question_counts_by_agent(conn)?;
 
@@ -647,7 +693,8 @@ pub(crate) fn list_agent_roster_stats(
         let runtime = runtimes
             .get(agent_id)
             .cloned()
-            .unwrap_or_else(|| default_runtime(agent_id));
+            .unwrap_or_else(|| default_runtime(agent_id, None));
+        let routine_runtimes = all_routine_runtimes.remove(agent_id).unwrap_or_default();
         let running = running_counts.get(agent_id).copied().unwrap_or(0);
         let waiting = waiting_counts.get(agent_id).copied().unwrap_or(0);
         let latest_session = latest_stmt
@@ -663,6 +710,7 @@ pub(crate) fn list_agent_roster_stats(
             agent_id.clone(),
             AgentRosterStats {
                 runtime,
+                routine_runtimes,
                 running,
                 waiting,
                 latest_session,
@@ -673,19 +721,40 @@ pub(crate) fn list_agent_roster_stats(
     Ok(out)
 }
 
-fn default_runtime(agent_id: &AgentId) -> AgentRuntimeState {
-    AgentRuntimeState {
+fn default_runtime(agent_id: &AgentId, routine_id: Option<&RoutineId>) -> RuntimeState {
+    RuntimeState {
         agent_id: agent_id.clone(),
+        routine_id: routine_id.cloned(),
         schedule_state: ScheduleState::default(),
         last_scheduled_at: None,
         updated_at: Utc::now(),
     }
 }
 
-fn load_all_runtimes(conn: &Connection) -> Result<HashMap<AgentId, AgentRuntimeState>> {
-    let sql = format!("SELECT {RUNTIME_COLUMNS} FROM agent_runtime");
+type AllRuntimesMap = (
+    HashMap<AgentId, RuntimeState>,
+    HashMap<AgentId, HashMap<RoutineId, RuntimeState>>,
+);
+
+fn load_all_runtimes(conn: &Connection) -> Result<AllRuntimesMap> {
+    let sql = format!("SELECT {RUNTIME_COLUMNS} FROM schedule_runtime");
     let rows = query_list(conn, &sql, [], row_to_runtime)?;
-    Ok(rows.into_iter().map(|r| (r.agent_id.clone(), r)).collect())
+    let mut agent_map = HashMap::new();
+    let mut routine_map: HashMap<AgentId, HashMap<RoutineId, RuntimeState>> = HashMap::new();
+    for row in rows {
+        match row.routine_id.clone() {
+            Some(rid) => {
+                routine_map
+                    .entry(row.agent_id.clone())
+                    .or_default()
+                    .insert(rid, row);
+            }
+            None => {
+                agent_map.insert(row.agent_id.clone(), row);
+            }
+        }
+    }
+    Ok((agent_map, routine_map))
 }
 
 fn load_executing_counts_by_agent(conn: &Connection) -> Result<HashMap<AgentId, usize>> {
@@ -1082,16 +1151,18 @@ pub(crate) fn add_one_shot(
     conn: &Connection,
     id: OneShotId,
     agent_id: AgentId,
+    routine_id: Option<RoutineId>,
     prompt_override: Option<String>,
     run_at: DateTime<Utc>,
 ) -> Result<OneShotSchedule> {
     let created_at = Utc::now();
     conn.execute(
-        "INSERT INTO one_shots (id, agent_id, prompt_override, run_at, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, 'pending', ?5)",
+        "INSERT INTO one_shots (id, agent_id, routine_id, prompt_override, run_at, status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
         params![
             id.as_str(),
             agent_id.as_str(),
+            routine_id.as_ref().map(RoutineId::as_str),
             prompt_override,
             fmt_ts(run_at),
             fmt_ts(created_at),
@@ -1101,6 +1172,7 @@ pub(crate) fn add_one_shot(
     Ok(OneShotSchedule {
         id,
         agent_id,
+        routine_id,
         prompt_override,
         run_at,
         status: OneShotStatus::Pending,
@@ -1150,32 +1222,53 @@ pub(crate) fn cancel_one_shot(conn: &Connection, id: &OneShotId) -> Result<bool>
     Ok(changed > 0)
 }
 
-// --- Atomic column-level agent_runtime mutations (zero RMW races) ---
+// --- Atomic column-level schedule_runtime mutations (agent master + per-routine) ---
 
-pub(crate) fn get_agent_runtime(
+fn routine_key(routine_id: Option<&RoutineId>) -> &str {
+    routine_id.map_or("", RoutineId::as_str)
+}
+
+pub(crate) fn get_runtime(
     conn: &Connection,
     agent_id: &AgentId,
-) -> Result<AgentRuntimeState> {
-    let sql = format!("SELECT {RUNTIME_COLUMNS} FROM agent_runtime WHERE agent_id = ?1");
+    routine_id: Option<&RoutineId>,
+) -> Result<RuntimeState> {
+    let sql = format!(
+        "SELECT {RUNTIME_COLUMNS} FROM schedule_runtime WHERE agent_id = ?1 AND routine_id = ?2"
+    );
     let found = conn
-        .query_row(&sql, params![agent_id.as_str()], |r| Ok(row_to_runtime(r)))
+        .query_row(
+            &sql,
+            params![agent_id.as_str(), routine_key(routine_id)],
+            |r| Ok(row_to_runtime(r)),
+        )
         .optional()
         .map_err(sql_err)?
         .transpose()?;
 
-    Ok(found.unwrap_or_else(|| AgentRuntimeState {
-        agent_id: agent_id.clone(),
-        schedule_state: ScheduleState::default(),
-        last_scheduled_at: None,
-        updated_at: Utc::now(),
-    }))
+    Ok(found.unwrap_or_else(|| default_runtime(agent_id, routine_id)))
 }
 
-pub(crate) fn set_agent_paused(
+pub(crate) fn list_routine_runtimes_for_agent(
+    conn: &Connection,
+    agent_id: &AgentId,
+) -> Result<HashMap<RoutineId, RuntimeState>> {
+    let sql = format!(
+        "SELECT {RUNTIME_COLUMNS} FROM schedule_runtime WHERE agent_id = ?1 AND routine_id != ''"
+    );
+    let rows = query_list(conn, &sql, params![agent_id.as_str()], row_to_runtime)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| r.routine_id.clone().map(|rid| (rid, r)))
+        .collect())
+}
+
+pub(crate) fn set_paused(
     conn: &mut Connection,
     agent_id: &AgentId,
+    routine_id: Option<&RoutineId>,
     action: PauseAction,
-) -> Result<AgentRuntimeState> {
+) -> Result<RuntimeState> {
     let tx = begin_immediate(conn)?;
     let now = fmt_ts(Utc::now());
     let state = match action {
@@ -1183,17 +1276,17 @@ pub(crate) fn set_agent_paused(
         PauseAction::Unpause => "active",
     };
     tx.execute(
-        "INSERT INTO agent_runtime (agent_id, schedule_state, consecutive_failures, tripped_error, updated_at)
-         VALUES (?1, ?2, 0, NULL, ?3)
-         ON CONFLICT(agent_id) DO UPDATE SET
+        "INSERT INTO schedule_runtime (agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, updated_at)
+         VALUES (?1, ?2, ?3, 0, NULL, ?4)
+         ON CONFLICT(agent_id, routine_id) DO UPDATE SET
              schedule_state = excluded.schedule_state,
              consecutive_failures = CASE WHEN excluded.schedule_state = 'active' THEN 0 ELSE consecutive_failures END,
              tripped_error = CASE WHEN excluded.schedule_state = 'active' THEN NULL ELSE tripped_error END,
              updated_at = excluded.updated_at",
-        params![agent_id.as_str(), state, now],
+        params![agent_id.as_str(), routine_key(routine_id), state, now],
     )
     .map_err(sql_err)?;
-    let updated = get_agent_runtime(&tx, agent_id)?;
+    let updated = get_runtime(&tx, agent_id, routine_id)?;
     tx.commit().map_err(sql_err)?;
     Ok(updated)
 }
@@ -1201,62 +1294,71 @@ pub(crate) fn set_agent_paused(
 pub(crate) fn set_last_scheduled_at(
     conn: &Connection,
     agent_id: &AgentId,
+    routine_id: Option<&RoutineId>,
     at: DateTime<Utc>,
 ) -> Result<()> {
     let now = fmt_ts(Utc::now());
     let at_str = fmt_ts(at);
     conn.execute(
-        "INSERT INTO agent_runtime (agent_id, schedule_state, consecutive_failures, last_scheduled_at, updated_at)
-         VALUES (?1, 'active', 0, ?2, ?3)
-         ON CONFLICT(agent_id) DO UPDATE SET
+        "INSERT INTO schedule_runtime (agent_id, routine_id, schedule_state, consecutive_failures, last_scheduled_at, updated_at)
+         VALUES (?1, ?2, 'active', 0, ?3, ?4)
+         ON CONFLICT(agent_id, routine_id) DO UPDATE SET
              last_scheduled_at = excluded.last_scheduled_at,
              updated_at = excluded.updated_at",
-        params![agent_id.as_str(), at_str, now],
+        params![agent_id.as_str(), routine_key(routine_id), at_str, now],
     )
     .map_err(sql_err)?;
     Ok(())
+}
+
+fn compute_next_circuit_state(
+    current: &ScheduleState,
+    status: SessionStatus,
+    max_consecutive_failures: u32,
+    error: Option<&str>,
+) -> Option<(&'static str, u32, Option<String>, bool)> {
+    if status.is_failure() {
+        let failures = current.consecutive_failures().saturating_add(1);
+        if current.is_paused() {
+            Some(("paused", failures, None, false))
+        } else if max_consecutive_failures > 0
+            && failures >= max_consecutive_failures
+            && !current.is_circuit_tripped()
+        {
+            Some(("circuit_tripped", failures, error.map(str::to_owned), true))
+        } else if current.is_circuit_tripped() {
+            Some(("circuit_tripped", failures, error.map(str::to_owned), false))
+        } else {
+            Some(("active", failures, None, false))
+        }
+    } else if status == SessionStatus::Completed {
+        if current.is_paused() {
+            Some(("paused", 0, None, false))
+        } else {
+            Some(("active", 0, None, false))
+        }
+    } else {
+        None
+    }
 }
 
 /// Atomically record a session outcome and trip the circuit breaker when threshold is reached.
 pub(crate) fn record_circuit_outcome(
     conn: &mut Connection,
     agent_id: &AgentId,
+    routine_id: Option<&RoutineId>,
     status: SessionStatus,
     max_consecutive_failures: u32,
     error: Option<&str>,
 ) -> Result<OutcomeCircuitResult> {
     let tx = begin_immediate(conn)?;
-    let current = get_agent_runtime(&tx, agent_id)?;
-
-    let now = fmt_ts(Utc::now());
-    let mut newly_tripped = false;
-
-    let (next_state, next_failures, next_err) = if status.is_failure() {
-        let failures = current
-            .schedule_state
-            .consecutive_failures()
-            .saturating_add(1);
-        if current.schedule_state.is_paused() {
-            ("paused", failures, None)
-        } else if max_consecutive_failures > 0
-            && failures >= max_consecutive_failures
-            && !current.schedule_state.is_circuit_tripped()
-        {
-            newly_tripped = true;
-            ("circuit_tripped", failures, error.map(str::to_owned))
-        } else if current.schedule_state.is_circuit_tripped() {
-            ("circuit_tripped", failures, error.map(str::to_owned))
-        } else {
-            ("active", failures, None)
-        }
-    } else if status == SessionStatus::Completed {
-        if current.schedule_state.is_paused() {
-            ("paused", 0, None)
-        } else {
-            ("active", 0, None)
-        }
-    } else {
-        // Skipped/Cancelled/Parked do not reset or trip circuit breakers.
+    let current = get_runtime(&tx, agent_id, routine_id)?;
+    let Some((next_state, next_failures, next_err, newly_tripped)) = compute_next_circuit_state(
+        &current.schedule_state,
+        status,
+        max_consecutive_failures,
+        error,
+    ) else {
         tx.commit().map_err(sql_err)?;
         return Ok(OutcomeCircuitResult {
             runtime: current,
@@ -1264,16 +1366,18 @@ pub(crate) fn record_circuit_outcome(
         });
     };
 
+    let now = fmt_ts(Utc::now());
     tx.execute(
-        "INSERT INTO agent_runtime (agent_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(agent_id) DO UPDATE SET
+        "INSERT INTO schedule_runtime (agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(agent_id, routine_id) DO UPDATE SET
              schedule_state = excluded.schedule_state,
              consecutive_failures = excluded.consecutive_failures,
              tripped_error = excluded.tripped_error,
              updated_at = excluded.updated_at",
         params![
             agent_id.as_str(),
+            routine_key(routine_id),
             next_state,
             i64::from(next_failures),
             next_err,
@@ -1283,13 +1387,37 @@ pub(crate) fn record_circuit_outcome(
     )
     .map_err(sql_err)?;
 
-    let runtime = get_agent_runtime(&tx, agent_id)?;
+    let runtime = get_runtime(&tx, agent_id, routine_id)?;
     tx.commit().map_err(sql_err)?;
 
     Ok(OutcomeCircuitResult {
         runtime,
         newly_tripped,
     })
+}
+
+pub(crate) fn delete_runtime(
+    conn: &Connection,
+    agent_id: &AgentId,
+    routine_id: Option<&RoutineId>,
+) -> Result<()> {
+    match routine_id {
+        Some(rid) => {
+            conn.execute(
+                "DELETE FROM schedule_runtime WHERE agent_id = ?1 AND routine_id = ?2",
+                params![agent_id.as_str(), rid.as_str()],
+            )
+            .map_err(sql_err)?;
+        }
+        None => {
+            conn.execute(
+                "DELETE FROM schedule_runtime WHERE agent_id = ?1",
+                params![agent_id.as_str()],
+            )
+            .map_err(sql_err)?;
+        }
+    }
+    Ok(())
 }
 
 // --- Telegram offset state ---

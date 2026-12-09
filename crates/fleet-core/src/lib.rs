@@ -9,4 +9,5 @@ pub mod error;
 pub mod events;
 pub mod ids;
 pub mod message;
+pub mod routine;
 pub mod session;

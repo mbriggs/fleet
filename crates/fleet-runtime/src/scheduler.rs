@@ -14,7 +14,7 @@ use crate::FleetService;
 const TICK_INTERVAL: Duration = Duration::from_secs(5);
 const LANE_PRUNE_INTERVAL: Duration = Duration::from_mins(15);
 
-/// Background scheduler loop driving cron agents, one-shot schedules, and merged-lane pruning.
+/// Background scheduler loop driving routine crons, one-shot schedules, and merged-lane pruning.
 pub async fn run_scheduler_loop(service: Arc<FleetService>) {
     let boot_time = Utc::now();
     let mut last_prune = Instant::now();
@@ -47,12 +47,30 @@ async fn tick_once(
         tracing::warn!(error = %err, "one-shot scheduling pass failed");
     }
     for agent in service.agents.list().await? {
-        if let Err(err) = evaluate_cron_agent(service, &agent, boot_time, now).await {
-            tracing::warn!(
-                agent = %agent.meta.name,
-                error = %err,
-                "failed evaluating cron schedule for agent"
-            );
+        if agent.routines.is_empty() {
+            continue;
+        }
+        // Pausing a workspace agent acts as a master pause across all of its routines.
+        let agent_rt = match service.db.get_runtime(agent.meta.name.clone(), None).await {
+            Ok(rt) => rt,
+            Err(err) => {
+                tracing::warn!(agent = %agent.meta.name, error = %err, "failed to load agent runtime");
+                continue;
+            }
+        };
+        if !agent_rt.schedule_state.allows_scheduled_run() {
+            continue;
+        }
+        for routine in &agent.routines {
+            if let Err(err) = evaluate_cron_routine(service, &agent, routine, boot_time, now).await
+            {
+                tracing::warn!(
+                    agent = %agent.meta.name,
+                    routine = %routine.meta.name,
+                    error = %err,
+                    "failed evaluating cron schedule for routine"
+                );
+            }
         }
     }
     Ok(())
@@ -63,28 +81,47 @@ async fn fire_due_one_shots(
     now: DateTime<Utc>,
 ) -> fleet_core::error::Result<()> {
     for os in service.db.list_due_one_shots(now).await? {
-        let rt = match service.db.get_agent_runtime(os.agent_id.clone()).await {
+        let agent_rt = match service.db.get_runtime(os.agent_id.clone(), None).await {
             Ok(rt) => rt,
             Err(err) => {
                 tracing::error!(one_shot = %os.id, agent = %os.agent_id, error = %err, "failed to load runtime for one-shot");
                 continue;
             }
         };
-        if !rt.schedule_state.allows_scheduled_run() {
+        let routine_allows = match &os.routine_id {
+            Some(rid) => match service
+                .db
+                .get_runtime(os.agent_id.clone(), Some(rid.clone()))
+                .await
+            {
+                Ok(rt) => rt.schedule_state.allows_scheduled_run(),
+                Err(err) => {
+                    tracing::error!(one_shot = %os.id, agent = %os.agent_id, routine = %rid, error = %err, "failed to load routine runtime for one-shot");
+                    continue;
+                }
+            },
+            None => true,
+        };
+        if !agent_rt.schedule_state.allows_scheduled_run() || !routine_allows {
             tracing::debug!(
                 one_shot = %os.id,
                 agent = %os.agent_id,
-                "deferring due one-shot while agent is paused or circuit-tripped"
+                "deferring due one-shot while target is paused or circuit-tripped"
             );
             continue;
         }
         match service
-            .trigger_one_shot(os.id.clone(), &os.agent_id, os.prompt_override)
+            .trigger_one_shot(
+                os.id.clone(),
+                &os.agent_id,
+                os.routine_id.as_ref(),
+                os.prompt_override,
+            )
             .await
         {
             Ok(_) => {}
             Err(FleetError::NotFound { .. }) => {
-                tracing::warn!(one_shot = %os.id, agent = %os.agent_id, "cancelling one-shot for missing agent");
+                tracing::warn!(one_shot = %os.id, agent = %os.agent_id, "cancelling one-shot for missing target");
                 let _ = service.db.cancel_one_shot(os.id).await;
             }
             Err(FleetError::Conflict(msg)) => {
@@ -98,21 +135,19 @@ async fn fire_due_one_shots(
     Ok(())
 }
 
-async fn evaluate_cron_agent(
+async fn evaluate_cron_routine(
     service: &Arc<FleetService>,
     agent: &fleet_core::agent::AgentDef,
+    routine: &fleet_core::routine::RoutineDef,
     boot_time: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> fleet_core::error::Result<()> {
-    if !agent.meta.enabled {
-        return Ok(());
-    }
-    let Some(expr) = agent.meta.schedule.as_deref() else {
+    let Some(expr) = routine.meta.schedule.as_deref() else {
         return Ok(());
     };
     let rt = service
         .db
-        .get_agent_runtime(agent.meta.name.clone())
+        .get_runtime(agent.meta.name.clone(), Some(routine.meta.name.clone()))
         .await?;
     if !rt.schedule_state.allows_scheduled_run() {
         return Ok(());
@@ -125,42 +160,53 @@ async fn evaluate_cron_agent(
         return Ok(());
     }
     if (now - next_fire).num_seconds() > 60
-        && agent.meta.missed_schedule == MissedSchedulePolicy::Skip
+        && routine.meta.missed_schedule == MissedSchedulePolicy::Skip
     {
         let _ = service
             .db
-            .set_last_scheduled_at(agent.meta.name.clone(), now)
+            .set_last_scheduled_at(
+                agent.meta.name.clone(),
+                Some(routine.meta.name.clone()),
+                now,
+            )
             .await;
         return Ok(());
     }
-    trigger_scheduled_agent(service, &agent.meta.name, now).await;
+    trigger_scheduled_routine(service, &agent.meta.name, &routine.meta.name, now).await;
     Ok(())
 }
 
-async fn trigger_scheduled_agent(
+async fn trigger_scheduled_routine(
     service: &Arc<FleetService>,
     agent_id: &fleet_core::ids::AgentId,
+    routine_id: &fleet_core::ids::RoutineId,
     now: DateTime<Utc>,
 ) {
     match service
-        .trigger_agent(&Caller::Operator, agent_id, TriggerKind::Schedule, None)
+        .trigger_routine(
+            &Caller::Operator,
+            agent_id,
+            routine_id,
+            TriggerKind::Schedule,
+            None,
+        )
         .await
     {
         Ok(_) => {
             let _ = service
                 .db
-                .set_last_scheduled_at(agent_id.clone(), now)
+                .set_last_scheduled_at(agent_id.clone(), Some(routine_id.clone()), now)
                 .await;
         }
         Err(FleetError::Conflict(msg)) => {
-            tracing::debug!(agent = %agent_id, reason = %msg, "scheduled trigger skipped");
+            tracing::debug!(agent = %agent_id, routine = %routine_id, reason = %msg, "scheduled routine skipped");
             let _ = service
                 .db
-                .set_last_scheduled_at(agent_id.clone(), now)
+                .set_last_scheduled_at(agent_id.clone(), Some(routine_id.clone()), now)
                 .await;
         }
         Err(err) => {
-            tracing::warn!(agent = %agent_id, error = %err, "failed scheduled trigger");
+            tracing::warn!(agent = %agent_id, routine = %routine_id, error = %err, "failed scheduled routine trigger");
         }
     }
 }
@@ -174,7 +220,11 @@ async fn prune_known_lane_repos(service: &Arc<FleetService>) {
         .iter()
         .filter(|a| {
             a.meta.workspace != fleet_core::agent::WorkspacePolicy::Readonly
-                && a.meta.delivery != fleet_core::agent::DeliveryPolicy::Report
+                && (a.meta.delivery != fleet_core::agent::DeliveryPolicy::Report
+                    || a.routines.iter().any(|r| {
+                        r.meta.delivery.unwrap_or(a.meta.delivery)
+                            != fleet_core::agent::DeliveryPolicy::Report
+                    }))
         })
         .filter_map(|a| a.meta.repo.as_deref())
         .filter_map(|r| expand_tilde(r).ok())
@@ -193,12 +243,15 @@ async fn prune_known_lane_repos(service: &Arc<FleetService>) {
 #[cfg(test)]
 mod tests {
     use chrono::Duration;
-    use fleet_core::agent::{AgentTemplate, HarnessKind, PauseAction};
+    use fleet_core::agent::{
+        AgentTemplate, DeliveryPolicy, HarnessKind, PauseAction, WorkspacePolicy,
+    };
     use fleet_core::config::{FleetConfig, FleetPaths};
-    use fleet_core::ids::AgentId;
+    use fleet_core::ids::{AgentId, RoutineId};
+    use fleet_core::routine::RoutineTemplate;
 
     use super::*;
-    use crate::CreateAgentInput;
+    use crate::{CreateAgentInput, CreateRoutineInput};
 
     #[tokio::test]
     async fn tick_once_fires_due_one_shot_and_skips_paused_agent() {
@@ -215,27 +268,27 @@ mod tests {
                 &Caller::Operator,
                 CreateAgentInput {
                     name: id.clone(),
-                    template: AgentTemplate::Default,
+                    template: AgentTemplate::Workspace,
                     harness: Some(HarnessKind::Script),
                     repo: None,
                     description: None,
-                    workspace: None,
-                    delivery: None,
+                    workspace: Some(WorkspacePolicy::Readonly),
+                    delivery: Some(DeliveryPolicy::Report),
                     post_check: None,
                 },
             )
             .await
             .unwrap();
         }
-        svc.set_agent_paused(&Caller::Operator, &paused, PauseAction::Pause)
+        svc.set_paused(&Caller::Operator, &paused, None, PauseAction::Pause)
             .await
             .unwrap();
 
         let due = Utc::now() - Duration::seconds(2);
-        svc.add_one_shot(&Caller::Operator, active.clone(), due, None)
+        svc.add_one_shot(&Caller::Operator, active.clone(), None, due, None)
             .await
             .unwrap();
-        svc.add_one_shot(&Caller::Operator, paused.clone(), due, None)
+        svc.add_one_shot(&Caller::Operator, paused.clone(), None, due, None)
             .await
             .unwrap();
 
@@ -245,7 +298,6 @@ mod tests {
         let paused_sessions = svc.list_sessions(Some(paused.clone()), 10).await.unwrap();
         assert_eq!(active_sessions.len(), 1);
         assert!(paused_sessions.is_empty());
-        // Paused agent's one-shot remains pending (not silently consumed) until unpaused.
         let pending = svc
             .list_one_shots(Some(fleet_core::message::OneShotStatus::Pending))
             .await
@@ -256,67 +308,187 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn evaluate_cron_agent_handles_coalesce_skip_and_overlap_skip() {
+    async fn evaluate_cron_routine_handles_coalesce_skip_and_overlap_skip() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = FleetPaths::from_root(tmp.path().to_path_buf(), 0);
         let svc = FleetService::boot(paths, FleetConfig::default(), None)
             .await
             .unwrap();
 
-        let coalesce_id = AgentId::new("cron-coalesce").unwrap();
-        let skip_id = AgentId::new("cron-skip").unwrap();
-        for (id, missed, body) in [
+        let ws = AgentId::new("gs").unwrap();
+        svc.create_agent(
+            &Caller::Operator,
+            CreateAgentInput {
+                name: ws.clone(),
+                template: AgentTemplate::Workspace,
+                harness: Some(HarnessKind::Script),
+                repo: None,
+                description: None,
+                workspace: Some(WorkspacePolicy::Readonly),
+                delivery: Some(DeliveryPolicy::Report),
+                post_check: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let coalesce_id = RoutineId::new("cron-coalesce").unwrap();
+        let skip_id = RoutineId::new("cron-skip").unwrap();
+        for (rid, missed, body) in [
             (&coalesce_id, "coalesce", "sleep 0.3\necho done\n"),
             (&skip_id, "skip", "echo skipped-test\n"),
         ] {
-            svc.create_agent(
+            svc.create_routine(
                 &Caller::Operator,
-                CreateAgentInput {
-                    name: id.clone(),
-                    template: AgentTemplate::Default,
-                    harness: Some(HarnessKind::Script),
-                    repo: None,
+                &ws,
+                CreateRoutineInput {
+                    name: rid.clone(),
+                    template: RoutineTemplate::Default,
+                    schedule: Some("* * * * *".to_owned()),
                     description: None,
-                    workspace: None,
-                    delivery: None,
-                    post_check: None,
+                    instructions: Some(body.to_owned()),
                 },
             )
             .await
             .unwrap();
             let md = format!(
-                "---\nname: {id}\ndescription: cron test\nenabled: true\nharness: script\nschedule: \"* * * * *\"\nmissed_schedule: {missed}\noverlap: skip\nworkspace: readonly\ndelivery: report\n---\n{body}"
+                "---\nname: {rid}\ndescription: cron test\nschedule: \"* * * * *\"\nmissed_schedule: {missed}\noverlap: skip\n---\n{body}"
             );
-            svc.update_agent_source(&Caller::Operator, id, &md)
+            svc.update_routine_source(&Caller::Operator, &ws, rid, &md)
                 .await
                 .unwrap();
         }
 
         let now = Utc::now();
         let long_ago = now - Duration::minutes(5);
-        let coalesce_agent = svc.agents.get(&coalesce_id).await.unwrap();
-        let skip_agent = svc.agents.get(&skip_id).await.unwrap();
+        let agent = svc.agents.get(&ws).await.unwrap();
+        let coalesce_r = agent.routine(&coalesce_id).unwrap().clone();
+        let skip_r = agent.routine(&skip_id).unwrap().clone();
 
         // MissedSchedulePolicy::Skip advances last_scheduled_at without spawning a session.
-        evaluate_cron_agent(&svc, &skip_agent, long_ago, now)
+        evaluate_cron_routine(&svc, &agent, &skip_r, long_ago, now)
             .await
             .unwrap();
         assert!(
-            svc.list_sessions(Some(skip_id), 10)
+            svc.list_sessions(Some(ws.clone()), 10)
                 .await
                 .unwrap()
                 .is_empty()
         );
 
         // MissedSchedulePolicy::Coalesce fires once, and OverlapPolicy::Skip skips a concurrent tick.
-        evaluate_cron_agent(&svc, &coalesce_agent, long_ago, now)
+        evaluate_cron_routine(&svc, &agent, &coalesce_r, long_ago, now)
             .await
             .unwrap();
-        evaluate_cron_agent(&svc, &coalesce_agent, long_ago, now + Duration::minutes(2))
-            .await
-            .unwrap();
-        let sessions = svc.list_sessions(Some(coalesce_id), 10).await.unwrap();
+        evaluate_cron_routine(
+            &svc,
+            &agent,
+            &coalesce_r,
+            long_ago,
+            now + Duration::minutes(2),
+        )
+        .await
+        .unwrap();
+        let sessions = svc.list_sessions(Some(ws), 10).await.unwrap();
         assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].routine_id.as_ref(), Some(&coalesce_id));
         svc.wait_for_session(&sessions[0].id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tick_once_fires_routines_and_respects_agent_master_pause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = FleetPaths::from_root(tmp.path().to_path_buf(), 0);
+        let svc = FleetService::boot(paths, FleetConfig::default(), None)
+            .await
+            .unwrap();
+
+        let ws = AgentId::new("gs").unwrap();
+        svc.create_agent(
+            &Caller::Operator,
+            CreateAgentInput {
+                name: ws.clone(),
+                template: AgentTemplate::Workspace,
+                harness: Some(HarnessKind::Script),
+                repo: Some(tmp.path().display().to_string()),
+                description: None,
+                workspace: Some(WorkspacePolicy::Readonly),
+                delivery: Some(DeliveryPolicy::Report),
+                post_check: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let cron_r = RoutineId::new("cron-check").unwrap();
+        svc.create_routine(
+            &Caller::Operator,
+            &ws,
+            CreateRoutineInput {
+                name: cron_r.clone(),
+                template: RoutineTemplate::Default,
+                schedule: Some("* * * * *".to_owned()),
+                description: None,
+                instructions: Some("echo cron-routine-ran\n".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let oneshot_r = RoutineId::new("oneshot-check").unwrap();
+        svc.create_routine(
+            &Caller::Operator,
+            &ws,
+            CreateRoutineInput {
+                name: oneshot_r.clone(),
+                template: RoutineTemplate::Default,
+                schedule: None,
+                description: None,
+                instructions: Some("echo oneshot-routine-ran\n".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+
+        svc.add_one_shot(
+            &Caller::Operator,
+            ws.clone(),
+            Some(oneshot_r.clone()),
+            Utc::now() - Duration::seconds(2),
+            None,
+        )
+        .await
+        .unwrap();
+
+        // Pausing the parent workspace agent pauses both its cron routines and routine one-shots.
+        svc.set_paused(&Caller::Operator, &ws, None, PauseAction::Pause)
+            .await
+            .unwrap();
+        let past = Utc::now() - Duration::minutes(2);
+        tick_once(&svc, past).await.unwrap();
+        assert!(
+            svc.list_sessions(Some(ws.clone()), 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Unpausing lets both fire on the next tick.
+        svc.set_paused(&Caller::Operator, &ws, None, PauseAction::Unpause)
+            .await
+            .unwrap();
+        tick_once(&svc, past).await.unwrap();
+
+        let sessions = svc.list_sessions(Some(ws), 10).await.unwrap();
+        assert_eq!(sessions.len(), 2);
+        let routine_names: BTreeSet<_> = sessions
+            .iter()
+            .filter_map(|s| s.routine_id.as_ref().map(RoutineId::as_str))
+            .collect();
+        assert!(routine_names.contains("cron-check"));
+        assert!(routine_names.contains("oneshot-check"));
+        for s in &sessions {
+            svc.wait_for_session(&s.id).await.unwrap();
+        }
     }
 }

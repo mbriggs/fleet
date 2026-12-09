@@ -28,10 +28,10 @@ test.describe('Conversation continuity', () => {
     await fleet.api(`/api/sessions/${routine.id}/cancel`, { method: 'POST', body: {} });
   });
 
-  test('a message to a repo agent becomes a handoff session in its conversation', async ({ page, fleet }) => {
+  test('a message to a workspace agent becomes a handoff session in its conversation', async ({ page, fleet }) => {
     await fleet.api('/api/agents', {
       method: 'POST',
-      body: { name: 'scratch', template: 'repo', repo: fleet.daemon.home, description: '', harness: 'script', workspace: 'auto', delivery: 'report' },
+      body: { name: 'scratch', template: 'workspace', repo: fleet.daemon.home, description: '', harness: 'script', workspace: 'auto', delivery: 'report' },
     });
     await openAgent(page, fleet, 'scratch');
     await page.locator('#composerMode').getByRole('button', { name: 'Ask' }).click();

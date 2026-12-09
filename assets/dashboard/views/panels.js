@@ -1,14 +1,14 @@
 import {
-  state, memState, $, enc, esc, shortId, plural, fmtClockSec, fmtWhen, fmtDur, 
-  fmtTokens, fmtCost, guardrailText, copyText, hasDirtyDef, hasAnyUnsavedEdits,
-  clearAllDirtyEdits, showToast, preserveFocus, wireTwoStep, currentAgent, todayLogPath,
-  memFileLabel,
+  state, memState, $, enc, esc, shortId, plural, fmtClockSec, fmtWhen, fmtDur,
+  fmtTokens, fmtCost, guardrailText, copyText, hasDirtyDef, hasDirtyRoutine,
+  hasAnyUnsavedEdits, clearAllDirtyEdits, showToast, preserveFocus, wireTwoStep,
+  currentAgent, todayLogPath, memFileLabel,
 } from '../state.js';
 import { api, postJson } from '../api.js';
 import {
   harnessLogoSvg, renderMarkdown, renderMetricCardHtml, wireCopyAndCharts, highlightJson,
 } from '../markdown.js';
-import { agentState, stateCell, nextLine, refreshRoster } from './roster.js';
+import { agentState, stateCell, refreshRoster } from './roster.js';
 import { toolPrimaryArg, refreshAgent, renderConversation } from './conversation.js';
 import { scheduleRefresh } from '../app.js';
 
@@ -84,34 +84,89 @@ export function renderDetailsPanel() {
   const d = state.detail;
   if (!d) { body.innerHTML = '<div class="loading-line"><span class="sem"></span>Loading…</div>'; return; }
   const a = d.agent;
-  const isRepo = a.kind === 'repo';
+  const isOps = a.kind === 'ops';
+  const hasRepo = Boolean(a.repo_path);
   const s = agentState(a);
   const sessions = d.sessions || [];
+  const routines = a.routines || [];
   const spend = sessions.reduce((n, r) => n + (r.cost_usd || 0), 0);
   const tokens = sessions.reduce((n, r) => n + (r.input_tokens || 0) + (r.output_tokens || 0), 0);
-  const next = nextLine(a);
+
+  const kindLabel = isOps
+    ? 'Ops coordinator, dashboard & Telegram'
+    : 'Workspace, dispatch & routines';
 
   const kv = [];
   kv.push(['State', stateCell(s, false)]);
-  kv.push(['Kind', esc({ concierge: 'Assistant, one long-lived conversation', routine: 'Standing instructions', repo: 'Repo, works through handoffs' }[a.kind])]);
+  kv.push(['Kind', esc(kindLabel)]);
   if (a.harness) kv.push(['Harness', `<span class="harness-logo">${harnessLogoSvg(a.harness)}</span> ${esc(a.harness)}${a.model ? ` <span class="mono muted">${esc(a.model)}</span>` : ''}`]);
-  if (!isRepo) kv.push(['Schedule', a.schedule ? `<span class="mono">${esc(a.schedule)}</span>${a.next_run_at ? `<br><span class="muted">next ${esc(next.main)}</span>` : (a.paused ? '<br><span class="muted">paused</span>' : '')}` : '<span class="muted">None; runs when asked</span>']);
-  if (a.repo_path) kv.push([isRepo ? 'Path' : 'Repo', `<span class="mono">${esc(a.repo_path)}</span>`]);
-  if (isRepo) kv.push(['Delivers by', esc({ pr: 'Pull request', main: 'Push to main', report: 'Report only' }[a.delivery] || a.delivery)]);
+  if (a.repo_path) kv.push(['Path', `<span class="mono">${esc(a.repo_path)}</span>`]);
+  if (hasRepo) kv.push(['Delivers by', esc({ pr: 'Pull request', main: 'Push to main', report: 'Report only' }[a.delivery] || a.delivery)]);
   if (d.guardrails) kv.push(['Guardrails', `<span class="mono">${esc(guardrailText(d.guardrails) || 'none')}</span>${d.calibration ? `<br><span class="muted">calibrated (peak + headroom across ${d.calibration.sample_sessions} ${plural(d.calibration.sample_sessions, 'session', 'sessions')}): ${esc(guardrailText(d.calibration.suggested))}</span>` : ''}`]);
   kv.push(['Usage', `<span class="mono">${esc(fmtCost(spend))} · ${esc(fmtTokens(tokens))} tokens</span><br><span class="muted">across ${sessions.length} ${plural(sessions.length, 'session', 'sessions')}</span>`]);
   kv.push(['Notes', `<span class="mono">${esc(a.notes_path)}</span>`]);
 
   const actions = [];
-  if (a.kind === 'routine') actions.push(`<button class="btn btn-primary btn-sm" type="button" id="btnRunNow">Start a session now</button>`);
-  if (!isRepo) actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnPause">${a.paused || a.circuit_tripped ? 'Resume schedule' : 'Pause'}</button>`);
+  if (!isOps && !hasRepo) actions.push(`<button class="btn btn-primary btn-sm" type="button" id="btnRunNow">Start a session now</button>`);
+  actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnPause">${a.paused || a.circuit_tripped ? 'Resume' : 'Pause'}</button>`);
   if (d.calibration) actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnCalibrate">Apply calibrated guardrails</button>`);
   actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnEditDefinition">Edit definition</button>`);
-  if (isRepo) actions.push(`<button class="btn btn-subtle btn-sm is-destructive" type="button" id="btnRemoveRepo">Remove repo</button>`);
+  if (!isOps) actions.push(`<button class="btn btn-subtle btn-sm is-destructive" type="button" id="btnRemoveRepo">Remove workspace</button>`);
+
+  const routineRows = routines.map((r) => {
+    const rState = r.circuit_tripped
+      ? { key: 'failed', label: 'Tripped' }
+      : (r.paused || a.paused)
+        ? { key: 'paused', label: 'Paused' }
+        : r.schedule
+          ? { key: 'ok', label: 'Active' }
+          : { key: 'new', label: 'Manual' };
+    const sched = r.schedule
+      ? `<span class="mono">${esc(r.schedule)}</span>${r.next_run_at ? ` · next <span class="mono">${esc(fmtWhen(r.next_run_at))}</span>` : ''}`
+      : '<span class="muted">manual</span>';
+    return `
+      <div class="routine-item" data-routine="${esc(r.name)}">
+        <div class="routine-head">
+          <div class="routine-id">
+            <strong>${esc(r.name)}</strong>
+            ${stateCell(rState, false)}
+          </div>
+          <div class="routine-meta">${sched}</div>
+        </div>
+        ${r.description ? `<div class="routine-desc">${esc(r.description)}</div>` : ''}
+        <div class="action-row routine-actions">
+          <button class="btn btn-subtle btn-sm" type="button" data-routine-run="${esc(r.name)}">Run</button>
+          <button class="btn btn-subtle btn-sm" type="button" data-routine-pause="${esc(r.name)}" data-routine-resume="${r.paused || r.circuit_tripped ? '1' : '0'}">${r.paused || r.circuit_tripped ? 'Resume' : 'Pause'}</button>
+          <button class="btn btn-subtle btn-sm" type="button" data-routine-edit="${esc(r.name)}">Edit</button>
+          <button class="btn btn-subtle btn-sm is-destructive" type="button" data-routine-delete="${esc(r.name)}">Delete</button>
+        </div>
+      </div>`;
+  }).join('');
+
+  const addRoutineForm = state.routineAdding ? `
+    <form id="newRoutineForm" class="routine-form" novalidate>
+      <div class="field"><label for="rtName">Name</label><input id="rtName" class="input" type="text" placeholder="perf-monitor" autocomplete="off" /></div>
+      <div class="field"><label for="rtTemplate">Template</label>
+        <select id="rtTemplate" class="select">
+          <option value="default">Blank routine</option>
+          <option value="issue-triage">Issue triage</option>
+          <option value="perf-monitor">Performance watch</option>
+          <option value="infra-monitor">Infrastructure watch</option>
+          <option value="retro">Weekly retro</option>
+        </select>
+      </div>
+      <div class="field"><label for="rtSchedule">Schedule (optional cron)</label><input id="rtSchedule" class="input mono" type="text" placeholder="0 7 * * *" autocomplete="off" /></div>
+      <div class="field"><label for="rtDescription">Description (optional)</label><input id="rtDescription" class="input" type="text" placeholder="Daily benchmark check" autocomplete="off" /></div>
+      <div class="action-row">
+        <button class="btn btn-primary btn-sm" type="submit" id="btnCreateRoutine">Create routine</button>
+        <button class="btn btn-subtle btn-sm" type="button" id="btnCancelRoutine">Cancel</button>
+        <span class="form-err" id="rtErr" role="alert"></span>
+      </div>
+    </form>` : '';
 
   const historyRows = sessions.slice(0, 40).map((r) => {
     const rs = { completed: { key: 'ok', label: 'OK' }, running: { key: 'working', label: 'Running' }, queued: { key: 'working', label: 'Queued' }, preparing: { key: 'working', label: 'Preparing' }, parking: { key: 'needs', label: 'Parking' }, parked: { key: 'needs', label: 'Parked' }, finalizing: { key: 'working', label: 'Finalizing' }, failed: { key: 'failed', label: 'Failed' }, timed_out: { key: 'failed', label: 'Timeout' }, cancelled: { key: 'new', label: 'Stopped' }, interrupted: { key: 'new', label: 'Interrupted' }, skipped: { key: 'new', label: 'Skipped' } }[r.status] || { key: 'new', label: r.status };
-    const how = r.handoff_mode || r.trigger;
+    const how = r.routine_id ? `routine · ${r.routine_id}` : (r.handoff_mode || r.trigger);
     return `
       <tr>
         <td>
@@ -127,7 +182,7 @@ export function renderDetailsPanel() {
       </tr>`;
   }).join('');
 
-  const oneShots = (d.one_shots || []).map((o) => `<li class="mono">${esc(fmtWhen(o.run_at))}${o.prompt_override ? ` · ${esc(o.prompt_override.slice(0, 60))}` : ''}</li>`).join('');
+  const oneShots = (d.one_shots || []).map((o) => `<li class="mono">${esc(fmtWhen(o.run_at))}${o.routine_id ? ` · ${esc(o.routine_id)}` : ''}${o.prompt_override ? ` · ${esc(o.prompt_override.slice(0, 60))}` : ''}</li>`).join('');
 
   body.innerHTML = `
     <section class="panel">
@@ -137,6 +192,17 @@ export function renderDetailsPanel() {
         <dl class="kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>
         ${actions.length ? `<div class="action-row" style="margin-top:12px">${actions.join('')}</div>` : ''}
         <div id="defEditorWrap"></div>
+      </div>
+    </section>
+    <section class="panel" id="routinesPanel">
+      <div class="panel-head">
+        <h2>Routines <span class="mono muted">${routines.length}</span></h2>
+        <button class="btn btn-subtle btn-sm" type="button" id="btnAddRoutine">${state.routineAdding ? 'Close' : '+ Add routine'}</button>
+      </div>
+      <div class="panel-body">
+        ${addRoutineForm}
+        ${routines.length ? `<div class="routine-list">${routineRows}</div>` : (!state.routineAdding ? '<div class="mem-empty">No routines yet. Add a recurring check or scheduled prompt that shares this agent’s memory.</div>' : '')}
+        <div id="routineEditorWrap"></div>
       </div>
     </section>
     ${oneShots ? `<section class="panel"><div class="panel-head"><h2>Scheduled once</h2></div><div class="panel-body"><ul style="margin:0;padding-left:18px">${oneShots}</ul></div></section>` : ''}
@@ -180,6 +246,78 @@ export function renderDetailsPanel() {
       location.hash = '#/';
     },
   });
+
+  // Routine controls
+  $('btnAddRoutine')?.addEventListener('click', () => {
+    state.routineAdding = !state.routineAdding;
+    renderDetailsPanel();
+    if (state.routineAdding) $('rtName')?.focus();
+  });
+  $('btnCancelRoutine')?.addEventListener('click', () => {
+    state.routineAdding = false;
+    renderDetailsPanel();
+  });
+  $('newRoutineForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('rtErr');
+    err.textContent = '';
+    const rName = $('rtName').value.trim();
+    if (!rName) { err.textContent = 'Give the routine a name.'; return; }
+    const btn = $('btnCreateRoutine');
+    btn.disabled = true;
+    try {
+      await postJson(`/api/agents/${enc(a.name)}/routines`, {
+        name: rName,
+        template: $('rtTemplate').value,
+        schedule: $('rtSchedule').value.trim() || null,
+        description: $('rtDescription').value.trim() || null,
+      });
+      state.routineAdding = false;
+      showToast(`Created routine ${a.name}:${rName}`);
+      scheduleRefresh(0);
+    } catch (ex) {
+      err.textContent = ex.message;
+      btn.disabled = false;
+    }
+  });
+  body.querySelectorAll('[data-routine-run]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const rName = b.dataset.routineRun;
+      try {
+        await postJson(`/api/agents/${enc(a.name)}/routines/${enc(rName)}/run`, {});
+        showToast(`Started routine ${a.name}:${rName}`);
+        scheduleRefresh(0);
+      } catch (err) { showToast(err.message, true); }
+    });
+  });
+  body.querySelectorAll('[data-routine-pause]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const rName = b.dataset.routinePause;
+      const resume = b.dataset.routineResume === '1';
+      try {
+        await postJson(`/api/agents/${enc(a.name)}/routines/${enc(rName)}/${resume ? 'unpause' : 'pause'}`, {});
+        showToast(resume ? `Resumed ${a.name}:${rName}` : `Paused ${a.name}:${rName}`);
+        scheduleRefresh(0);
+      } catch (err) { showToast(err.message, true); }
+    });
+  });
+  body.querySelectorAll('[data-routine-edit]').forEach((b) => {
+    b.addEventListener('click', () => openRoutineEditor(b.dataset.routineEdit));
+  });
+  body.querySelectorAll('[data-routine-delete]').forEach((b) => {
+    const rName = b.dataset.routineDelete;
+    wireTwoStep(b, {
+      key: `rm-routine:${a.name}:${rName}`,
+      armLabel: 'Confirm delete?',
+      onConfirm: async () => {
+        await api(`/api/agents/${enc(a.name)}/routines/${enc(rName)}`, { method: 'DELETE' });
+        if (state.routineEditing === rName) state.routineEditing = null;
+        showToast(`Deleted routine ${a.name}:${rName}`);
+        scheduleRefresh(0);
+      },
+    });
+  });
+
   body.querySelectorAll('[data-session]').forEach((b) => {
     b.addEventListener('click', () => jumpToSession(b.dataset.session));
   });
@@ -235,7 +373,7 @@ export async function openDefinitionEditor() {
     wrap.innerHTML = `
       <div class="field" style="margin-top:12px">
         <label for="defEditor">${esc(src.path)}</label>
-        <span class="field-hint">YAML frontmatter (<code>name</code>, <code>schedule</code>, <code>harness</code>, <code>guardrails</code>) followed by Markdown instructions. Cmd/Ctrl+S to save.</span>
+        <span class="field-hint">YAML frontmatter (<code>name</code>, <code>harness</code>, <code>repo</code>, <code>guardrails</code>) followed by Markdown instructions. Cmd/Ctrl+S to save.</span>
         <textarea class="textarea def-editor" id="defEditor" spellcheck="false">${esc(src.content)}</textarea>
       </div>
       <div class="mem-edit-actions">
@@ -258,6 +396,70 @@ export async function openDefinitionEditor() {
       renderDetailsPanel();
     });
     $('btnSaveDefinition').addEventListener('click', saveDefinitionEditor);
+    ed.focus();
+  } catch (err) { showToast(err.message, true); }
+}
+
+export async function saveRoutineEditor() {
+  const ed = $('routineEditor');
+  const rName = state.routineEditing;
+  if (!ed || !rName) return;
+  const btn = $('btnSaveRoutine');
+  if (btn) btn.disabled = true;
+  $('routineErr').textContent = '';
+  try {
+    await postJson(`/api/agents/${enc(state.agentName)}/routines/${enc(rName)}/source`, { content: ed.value }, 'PUT');
+    state.routineSaved = ed.value;
+    state.routineCurrent = ed.value;
+    state.routineEditing = null;
+    showToast(`Saved routine ${rName}`);
+    scheduleRefresh(0);
+  } catch (err) {
+    $('routineErr').textContent = err.message;
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function openRoutineEditor(rName) {
+  const wrap = $('routineEditorWrap');
+  if (!wrap) return;
+  try {
+    const src = await api(`/api/agents/${enc(state.agentName)}/routines/${enc(rName)}/source`);
+    state.routineEditing = rName;
+    state.routineSaved = src.content;
+    state.routineCurrent = src.content;
+    state.routinePath = src.path;
+    if (!window.matchMedia('(max-width: 1100px)').matches) {
+      state.panelWide = true;
+      $('agentLayout').classList.add('has-wide-panel');
+      $('btnWidenPanel').textContent = 'Standard';
+    }
+    wrap.innerHTML = `
+      <div class="field" style="margin-top:12px">
+        <label for="routineEditor">${esc(src.path)}</label>
+        <span class="field-hint">YAML frontmatter (<code>name</code>, <code>schedule</code>, <code>pre_check</code>, optional overrides) followed by Markdown instructions. Cmd/Ctrl+S to save.</span>
+        <textarea class="textarea def-editor" id="routineEditor" spellcheck="false">${esc(src.content)}</textarea>
+      </div>
+      <div class="mem-edit-actions">
+        <button class="btn btn-primary btn-sm" type="button" id="btnSaveRoutine">Save routine</button>
+        <button class="btn btn-subtle btn-sm" type="button" id="btnCancelRoutineEdit">Cancel</button>
+        <span class="mono muted" id="routineDirtyLabel"></span>
+        <span class="form-err" id="routineErr" role="alert"></span>
+      </div>`;
+    const ed = $('routineEditor');
+    ed.addEventListener('input', () => {
+      state.routineCurrent = ed.value;
+      $('routineDirtyLabel').textContent = hasDirtyRoutine() ? 'unsaved' : '';
+    });
+    $('btnCancelRoutineEdit').addEventListener('click', () => {
+      if (hasDirtyRoutine()) {
+        showPanelDirtyGuard(() => renderDetailsPanel());
+        return;
+      }
+      state.routineEditing = null;
+      renderDetailsPanel();
+    });
+    $('btnSaveRoutine').addEventListener('click', saveRoutineEditor);
     ed.focus();
   } catch (err) { showToast(err.message, true); }
 }

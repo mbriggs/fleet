@@ -10,7 +10,7 @@ use fleet_core::caller::Caller;
 use fleet_core::config::FleetConfig;
 use fleet_core::error::{FleetError, Result};
 use fleet_core::events::DomainEvent;
-use fleet_core::ids::{AgentId, QuestionId};
+use fleet_core::ids::{AgentId, QuestionId, parse_agent_or_routine_target};
 use fleet_core::message::QuestionStatus;
 use fleet_core::session::TriggerKind;
 use fleet_runtime::{FleetService, OutboundChannel};
@@ -19,8 +19,8 @@ use fleet_telegram::{InboundEvent, TelegramClient};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-const MAX_CONCIERGE_WATCHERS: usize = 8;
-const CONCIERGE_WATCH_TIMEOUT: Duration = Duration::from_mins(15);
+const MAX_OPS_WATCHERS: usize = 8;
+const OPS_WATCH_TIMEOUT: Duration = Duration::from_mins(15);
 
 /// Bridges [`TelegramClient`] into [`FleetService`]'s [`OutboundChannel`] trait.
 pub struct TelegramOutbound {
@@ -202,7 +202,7 @@ async fn handle_event(
             let _ = client.send_message(&reply).await;
         }
         InboundEvent::FreeformMessage { text } => {
-            forward_to_concierge(client, service, &text, watchers).await;
+            forward_to_ops(client, service, &text, watchers).await;
         }
     }
 }
@@ -280,7 +280,7 @@ async fn handle_reply_message(
         let _ = client.send_message(&reply).await;
         return;
     }
-    forward_to_concierge(client, service, text, watchers).await;
+    forward_to_ops(client, service, text, watchers).await;
 }
 
 async fn answer_question_reply(
@@ -311,7 +311,7 @@ async fn handle_slash_command(service: &Arc<FleetService>, cmd: &str, args: &str
         "unpause" => cmd_pause(service, args, PauseAction::Unpause).await,
         "send" | "ask" | "design" => cmd_handoff(service, cmd, args).await,
         "memory" => cmd_memory(service, args).await,
-        _ => "Commands: /status, /agents, /run <agent>, /pause <agent>, /unpause <agent>, /send|ask|design <agent> <brief>, /memory <query>".to_owned(),
+        _ => "Commands: /status, /agents, /run <agent[:routine]>, /pause <agent[:routine]>, /unpause <agent[:routine]>, /send|ask|design <agent> <brief>, /memory <query>".to_owned(),
     }
 }
 
@@ -338,7 +338,17 @@ async fn cmd_agents(service: &Arc<FleetService>) -> String {
                 } else {
                     "idle"
                 };
-                format!("- {} ({:?}, {})", a.agent.meta.name, a.kind, st)
+                let routines = if a.routines.is_empty() {
+                    String::new()
+                } else {
+                    let names: Vec<&str> = a
+                        .routines
+                        .iter()
+                        .map(|r| r.routine.meta.name.as_str())
+                        .collect();
+                    format!(" [routines: {}]", names.join(", "))
+                };
+                format!("- {} ({:?}, {}){routines}", a.agent.meta.name, a.kind, st)
             })
             .collect::<Vec<_>>()
             .join("\n"),
@@ -347,14 +357,29 @@ async fn cmd_agents(service: &Arc<FleetService>) -> String {
 }
 
 async fn cmd_run(service: &Arc<FleetService>, args: &str) -> String {
-    let Ok(id) = AgentId::new(args) else {
-        return "Usage: /run <agent>".to_owned();
+    let Ok((agent_id, maybe_routine)) = parse_agent_or_routine_target(args) else {
+        return "Usage: /run <agent[:routine]>".to_owned();
     };
-    match service
-        .trigger_agent(&Caller::Operator, &id, TriggerKind::Telegram, None)
-        .await
-    {
-        Ok(s) => format!("Started '{}' ({})", s.agent_id, s.id.short()),
+    let result = if let Some(routine_id) = maybe_routine {
+        service
+            .trigger_routine(
+                &Caller::Operator,
+                &agent_id,
+                &routine_id,
+                TriggerKind::Telegram,
+                None,
+            )
+            .await
+    } else {
+        service
+            .trigger_agent(&Caller::Operator, &agent_id, TriggerKind::Telegram, None)
+            .await
+    };
+    match result {
+        Ok(s) => match &s.routine_id {
+            Some(r) => format!("Started '{}:{r}' ({})", s.agent_id, s.id.short()),
+            None => format!("Started '{}' ({})", s.agent_id, s.id.short()),
+        },
         Err(err) => format!("Error: {err}"),
     }
 }
@@ -364,14 +389,18 @@ async fn cmd_pause(service: &Arc<FleetService>, args: &str, action: PauseAction)
         PauseAction::Pause => "pause",
         PauseAction::Unpause => "unpause",
     };
-    let Ok(id) = AgentId::new(args) else {
-        return format!("Usage: /{verb} <agent>");
+    let Ok((agent_id, maybe_routine)) = parse_agent_or_routine_target(args) else {
+        return format!("Usage: /{verb} <agent[:routine]>");
+    };
+    let label = match &maybe_routine {
+        Some(r) => format!("{agent_id}:{r}"),
+        None => agent_id.to_string(),
     };
     match service
-        .set_agent_paused(&Caller::Operator, &id, action)
+        .set_paused(&Caller::Operator, &agent_id, maybe_routine.as_ref(), action)
         .await
     {
-        Ok(_) => format!("{verb}d '{id}'."),
+        Ok(_) => format!("{verb}d '{label}'."),
         Err(err) => format!("Error: {err}"),
     }
 }
@@ -404,28 +433,30 @@ async fn cmd_memory(service: &Arc<FleetService>, query: &str) -> String {
     }
 }
 
-async fn forward_to_concierge(
+async fn forward_to_ops(
     client: &TelegramClient,
     service: &Arc<FleetService>,
     text: &str,
     watchers: &mut JoinSet<()>,
 ) {
     while watchers.try_join_next().is_some() {}
-    let Ok(Some(concierge)) = service.find_telegram_concierge().await else {
+    let Ok(Some(ops)) = service.find_telegram_ops().await else {
         let _ = client
-            .send_message("No concierge agent configured (create one with `fleet agent init concierge --template concierge`).")
+            .send_message(
+                "No ops agent configured (create one with `fleet agent init ops --template ops`).",
+            )
             .await;
         return;
     };
 
     match service
-        .send_message(&Caller::Operator, &concierge.meta.name, text, None)
+        .send_message(&Caller::Operator, &ops.meta.name, text, None)
         .await
     {
         Ok(session) => {
-            if watchers.len() >= MAX_CONCIERGE_WATCHERS {
+            if watchers.len() >= MAX_OPS_WATCHERS {
                 tracing::warn!(
-                    "max concurrent Telegram concierge watchers reached; skipping reply watcher"
+                    "max concurrent Telegram ops watchers reached; skipping reply watcher"
                 );
                 return;
             }
@@ -434,8 +465,8 @@ async fn forward_to_concierge(
             let sid = session.id.clone();
             watchers.spawn(async move {
                 let _ = tokio::time::timeout(
-                    CONCIERGE_WATCH_TIMEOUT,
-                    watch_concierge_reply(client_clone, svc_clone, sid),
+                    OPS_WATCH_TIMEOUT,
+                    watch_ops_reply(client_clone, svc_clone, sid),
                 )
                 .await;
             });
@@ -448,7 +479,7 @@ async fn forward_to_concierge(
     }
 }
 
-async fn watch_concierge_reply(
+async fn watch_ops_reply(
     client: TelegramClient,
     service: Arc<FleetService>,
     sid: fleet_core::ids::SessionId,
@@ -460,7 +491,7 @@ async fn watch_concierge_reply(
             return;
         };
         if done.status != fleet_core::session::SessionStatus::Parked {
-            if let Some(msg) = format_concierge_reply(&done) {
+            if let Some(msg) = format_ops_reply(&done) {
                 let _ = client.send_message(&msg).await;
             }
             return;
@@ -502,7 +533,7 @@ async fn wait_for_session_unpark(
     }
 }
 
-fn format_concierge_reply(done: &fleet_core::session::SessionRecord) -> Option<String> {
+fn format_ops_reply(done: &fleet_core::session::SessionRecord) -> Option<String> {
     match done.status {
         fleet_core::session::SessionStatus::Completed => {
             done.summary.clone().filter(|s| !s.trim().is_empty())
@@ -515,7 +546,7 @@ fn format_concierge_reply(done: &fleet_core::session::SessionRecord) -> Option<S
                 .map(str::trim)
                 .filter(|e| !e.is_empty())
                 .map_or_else(
-                    || format!("Concierge session ended with status `{other}`."),
+                    || format!("Ops session ended with status `{other}`."),
                     str::to_owned,
                 );
             Some(format!("Error ({other}): {detail}"))
@@ -543,8 +574,8 @@ mod tests {
         svc.create_agent(
             &Caller::Operator,
             CreateAgentInput {
-                name: id,
-                template: AgentTemplate::Default,
+                name: id.clone(),
+                template: AgentTemplate::Ops,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -555,18 +586,44 @@ mod tests {
         )
         .await
         .unwrap();
+        svc.create_routine(
+            &Caller::Operator,
+            &id,
+            fleet_runtime::CreateRoutineInput {
+                name: fleet_core::ids::RoutineId::new("retro").unwrap(),
+                template: fleet_core::routine::RoutineTemplate::Default,
+                schedule: None,
+                description: Some("Retro".to_owned()),
+                instructions: Some("echo ok\n".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
 
         let st = handle_slash_command(&svc, "status", "").await;
         assert!(st.contains("Agents: 1"));
 
         let list = handle_slash_command(&svc, "agents", "").await;
         assert!(list.contains("ops"));
+        assert!(list.contains("retro"));
+
+        let ran_agent = handle_slash_command(&svc, "run", "ops").await;
+        assert!(ran_agent.contains("Started 'ops'"));
+        let ran_routine = handle_slash_command(&svc, "run", "ops:retro").await;
+        assert!(ran_routine.contains("Started 'ops:retro'"));
+        let bad_run = handle_slash_command(&svc, "run", "").await;
+        assert!(bad_run.contains("Usage:"));
 
         let paused = handle_slash_command(&svc, "pause", "ops").await;
         assert!(paused.contains("paused 'ops'"));
 
         let unpaused = handle_slash_command(&svc, "unpause", "ops").await;
         assert!(unpaused.contains("unpaused 'ops'"));
+
+        let paused_r = handle_slash_command(&svc, "pause", "ops:retro").await;
+        assert!(paused_r.contains("paused 'ops:retro'"));
+        let unpaused_r = handle_slash_command(&svc, "unpause", "ops:retro").await;
+        assert!(unpaused_r.contains("unpaused 'ops:retro'"));
 
         let mem = handle_slash_command(&svc, "memory", "nothing").await;
         assert_eq!(mem, "No memory matches.");
@@ -639,13 +696,13 @@ mod tests {
         assert_eq!(next2, 20);
         assert_eq!(svc.get_telegram_offset().await.unwrap(), 20);
 
-        // Failed resumed concierge run returns an error, never resending stale summary.
-        let cid = AgentId::new("concierge").unwrap();
+        // Failed resumed ops run returns an error, never resending stale summary.
+        let oid = AgentId::new("ops").unwrap();
         svc.create_agent(
             &Caller::Operator,
             CreateAgentInput {
-                name: cid.clone(),
-                template: AgentTemplate::Concierge,
+                name: oid.clone(),
+                template: AgentTemplate::Ops,
                 harness: Some(HarnessKind::Script),
                 repo: None,
                 description: None,
@@ -656,29 +713,29 @@ mod tests {
         )
         .await
         .unwrap();
-        let md = "---\nname: concierge\ndescription: Concierge\nenabled: true\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\n---\necho \"FLEET_SESSION_ID=c1\"\nif [ -n \"${FLEET_RESUME_SESSION_ID:-}\" ]; then\n  exit 2\nfi\necho \"FLEET_SUMMARY=first-reply\"\n";
-        svc.update_agent_source(&Caller::Operator, &cid, md)
+        let md = "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\n---\necho \"FLEET_SESSION_ID=c1\"\nif [ -n \"${FLEET_RESUME_SESSION_ID:-}\" ]; then\n  exit 2\nfi\necho \"FLEET_SUMMARY=first-reply\"\n";
+        svc.update_agent_source(&Caller::Operator, &oid, md)
             .await
             .unwrap();
 
         let s1 = svc
-            .send_message(&Caller::Operator, &cid, "hi", None)
+            .send_message(&Caller::Operator, &oid, "hi", None)
             .await
             .unwrap();
         let d1 = svc.wait_for_session(&s1.id).await.unwrap();
-        assert_eq!(format_concierge_reply(&d1).as_deref(), Some("first-reply"));
+        assert_eq!(format_ops_reply(&d1).as_deref(), Some("first-reply"));
 
         let s2 = svc
-            .send_message(&Caller::Operator, &cid, "fail now", None)
+            .send_message(&Caller::Operator, &oid, "fail now", None)
             .await
             .unwrap();
         let d2 = svc.wait_for_session(&s2.id).await.unwrap();
-        let err_reply = format_concierge_reply(&d2).unwrap();
+        let err_reply = format_ops_reply(&d2).unwrap();
         assert!(err_reply.starts_with("Error (failed):"));
         assert!(!err_reply.contains("first-reply"));
 
-        // Exercise forward_to_concierge directly as well (non-fatal send to closed mock port).
-        forward_to_concierge(&client, &svc, "ping", &mut watchers).await;
+        // Exercise forward_to_ops directly as well (non-fatal send to closed mock port).
+        forward_to_ops(&client, &svc, "ping", &mut watchers).await;
         watchers.abort_all();
 
         // Exercise wait_for_session_unpark with both shutdown and unpark events.
@@ -687,7 +744,7 @@ mod tests {
         let target_sid = s1.id.clone();
         tx.send(DomainEvent::SessionUpdated {
             session_id: target_sid.clone(),
-            agent_id: cid.clone(),
+            agent_id: oid.clone(),
             status: fleet_core::session::SessionStatus::Running,
         })
         .unwrap();

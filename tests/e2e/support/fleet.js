@@ -47,12 +47,12 @@ fi
 [ "$?" -eq 75 ] && exit 0
 exit 1`,
   },
-  'concierge': {
-    description: 'Your assistant',
+  'ops': {
+    description: 'Fleet operations coordinator',
     channel: 'telegram_default',
     capabilities: ['dispatch_agents', 'manage_schedules', 'write_shared_memory'],
     script: `
-echo "FLEET_SESSION_ID=sess-concierge"
+echo "FLEET_SESSION_ID=sess-ops"
 if [ -n "\${FLEET_RESUME_SESSION_ID:-}" ]; then
   echo "FLEET_SUMMARY=still here: $FLEET_RESUME_PROMPT"
   exit 0
@@ -61,12 +61,19 @@ marker=$(printf '%s' "\${FLEET_BRIEFING:-}" | grep -o 'MARKER-[A-Z][A-Z]*' | hea
 echo "FLEET_SUMMARY=heard: \${FLEET_MESSAGE:-nothing} | memory: \${marker:-none}"`,
   },
   'nightly': {
-    description: 'Nightly dependency audit',
-    schedule: '0 3 * * *',
+    description: 'Nightly dependency workspace',
     script: `echo "FLEET_SUMMARY=audited"`,
+    routines: {
+      audit: {
+        description: 'Nightly dependency audit',
+        schedule: '0 3 * * *',
+        script: `echo "FLEET_SUMMARY=audited"`,
+      },
+    },
   },
   'long-haul': {
     description: 'Long-running agent used for live supervision',
+    overlap: 'allow',
     script: `
 if [ -n "\${FLEET_MESSAGE:-}" ]; then
   carried=$(printf '%s\\n' "\${FLEET_BRIEFING:-}" | grep -c '^you:')
@@ -80,13 +87,11 @@ echo "FLEET_SESSION_ID=sess-long"; echo "warming up"; sleep 120`,
   },
 };
 
-function agentFile(name, { description, script, schedule = null, channel = null, capabilities = [] }) {
+function agentFile(name, { description, script, channel = null, capabilities = [], overlap = 'skip' }) {
   const capsYaml = capabilities.length ? `[${capabilities.join(', ')}]` : '[]';
   return `---
 name: ${name}
 description: ${description}
-enabled: true
-schedule: ${schedule ? JSON.stringify(schedule) : 'null'}
 harness: script
 model: null
 effort: null
@@ -97,8 +102,7 @@ permissions: workspace-write
 handoff_default: null
 channel: ${channel || 'null'}
 capabilities: ${capsYaml}
-overlap: skip
-missed_schedule: coalesce
+overlap: ${overlap}
 notify: quiet
 pre_check: null
 post_check: null
@@ -111,6 +115,18 @@ guardrails:
   max_consecutive_failures: 5
   ask_park_grace_secs: 2
 extra_args: []
+---
+${script.trim()}
+`;
+}
+
+function routineFile(name, { description, schedule = null, script }) {
+  return `---
+name: ${name}
+description: ${description}
+schedule: ${schedule ? JSON.stringify(schedule) : 'null'}
+overlap: skip
+missed_schedule: coalesce
 ---
 ${script.trim()}
 `;
@@ -137,7 +153,16 @@ async function startDaemon(reuse) {
   if (!reuse) {
     await mkdir(agentsDir, { recursive: true });
     for (const [name, def] of Object.entries(AGENTS)) {
-      await writeFile(path.join(agentsDir, `${name}.md`), agentFile(name, def));
+      const agentDir = path.join(agentsDir, name);
+      await mkdir(agentDir, { recursive: true });
+      await writeFile(path.join(agentDir, 'agent.md'), agentFile(name, def));
+      if (def.routines) {
+        const routinesDir = path.join(agentDir, 'routines');
+        await mkdir(routinesDir, { recursive: true });
+        for (const [rName, rDef] of Object.entries(def.routines)) {
+          await writeFile(path.join(routinesDir, `${rName}.md`), routineFile(rName, rDef));
+        }
+      }
     }
   }
   const port = reuse?.port || await freePort();

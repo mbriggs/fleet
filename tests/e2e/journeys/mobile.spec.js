@@ -43,7 +43,7 @@ test.describe('On a phone', () => {
   });
 
   test('the message box is reachable and sends', async ({ page, fleet }) => {
-    await openAgent(page, fleet, 'concierge');
+    await openAgent(page, fleet, 'ops');
     await expect(page.locator('#composerInput')).toBeInViewport();
     await page.locator('#composerInput').fill('From my phone');
     await page.getByRole('button', { name: 'Send' }).click();
