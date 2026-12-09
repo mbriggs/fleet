@@ -37,7 +37,7 @@ test.describe('On a phone', () => {
     const run = await fleet.runToEnd('perf-check');
     await fleet.runToEnd('perf-check');
     await openAgent(page, fleet, 'perf-check', 'details');
-    await page.locator(`#sessionsList tr[data-session="${run.id}"] td`).first().click();
+    await page.locator(`#sessionsList button.history-jump[data-session="${run.id}"]`).click();
     await expect(page.locator('#sidePanel')).toBeHidden();
     await expect(page.locator(`.session[data-run-id="${run.id}"]`)).toBeInViewport();
   });

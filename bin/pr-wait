@@ -25,22 +25,22 @@ usage() { echo "usage: bin/pr-wait <pr-number|branch>" >&2; exit 2; }
 [ $# -eq 1 ] || usage
 target=$1
 
-if [ -n "${PR_WAIT_GH:-}" ]; then
-  read -r -a GH <<< "$PR_WAIT_GH"
-elif [ -x /opt/hallpass/bin/hallpass ]; then
+if [ -x /opt/hallpass/bin/hallpass ]; then
   GH=(/opt/hallpass/bin/hallpass gh)
 else
   GH=(gh)
 fi
 poll=${PR_WAIT_POLL:-20}
 appear=${PR_WAIT_APPEAR:-300}
+[[ "$poll" =~ ^[1-9][0-9]*$ ]] || { echo "pr-wait: PR_WAIT_POLL must be a positive integer" >&2; exit 2; }
+[[ "$appear" =~ ^[1-9][0-9]*$ ]] || { echo "pr-wait: PR_WAIT_APPEAR must be a positive integer" >&2; exit 2; }
 
 gh_() { "${GH[@]}" "$@"; }
 
 pr=$(gh_ pr view "$target" --json number,headRefOid,headRefName \
   --jq '[.number, .headRefOid, .headRefName] | @tsv' 2>/dev/null) || { echo "pr-wait: no pull request for $target" >&2; exit 2; }
 IFS=$'\t' read -r number head branch <<< "$pr"
-[ -n "$head" ] || { echo "pr-wait: no head commit for $target" >&2; exit 2; }
+[[ "$head" =~ ^[0-9a-fA-F]{7,64}$ ]] || { echo "pr-wait: invalid head commit for $target" >&2; exit 2; }
 echo "pr-wait: PR #$number head ${head:0:7} ($branch)"
 
 # Runs for exactly this head. A rebase or new push changes the head, so runs

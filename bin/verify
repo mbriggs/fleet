@@ -1,7 +1,8 @@
 #!/bin/sh
 # Stamped landing check for fleet.
-# Refuses uncommitted changes, runs clippy + cargo test + Playwright dashboard e2e,
-# and stamps HEAD^{tree} into $primary/tmp/verify/<run>/verified only when every check passes.
+# Refuses uncommitted changes, runs fmt + clippy + biome + shellcheck + cargo-machete +
+# cargo-deny + nextest/test + CRAP + Playwright e2e, and stamps HEAD^{tree} into
+# $primary/tmp/verify/<run>/verified only when every check passes.
 set -eu
 
 case ${1:-all} in
@@ -26,13 +27,49 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
+require_tool() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "bin/verify: missing required tool '$1' ($2)" >&2
+    exit 1
+  fi
+}
+
+require_tool biome "install with: brew install biome"
+require_tool shellcheck "install with: brew install shellcheck"
+require_tool cargo-machete "install with: cargo install --locked cargo-machete"
+require_tool cargo-deny "install with: brew install cargo-deny"
+
 common=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)" && pwd -P)
 primary=$(dirname "$common")
 tree=$(git rev-parse 'HEAD^{tree}')
 
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo build
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+biome lint --error-on-warnings
+shellcheck bin/crap bin/dev bin/pr-wait bin/verify .claude/hooks/*.sh
+cargo machete
+if [ "${FLEET_OFFLINE:-0}" = "1" ]; then
+  cargo deny --workspace --locked --offline check --hide-inclusion-graph
+else
+  cargo deny --workspace --locked check --hide-inclusion-graph
+fi
+
+if command -v cargo-nextest >/dev/null 2>&1; then
+  cargo nextest run --locked --workspace
+else
+  cargo test --locked --workspace
+fi
+cargo test --locked --doc --workspace
+cargo build --locked
+
+if [ "${FLEET_SKIP_CRAP:-0}" = "1" ]; then
+  echo "bin/verify: WARNING — skipping CRAP gate (FLEET_SKIP_CRAP=1)" >&2
+elif command -v cargo-llvm-cov >/dev/null 2>&1 && command -v cargo-crap >/dev/null 2>&1; then
+  "$top/bin/crap"
+else
+  echo "bin/verify: cargo-llvm-cov and cargo-crap are required for the CRAP gate (install them or set FLEET_SKIP_CRAP=1)" >&2
+  exit 1
+fi
 
 if [ ! -d "$top/tests/e2e/node_modules" ] || [ "$top/tests/e2e/package-lock.json" -nt "$top/tests/e2e/node_modules" ]; then
   (cd "$top/tests/e2e" && npm ci --prefer-offline --no-audit --no-fund)

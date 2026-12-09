@@ -10,7 +10,7 @@ test.describe('Agent roster', () => {
     await expect(perf.locator('.status-cell')).toHaveText('New');
     await expect(perf.locator('.plate')).toHaveText('PC');
     await expect(page.locator('#announceText')).toHaveText('All clear. Nothing needs you.');
-    await expect(page.locator('.board-end')).toHaveText('End of board · 6 agents');
+    await expect(page.locator('.board-end-left')).toHaveText('End of board · 6 agents');
   });
 
   test('a session that finishes while you watch updates its row without a reload', async ({ page, fleet }) => {
@@ -35,7 +35,7 @@ test.describe('Agent roster', () => {
     await expect(row.locator('.plate')).toHaveClass(/is-working/);
     await expect(page.locator('#announceText')).toHaveText('1 agent at work');
     await expect(page).toHaveTitle('1 running · fleet');
-    await fleet.api(`/api/runs/${run.id}/cancel`, { method: 'POST', body: {} });
+    await fleet.api(`/api/sessions/${run.id}/cancel`, { method: 'POST', body: {} });
   });
 
   test('clicking a row opens that agent', async ({ page }) => {
@@ -98,24 +98,24 @@ test.describe('Agent roster', () => {
     await fleet.runToEnd('infra-check');
     const lh = await fleet.trigger('long-haul');
     await fleet.waitForRun(lh.id, ['running']);
-    await fleet.runToEnd('triage', ['waiting_for_human']);
+    await fleet.runToEnd('triage', ['parked']);
     const order = page.locator('.agent-row');
     await expect(order.nth(0)).toHaveAttribute('data-agent', 'triage');
     await expect(order.nth(1)).toHaveAttribute('data-agent', 'long-haul');
     await expect(order.nth(2)).toHaveAttribute('data-agent', 'infra-check');
-    await expect(order.nth(0).locator('.agent-latest')).toContainText('Include the migration in PR 419');
-    await fleet.api(`/api/runs/${lh.id}/cancel`, { method: 'POST', body: {} });
+    await expect(order.nth(0).locator('.agent-latest')).toContainText('Waiting for your call above');
+    await fleet.api(`/api/sessions/${lh.id}/cancel`, { method: 'POST', body: {} });
   });
 
   test('a working agent shows what it is doing even before it says anything', async ({ page, fleet }) => {
     const lh = await fleet.trigger('long-haul');
     await fleet.waitForRun(lh.id, ['running']);
     await expect(agentRow(page, 'long-haul').locator('.agent-latest')).toContainText('warming up');
-    await fleet.api(`/api/runs/${lh.id}/cancel`, { method: 'POST', body: {} });
+    await fleet.api(`/api/sessions/${lh.id}/cancel`, { method: 'POST', body: {} });
   });
 
   test('a paused agent says so on the roster', async ({ page, fleet }) => {
-    await fleet.api('/api/jobs/nightly/pause', { method: 'POST', body: {} });
+    await fleet.api('/api/agents/nightly/pause', { method: 'POST', body: {} });
     await expect(agentRow(page, 'nightly').locator('.status-cell')).toHaveText('Paused');
     await expect(agentRow(page, 'nightly').locator('.plate')).toHaveClass(/is-paused/);
   });

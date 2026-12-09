@@ -71,8 +71,16 @@ test.describe('Live updates', () => {
     await expect(s.locator('.marker-live')).toContainText('Working');
     await expect(s.locator('.output-block')).toContainText('warming up');
     await expect(page.locator('#agentStatus .status-cell')).toHaveText('Working');
-    await fleet.api(`/api/runs/${run.id}/cancel`, { method: 'POST', body: {} });
+    await fleet.api(`/api/sessions/${run.id}/cancel`, { method: 'POST', body: {} });
     await expect(s).toContainText('Stopped');
     await expect(page.locator('#agentStatus .status-cell')).not.toHaveText('Working');
+  });
+
+  test('notifications appear live as Update rows in the agent conversation', async ({ page, fleet }) => {
+    await fleet.runToEnd('perf-check');
+    await openAgent(page, fleet, 'perf-check');
+    await fleet.api('/api/notify', { method: 'POST', body: { agent_id: 'perf-check', body: 'Latency budget healthy' } });
+    await expect(page.locator('.msg.from-agent .speaker', { hasText: 'Update' })).toBeVisible();
+    await expect(page.locator('.msg.from-agent .bubble', { hasText: 'Latency budget healthy' })).toBeVisible();
   });
 });

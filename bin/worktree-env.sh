@@ -101,14 +101,15 @@ worktree_read() {
   worktree_env_validate "$wl_top" "$wl_top/worktree.env" || return 1
   wl_keep=
   if [ -n "${WORKTREE_LANE:-}" ] && [ "$WORKTREE_LANE" = "$wte_lane" ]; then wl_keep=1; fi
+  # Read directly from the verified gitdir record ($wte_rec) to avoid TOCTOU on worktree.env.
   while IFS= read -r wl_l || [ -n "$wl_l" ]; do
     case $wl_l in ''|\#*) continue ;; esac
     wl_k=${wl_l%%=*} wl_v=${wl_l#*=}
-    # Same lane as the parent: keep what the parent set.
-    if [ -n "$wl_keep" ]; then eval "wl_set=\${$wl_k+x}"; [ -z "$wl_set" ] || continue; fi
+    # Same lane as the parent: keep what the parent set (without using eval).
+    if [ -n "$wl_keep" ] && printenv "$wl_k" >/dev/null 2>&1; then continue; fi
     export "$wl_k=$wl_v"
-  done < "$wl_top/worktree.env"
-  unset wl_top wl_keep wl_l wl_k wl_v wl_set
+  done < "$wte_rec"
+  unset wl_top wl_keep wl_l wl_k wl_v
 }
 
 worktree_load() { worktree_read "$1" || exit 1; }

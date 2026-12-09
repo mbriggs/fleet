@@ -1,0 +1,24 @@
+# CRAP (Change Risk Anti-Patterns) configuration for the fleet workspace.
+# CRAP(f) = CC(f)^2 * (1 - cov(f))^3 + CC(f)
+#
+# Policy (Option A):
+# - Hard gate (`bin/crap` / `make crap`) fails on any function above threshold 30.0.
+# - Only genuine macOS/TTY side-effect leaf wrappers (launchctl, `open`, `rex`) and the single
+#   exhaustive top-level CLI router (`dispatch_command`) are allowlisted so normal code is never
+#   distorted into artificial micro-splits or non-exhaustive catch-all matches.
+# - All domain logic, storage, runtime, web, telegram, and CLI handlers remain strictly gated.
+threshold = 30.0
+missing = "pessimistic"
+sort = "crap"
+uncovered-hints = true
+
+allow = [
+    "dispatch_command",
+    "run_install",
+    "run_restart",
+    "run_uninstall",
+    "handle_open",
+    "handle_attach",
+    "send_notification",
+    "run_forever",
+]

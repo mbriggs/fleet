@@ -1,0 +1,20 @@
+[package]
+name = "fleet-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+croner.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+strum.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

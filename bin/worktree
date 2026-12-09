@@ -139,8 +139,7 @@ if [ -n "${WORKTREE_LANE_RANGE:-}" ]; then
 fi
 
 gh_() {
-  if [ -n "${WORKTREE_GH:-}" ]; then $WORKTREE_GH "$@"
-  elif [ -x /opt/hallpass/bin/hallpass ]; then /opt/hallpass/bin/hallpass gh "$@"
+  if [ -x /opt/hallpass/bin/hallpass ]; then /opt/hallpass/bin/hallpass gh "$@"
   else gh "$@"; fi
 }
 
@@ -676,17 +675,23 @@ behind() {
 
 # stamped WT: the landing check passed on WT's committed tree. The check writes HEAD^{tree}
 # to a stamp file only when every step passes.
+find_matching_stamp() {
+  cd "$1"
+  if [ -f worktree.env ]; then worktree_read "$1" || exit 1; fi
+  p_tok='$primary'
+  stamps=$3
+  case $stamps in
+    "$p_tok"*) rest=${stamps#"$p_tok"}; stamps="$primary$rest" ;;
+  esac
+  # shellcheck disable=SC2086 # intentional glob expansion of trusted STAMPS from bin/worktree.lane
+  for f in $stamps; do
+    if [ -f "$f" ] && [ "$(cat "$f" 2>/dev/null)" = "$2" ]; then echo "$f"; break; fi
+  done
+}
+
 stamped() {
   tree=$(git -C "$1" rev-parse 'HEAD^{tree}')
-  stamps=${WORKTREE_STAMPS:-$STAMPS}
-  found=$(
-    cd "$1"
-    if [ -f worktree.env ]; then worktree_read "$1" || exit 1; fi
-    eval "set -- $stamps"
-    for f in "$@"; do
-      if [ "$(cat "$f" 2>/dev/null)" = "$tree" ]; then echo "$f"; break; fi
-    done
-  )
+  found=$(find_matching_stamp "$1" "$tree" "$STAMPS")
   [ -n "$found" ]
 }
 
@@ -1201,7 +1206,7 @@ cmd_land_local() {
 # tries again though main hasn't moved.
 after_ff() {
   now=$(git rev-parse HEAD)
-  install=${WORKTREE_INSTALL:-$INSTALL}
+  install=$INSTALL
   echo "main is at $(git log -1 --format='%h %s')"
   clear_lane_env
   done_at=$(cat "$common/worktree-migrated" 2>/dev/null || true)
@@ -1220,7 +1225,7 @@ after_ff() {
   last=$(cat "$common/worktree-installed" 2>/dev/null || true)
   if [ "$last" = "$now" ]; then echo "installed"; return 0; fi
   echo "installing: $install"
-  try eval "$install"
+  try sh -c "$install"
   if [ "$rc" -ne 0 ]; then
     echo "NOT INSTALLED: '$install' failed. The user runs it in $primary: cd $primary && $(echo "$install" | sed 's/sudo -n /sudo /')" >&2
     exit 1
@@ -1264,7 +1269,7 @@ case $cmd in
   reset-db) [ $# -eq 0 ] || usage; lane_reset_db ;;
   _setup|_claim) "$cmd" ;;
   _sweep) mkdir -p "$reg"; sweep ;;
-  _drop) drop "$1" ;;
+  _drop) index_ok "${1:-}" || die "invalid lane index '${1:-}'"; drop "$1" ;;
   _prune) merged='' discard=''; prune_merged ;;
   # _teardown WT MERGED DISCARD [BRANCH], under $prunelock: teardown_wt with those set.
   _teardown) wt=$1 merged=$2 discard=$3 branch=${4:-}; teardown_wt ;;

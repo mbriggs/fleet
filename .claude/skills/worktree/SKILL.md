@@ -55,9 +55,12 @@ Claude Code's worktree isolation rejects complex Bash commands ("command too com
 
 ## Landing a lane
 
-1. Commit your changes in the lane. Write the commit message and PR description to files outside the checkout (following the user's `prose` and `show-me` skills for writing and visuals), then run:
+1. Commit your changes in the lane. Write the commit message and PR description to temporary files outside the checkout via `mktemp` (following the user's `prose` and `show-me` skills for writing and visuals), then run:
    ```sh
-   bin/worktree land --message /tmp/commit-msg.txt --body /tmp/pr-body.md
+   msg=$(mktemp) body=$(mktemp)
+   # populate "$msg" and "$body"
+   bin/worktree land --message "$msg" --body "$body"
+   rm -f "$msg" "$body"
    ```
 2. `land` fetches `origin/main`, rebases if behind (aborting on conflict so you resolve it in the lane; stopping if `origin/main` changed lane tooling so you rebase, reread this skill, and land again), and runs `bin/verify` automatically if no stamp matches `HEAD^{tree}` (Markdown-only changes skip it; `--no-verify REASON` skips it and records the reason in the PR). With `kache` warm, `bin/verify` finishes in under a minute; run `land` in the background if a cold build might exceed 10 minutes.
 3. Own the PR until it merges: start `bin/pr-wait <pr>` in the background and act on its exit code directly (never wrap it in `; echo` or look up CI by hand, since re-squashing shifts the local commit). Send review comments to the user with your take and wait before editing or merging. After fixing failures or comments in the lane, re-land from step 1.

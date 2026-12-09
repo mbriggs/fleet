@@ -25,13 +25,13 @@ test.describe('Conversation continuity', () => {
     await expect(answer.locator('.msg.from-agent .bubble')).toContainText('carried 1, running 1, recall: Remember the deploy window is Friday');
     await expect(session(page, routine.id).locator('.marker-live')).toContainText('Working');
 
-    await fleet.api(`/api/runs/${routine.id}/cancel`, { method: 'POST', body: {} });
+    await fleet.api(`/api/sessions/${routine.id}/cancel`, { method: 'POST', body: {} });
   });
 
   test('a message to a repo agent becomes a handoff session in its conversation', async ({ page, fleet }) => {
-    await fleet.api('/api/workspaces', {
+    await fleet.api('/api/agents', {
       method: 'POST',
-      body: { name: 'scratch', path: fleet.daemon.home, description: '', default_harness: 'script', default_workspace_mode: 'auto', default_delivery: 'report' },
+      body: { name: 'scratch', template: 'repo', repo: fleet.daemon.home, description: '', harness: 'script', workspace: 'auto', delivery: 'report' },
     });
     await openAgent(page, fleet, 'scratch');
     await page.locator('#composerMode').getByRole('button', { name: 'Ask' }).click();

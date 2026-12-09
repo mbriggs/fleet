@@ -3,6 +3,10 @@
 # Replace boolean parameters with two-variant enums.
 max-fn-params-bools = 0
 
+# Complexity discipline is enforced by `cargo-crap` (`.cargo-crap.toml` / `bin/crap`)
+# rather than `clippy::cognitive_complexity` (nursery), which counts macro-expanded
+# branches inside `tracing::*!` and `tokio::select!`.
+
 # Keep production panic-free while allowing test helpers inside #[cfg(test)].
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
