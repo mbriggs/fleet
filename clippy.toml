@@ -1,0 +1,9 @@
+# Place at the crate or workspace root alongside Cargo.toml.
+
+# Replace boolean parameters with two-variant enums.
+max-fn-params-bools = 0
+
+# Keep production panic-free while allowing test helpers inside #[cfg(test)].
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true

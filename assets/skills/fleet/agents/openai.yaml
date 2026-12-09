@@ -1,0 +1,6 @@
+interface:
+  display_name: "Fleet"
+  short_description: "Manage harness-agnostic scheduled automations with fleet"
+  default_prompt: "Use $fleet to author, calibrate, schedule, inspect, or run a retrospective on fleet jobs."
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,808 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-08T23:10:00Z",
+  "title": "Design System: Fleet Dispatch Console",
+  "extensions": {
+    "colorMeta": {
+      "signal-red": {
+        "role": "primary",
+        "displayName": "Signal Red",
+        "canonical": "#D62828",
+        "tonalRamp": [
+          "oklch(22% 0.08 27)",
+          "oklch(32% 0.13 27)",
+          "oklch(44% 0.18 27)",
+          "oklch(54% 0.21 27)",
+          "oklch(64% 0.19 27)",
+          "oklch(75% 0.13 27)",
+          "oklch(87% 0.06 27)",
+          "oklch(96% 0.02 27)"
+        ]
+      },
+      "signal-red-hover": {
+        "role": "primary",
+        "displayName": "Signal Red Hover",
+        "canonical": "#B81F1F",
+        "tonalRamp": [
+          "oklch(20% 0.08 27)",
+          "oklch(30% 0.13 27)",
+          "oklch(42% 0.17 27)",
+          "oklch(49% 0.19 27)",
+          "oklch(60% 0.17 27)",
+          "oklch(73% 0.12 27)",
+          "oklch(86% 0.06 27)",
+          "oklch(95% 0.02 27)"
+        ]
+      },
+      "signal-red-bg": {
+        "role": "primary",
+        "displayName": "Signal Red Tint",
+        "canonical": "#FDF2F2",
+        "tonalRamp": [
+          "oklch(22% 0.04 25)",
+          "oklch(34% 0.06 25)",
+          "oklch(48% 0.07 25)",
+          "oklch(62% 0.06 25)",
+          "oklch(74% 0.05 25)",
+          "oklch(85% 0.03 25)",
+          "oklch(93% 0.02 25)",
+          "oklch(97% 0.01 25)"
+        ]
+      },
+      "needs-wash": {
+        "role": "primary",
+        "displayName": "Needs Wash",
+        "tonalRamp": [
+          "#4D4B4B",
+          "#807E7E",
+          "#B2B0B0",
+          "#E6E2E2",
+          "#FFFCFC",
+          "#FFFDFD",
+          "#FFFEFE",
+          "#FFFFFF"
+        ]
+      },
+      "stderr-rule": {
+        "role": "primary",
+        "displayName": "Stderr Rule",
+        "tonalRamp": [
+          "#483D3D",
+          "#786565",
+          "#A88D8D",
+          "#D8B6B6",
+          "#F2D2D2",
+          "#F6DFDF",
+          "#FAECEC",
+          "#FDF9F9"
+        ]
+      },
+      "stderr-ink": {
+        "role": "primary",
+        "displayName": "Stderr Ink",
+        "tonalRamp": [
+          "#2B0808",
+          "#470E0E",
+          "#631414",
+          "#801919",
+          "#9F3E3E",
+          "#BB7777",
+          "#D7B0B0",
+          "#F1E4E4"
+        ]
+      },
+      "transit-blue": {
+        "role": "secondary",
+        "displayName": "Transit Blue",
+        "canonical": "#1D4ED8",
+        "tonalRamp": [
+          "oklch(20% 0.09 262)",
+          "oklch(30% 0.14 262)",
+          "oklch(41% 0.19 262)",
+          "oklch(49% 0.22 262)",
+          "oklch(60% 0.19 262)",
+          "oklch(73% 0.13 262)",
+          "oklch(86% 0.06 262)",
+          "oklch(96% 0.02 262)"
+        ]
+      },
+      "signal-emerald": {
+        "role": "tertiary",
+        "displayName": "Signal Emerald",
+        "canonical": "#157A4B",
+        "tonalRamp": [
+          "oklch(20% 0.05 157)",
+          "oklch(30% 0.08 157)",
+          "oklch(41% 0.11 157)",
+          "oklch(50% 0.13 157)",
+          "oklch(62% 0.12 157)",
+          "oklch(74% 0.09 157)",
+          "oklch(87% 0.04 157)",
+          "oklch(96% 0.015 157)"
+        ]
+      },
+      "signal-amber": {
+        "role": "tertiary",
+        "displayName": "Signal Amber",
+        "canonical": "#A16207",
+        "tonalRamp": [
+          "oklch(22% 0.05 74)",
+          "oklch(33% 0.08 74)",
+          "oklch(44% 0.11 74)",
+          "oklch(54% 0.13 74)",
+          "oklch(65% 0.12 74)",
+          "oklch(77% 0.09 74)",
+          "oklch(88% 0.05 74)",
+          "oklch(96% 0.02 74)"
+        ]
+      },
+      "live-pulse": {
+        "role": "tertiary",
+        "displayName": "Live Pulse",
+        "canonical": "#22C55E",
+        "tonalRamp": [
+          "oklch(22% 0.06 148)",
+          "oklch(34% 0.10 148)",
+          "oklch(48% 0.14 148)",
+          "oklch(60% 0.17 148)",
+          "oklch(72% 0.19 148)",
+          "oklch(82% 0.14 148)",
+          "oklch(91% 0.07 148)",
+          "oklch(97% 0.02 148)"
+        ]
+      },
+      "arrival-wash": {
+        "role": "tertiary",
+        "displayName": "Arrival Wash",
+        "tonalRamp": [
+          "#4D4A40",
+          "#807B6B",
+          "#B2AC96",
+          "#E6DDC1",
+          "#FFF7DC",
+          "#FFFAE6",
+          "#FFFCF1",
+          "#FFFEFA"
+        ]
+      },
+      "station-paper": {
+        "role": "neutral",
+        "displayName": "Station Paper",
+        "canonical": "#F7F7F5",
+        "tonalRamp": [
+          "oklch(18% 0.004 106)",
+          "oklch(30% 0.005 106)",
+          "oklch(44% 0.005 106)",
+          "oklch(58% 0.005 106)",
+          "oklch(72% 0.005 106)",
+          "oklch(84% 0.004 106)",
+          "oklch(93% 0.004 106)",
+          "oklch(97.5% 0.003 106)"
+        ]
+      },
+      "recessed-stone": {
+        "role": "neutral",
+        "displayName": "Recessed Stone",
+        "canonical": "#ECECE8",
+        "tonalRamp": [
+          "oklch(18% 0.005 106)",
+          "oklch(30% 0.006 106)",
+          "oklch(44% 0.007 106)",
+          "oklch(58% 0.007 106)",
+          "oklch(72% 0.007 106)",
+          "oklch(83% 0.006 106)",
+          "oklch(92% 0.006 106)",
+          "oklch(96% 0.004 106)"
+        ]
+      },
+      "stone-hover": {
+        "role": "neutral",
+        "displayName": "Stone Hover",
+        "tonalRamp": [
+          "#444442",
+          "#72726E",
+          "#9F9F9B",
+          "#CCCCC7",
+          "#E7E7E2",
+          "#EEEEEB",
+          "#F5F5F3",
+          "#FCFCFB"
+        ]
+      },
+      "ledger-white": {
+        "role": "neutral",
+        "displayName": "Ledger White",
+        "canonical": "#FFFFFF",
+        "tonalRamp": [
+          "oklch(16% 0 0)",
+          "oklch(28% 0 0)",
+          "oklch(42% 0 0)",
+          "oklch(56% 0 0)",
+          "oklch(70% 0 0)",
+          "oklch(84% 0 0)",
+          "oklch(94% 0 0)",
+          "oklch(100% 0 0)"
+        ]
+      },
+      "row-hover": {
+        "role": "neutral",
+        "displayName": "Row Hover",
+        "canonical": "#F3F3EE",
+        "tonalRamp": [
+          "oklch(18% 0.005 106)",
+          "oklch(30% 0.006 106)",
+          "oklch(44% 0.007 106)",
+          "oklch(58% 0.007 106)",
+          "oklch(72% 0.007 106)",
+          "oklch(84% 0.006 106)",
+          "oklch(93% 0.006 106)",
+          "oklch(96.5% 0.005 106)"
+        ]
+      },
+      "structural-rule": {
+        "role": "neutral",
+        "displayName": "Structural Rule",
+        "canonical": "#D4D4CD",
+        "tonalRamp": [
+          "oklch(18% 0.006 106)",
+          "oklch(30% 0.008 106)",
+          "oklch(44% 0.009 106)",
+          "oklch(58% 0.010 106)",
+          "oklch(72% 0.010 106)",
+          "oklch(86% 0.009 106)",
+          "oklch(92% 0.006 106)",
+          "oklch(97% 0.003 106)"
+        ]
+      },
+      "interior-rule": {
+        "role": "neutral",
+        "displayName": "Interior Rule",
+        "canonical": "#E5E5DF",
+        "tonalRamp": [
+          "oklch(18% 0.005 106)",
+          "oklch(30% 0.007 106)",
+          "oklch(44% 0.008 106)",
+          "oklch(58% 0.008 106)",
+          "oklch(72% 0.008 106)",
+          "oklch(84% 0.008 106)",
+          "oklch(92% 0.006 106)",
+          "oklch(97% 0.003 106)"
+        ]
+      },
+      "input-border": {
+        "role": "neutral",
+        "displayName": "Input Border",
+        "canonical": "#BDBDB5",
+        "tonalRamp": [
+          "oklch(18% 0.006 106)",
+          "oklch(30% 0.008 106)",
+          "oklch(44% 0.010 106)",
+          "oklch(58% 0.011 106)",
+          "oklch(72% 0.011 106)",
+          "oklch(80% 0.010 106)",
+          "oklch(90% 0.007 106)",
+          "oklch(96% 0.004 106)"
+        ]
+      },
+      "input-border-hover": {
+        "role": "neutral",
+        "displayName": "Input Border Hover",
+        "tonalRamp": [
+          "#292927",
+          "#454541",
+          "#61615B",
+          "#7C7C75",
+          "#9C9C95",
+          "#B9B9B4",
+          "#D6D6D3",
+          "#F1F1F0"
+        ]
+      },
+      "scrollbar-thumb": {
+        "role": "neutral",
+        "displayName": "Scrollbar Thumb",
+        "tonalRamp": [
+          "#3A3A38",
+          "#61615D",
+          "#888882",
+          "#AFAFA7",
+          "#CBCBC4",
+          "#DADAD6",
+          "#EAEAE7",
+          "#F8F8F7"
+        ]
+      },
+      "scrollbar-thumb-hover": {
+        "role": "neutral",
+        "displayName": "Scrollbar Thumb Hover",
+        "tonalRamp": [
+          "#2E2E2C",
+          "#4D4D49",
+          "#6C6C66",
+          "#8B8B83",
+          "#A9A9A2",
+          "#C2C2BE",
+          "#DCDCD9",
+          "#F3F3F2"
+        ]
+      },
+      "carbon-ink": {
+        "role": "neutral",
+        "displayName": "Carbon Ink",
+        "canonical": "#141517",
+        "tonalRamp": [
+          "oklch(16% 0.005 264)",
+          "oklch(24% 0.006 264)",
+          "oklch(36% 0.007 264)",
+          "oklch(50% 0.007 264)",
+          "oklch(64% 0.007 264)",
+          "oklch(77% 0.006 264)",
+          "oklch(89% 0.004 264)",
+          "oklch(96% 0.002 264)"
+        ]
+      },
+      "carbon-hover": {
+        "role": "neutral",
+        "displayName": "Carbon Hover",
+        "canonical": "#25272B",
+        "tonalRamp": [
+          "oklch(16% 0.006 264)",
+          "oklch(27% 0.008 264)",
+          "oklch(38% 0.009 264)",
+          "oklch(52% 0.009 264)",
+          "oklch(65% 0.008 264)",
+          "oklch(78% 0.006 264)",
+          "oklch(89% 0.004 264)",
+          "oklch(96% 0.002 264)"
+        ]
+      },
+      "carbon-ink-hover": {
+        "role": "neutral",
+        "displayName": "Carbon Ink Hover",
+        "canonical": "#2A2C30",
+        "tonalRamp": [
+          "oklch(16% 0.006 264)",
+          "oklch(29% 0.008 264)",
+          "oklch(40% 0.009 264)",
+          "oklch(53% 0.009 264)",
+          "oklch(66% 0.008 264)",
+          "oklch(78% 0.006 264)",
+          "oklch(89% 0.004 264)",
+          "oklch(96% 0.002 264)"
+        ]
+      },
+      "carbon-edge": {
+        "role": "neutral",
+        "displayName": "Carbon Edge",
+        "canonical": "#090A0B",
+        "tonalRamp": [
+          "oklch(12% 0.004 264)",
+          "oklch(22% 0.005 264)",
+          "oklch(34% 0.006 264)",
+          "oklch(48% 0.006 264)",
+          "oklch(62% 0.006 264)",
+          "oklch(76% 0.005 264)",
+          "oklch(88% 0.003 264)",
+          "oklch(96% 0.002 264)"
+        ]
+      },
+      "lamp-dark": {
+        "role": "neutral",
+        "displayName": "Unlit Lamp",
+        "tonalRamp": [
+          "#0E0E10",
+          "#17181B",
+          "#202226",
+          "#292B31",
+          "#4D4F54",
+          "#828386",
+          "#B6B7B9",
+          "#E6E6E7"
+        ]
+      },
+      "crumb-separator": {
+        "role": "neutral",
+        "displayName": "Crumb Separator",
+        "tonalRamp": [
+          "#16171A",
+          "#25272C",
+          "#34373D",
+          "#43464E",
+          "#656970",
+          "#92959A",
+          "#C0C1C4",
+          "#E9EAEB"
+        ]
+      },
+      "slate-ink": {
+        "role": "neutral",
+        "displayName": "Slate Ink",
+        "canonical": "#4A4D54",
+        "tonalRamp": [
+          "oklch(18% 0.008 264)",
+          "oklch(29% 0.011 264)",
+          "oklch(42% 0.013 264)",
+          "oklch(54% 0.013 264)",
+          "oklch(66% 0.011 264)",
+          "oklch(78% 0.009 264)",
+          "oklch(89% 0.005 264)",
+          "oklch(96% 0.003 264)"
+        ]
+      },
+      "graphite-ink": {
+        "role": "neutral",
+        "displayName": "Graphite Ink",
+        "canonical": "#5D6068",
+        "tonalRamp": [
+          "oklch(18% 0.008 264)",
+          "oklch(30% 0.011 264)",
+          "oklch(44% 0.013 264)",
+          "oklch(49% 0.014 264)",
+          "oklch(64% 0.012 264)",
+          "oklch(77% 0.009 264)",
+          "oklch(89% 0.005 264)",
+          "oklch(96% 0.003 264)"
+        ]
+      },
+      "bar-muted": {
+        "role": "neutral",
+        "displayName": "Bar Muted",
+        "canonical": "#A6ABB3",
+        "tonalRamp": [
+          "oklch(20% 0.009 264)",
+          "oklch(32% 0.012 264)",
+          "oklch(46% 0.014 264)",
+          "oklch(60% 0.014 264)",
+          "oklch(74% 0.013 264)",
+          "oklch(83% 0.010 264)",
+          "oklch(91% 0.006 264)",
+          "oklch(96% 0.003 264)"
+        ]
+      },
+      "well-ink": {
+        "role": "neutral",
+        "displayName": "Well Ink",
+        "canonical": "#E8E8E3",
+        "tonalRamp": [
+          "oklch(18% 0.005 106)",
+          "oklch(30% 0.006 106)",
+          "oklch(44% 0.007 106)",
+          "oklch(58% 0.007 106)",
+          "oklch(72% 0.007 106)",
+          "oklch(84% 0.006 106)",
+          "oklch(93% 0.005 106)",
+          "oklch(97% 0.003 106)"
+        ]
+      },
+      "well-muted": {
+        "role": "neutral",
+        "displayName": "Well Muted",
+        "canonical": "#9A9FA8",
+        "tonalRamp": [
+          "oklch(20% 0.009 264)",
+          "oklch(32% 0.012 264)",
+          "oklch(46% 0.014 264)",
+          "oklch(60% 0.015 264)",
+          "oklch(70% 0.014 264)",
+          "oklch(81% 0.011 264)",
+          "oklch(90% 0.006 264)",
+          "oklch(96% 0.003 264)"
+        ]
+      },
+      "well-key": {
+        "role": "neutral",
+        "displayName": "Well Key",
+        "tonalRamp": [
+          "#2C3B4C",
+          "#4A627E",
+          "#678AB1",
+          "#84B1E4",
+          "#A3CEFD",
+          "#BEDCFE",
+          "#D9EBFE",
+          "#F2F8FF"
+        ]
+      },
+      "well-string": {
+        "role": "neutral",
+        "displayName": "Well String",
+        "tonalRamp": [
+          "#284834",
+          "#437856",
+          "#5EA778",
+          "#79D79B",
+          "#98F1B8",
+          "#B6F5CD",
+          "#D5F9E2",
+          "#F0FDF5"
+        ]
+      },
+      "well-number": {
+        "role": "neutral",
+        "displayName": "Well Number",
+        "tonalRamp": [
+          "#4C3F17",
+          "#7E6A26",
+          "#B09436",
+          "#E3BE45",
+          "#FCDA68",
+          "#FDE594",
+          "#FEF0C1",
+          "#FFFAEA"
+        ]
+      },
+      "well-error": {
+        "role": "neutral",
+        "displayName": "Well Error",
+        "tonalRamp": [
+          "#4C3232",
+          "#7E5252",
+          "#B07373",
+          "#E39494",
+          "#FCB2B2",
+          "#FDC9C9",
+          "#FEE0E0",
+          "#FFF4F4"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "The roster title, \"Agents\"."
+      },
+      "agent-title": {
+        "displayName": "Agent Title",
+        "purpose": "The agent's name in the agent-page head."
+      },
+      "headline-compact": {
+        "displayName": "Headline Compact",
+        "purpose": "The roster title at <=720px."
+      },
+      "agent-title-compact": {
+        "displayName": "Agent Title Compact",
+        "purpose": "The agent's name at <=720px."
+      },
+      "title-large": {
+        "displayName": "Title Large",
+        "purpose": "Empty-state headings, Markdown h1 in replies, and the wordmark (800)."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Agent names on roster rows and form headings."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Conversation messages, decision-gate questions, and the composer."
+      },
+      "body-small": {
+        "displayName": "Body Small",
+        "purpose": "Roster latest lines, Details values, memory notes, status line."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Tool-call rows, output blocks, time gutter, wells, semaphore labels."
+      },
+      "mono-readout": {
+        "displayName": "Mono Readout",
+        "purpose": "Latest value on a metric panel."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Column headers, speaker labels, Details keys, form labels; nothing functional goes smaller."
+      }
+    },
+    "shadows": [
+      {
+        "name": "toast-elevation",
+        "value": "0 8px 24px rgba(20, 21, 23, 0.22)",
+        "purpose": "Floating layers only: the bottom-right status toast, and the Details/Memory side panel when it floats as a sheet at <=1100px."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-standard",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Crisp deceleration curve shared across all control transitions and semaphore pulses."
+      },
+      {
+        "name": "duration-control",
+        "value": "150ms",
+        "purpose": "Buttons, filter chips, and input border transitions."
+      },
+      {
+        "name": "duration-toast",
+        "value": "180ms",
+        "purpose": "Toast opacity and 6px vertical reveal transition."
+      },
+      {
+        "name": "pulse-parked",
+        "value": "1.4s cubic-bezier(0.16, 1, 0.3, 1) infinite",
+        "purpose": "Semaphore opacity pulse (1 to 0.35) for agents waiting on your call, and the inline ask stop on the track."
+      },
+      {
+        "name": "pulse-active",
+        "value": "1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite",
+        "purpose": "Semaphore opacity pulse (1 to 0.35) for working agents and the live-session stop on the track."
+      },
+      {
+        "name": "duration-row",
+        "value": "140ms",
+        "purpose": "Roster row hover and segmented-control state shifts."
+      },
+      {
+        "name": "duration-nav",
+        "value": "160ms",
+        "purpose": "Breadcrumb hover, switch thumb travel, and plate colour changes."
+      },
+      {
+        "name": "flap",
+        "value": "380ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Split-flap drop (clip-path reveal + 0.22em drop) on a changed announcement or roster state cell; never on first load."
+      },
+      {
+        "name": "row-arrive",
+        "value": "1.4s cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Warm #FFF6D6 wash fading out on a newly arrived agent row or a deep-linked session."
+      },
+      {
+        "name": "station-second-hand",
+        "value": "58.5s sweep, hold at 12",
+        "purpose": "Station clock second hand; steps once per second under reduced motion and stops while hidden."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "panel-sheet",
+        "value": "1100px"
+      },
+      {
+        "name": "mobile",
+        "value": "720px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "High-contrast carbon action button for primary submissions such as Send & Resume, Save Draft, and Run.",
+      "html": "<button class=\"ds-btn ds-btn-primary\" type=\"button\">Send &amp; Resume</button>",
+      "css": ".ds-btn { appearance: none; font-family: \"Helvetica Neue\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Arial, sans-serif; font-size: 12px; font-weight: 600; min-height: 32px; padding: 6px 11px; border-radius: var(--radius, 2px); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; transition: background 150ms var(--ease, cubic-bezier(0.16, 1, 0.3, 1)), color 150ms var(--ease, cubic-bezier(0.16, 1, 0.3, 1)), border-color 150ms var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-btn-primary { background: var(--ink, #141517); border: 1px solid var(--ink, #141517); color: var(--paper, #F7F7F5); } .ds-btn-primary:hover { background: #2A2C30; } .ds-btn-primary:active { transform: translateY(0.5px); } .ds-btn-primary:focus-visible { outline: 2px solid var(--ink, #141517); outline-offset: 2px; }"
+    },
+    {
+      "name": "Signal Action Button",
+      "kind": "button",
+      "refersTo": "button-signal",
+      "description": "Signal red primary decision button used strictly for the leading quick-answer option on parked human gates.",
+      "html": "<button class=\"ds-btn-signal\" type=\"button\">Approve &amp; Open PR</button>",
+      "css": ".ds-btn-signal { appearance: none; font-family: \"Helvetica Neue\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Arial, sans-serif; font-size: 12px; font-weight: 600; min-height: 32px; padding: 6px 11px; border-radius: var(--radius, 2px); background: var(--signal-red, #D62828); border: 1px solid var(--signal-red, #D62828); color: #FFFFFF; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; transition: background 150ms var(--ease, cubic-bezier(0.16, 1, 0.3, 1)), border-color 150ms var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-btn-signal:hover { background: var(--signal-red-hover, #B81F1F); border-color: var(--signal-red-hover, #B81F1F); } .ds-btn-signal:active { transform: translateY(0.5px); } .ds-btn-signal:focus-visible { outline: 2px solid var(--ink, #141517); outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary, Subtle & Danger Buttons",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Outline button hierarchy for secondary options, quiet table actions, and destructive cancellations.",
+      "html": "<div class=\"ds-btn-row\"><button class=\"ds-btn-sec\" type=\"button\">Unpause</button><button class=\"ds-btn-sub\" type=\"button\">Calibrate</button><button class=\"ds-btn-dng\" type=\"button\">Cancel</button></div>",
+      "css": ".ds-btn-row { display: inline-flex; gap: 8px; flex-wrap: wrap; } .ds-btn-sec, .ds-btn-sub, .ds-btn-dng { appearance: none; font-family: \"Helvetica Neue\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Arial, sans-serif; font-size: 12px; font-weight: 600; min-height: 32px; padding: 6px 11px; border-radius: var(--radius, 2px); background: var(--white, #FFFFFF); cursor: pointer; transition: background 150ms var(--ease, cubic-bezier(0.16, 1, 0.3, 1)), border-color 150ms var(--ease, cubic-bezier(0.16, 1, 0.3, 1)), color 150ms var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-btn-sec { border: 1px solid var(--ink, #141517); color: var(--ink, #141517); } .ds-btn-sec:hover { background: var(--stone, #ECECE8); } .ds-btn-sub { border: 1px solid var(--rule, #D4D4CD); color: var(--ink-2, #4A4D54); } .ds-btn-sub:hover { border-color: var(--ink, #141517); color: var(--ink, #141517); } .ds-btn-dng { border: 1px solid var(--signal-red, #D62828); color: var(--signal-red, #D62828); } .ds-btn-dng:hover { background: var(--signal-red-bg, #FDF2F2); } .ds-btn-sec:focus-visible, .ds-btn-sub:focus-visible, .ds-btn-dng:focus-visible { outline: 2px solid var(--ink, #141517); outline-offset: 2px; }"
+    },
+    {
+      "name": "Text Input & Harness Select",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Daylight white form controls with 1px warm-gray border, 2px radius, and Signal Red caret.",
+      "html": "<div class=\"ds-input-row\"><select class=\"ds-field\" aria-label=\"Harness\"><option>All harnesses</option><option>claude</option><option>codex</option></select><input class=\"ds-field ds-search\" type=\"search\" placeholder=\"Filter job, ID, summary ( / )\" /></div>",
+      "css": ".ds-input-row { display: inline-flex; gap: 8px; align-items: center; } .ds-field { font-family: \"Helvetica Neue\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Arial, sans-serif; font-size: 13px; background: var(--white, #FFFFFF); border: 1px solid #BDBDB5; color: var(--ink, #141517); border-radius: var(--radius, 2px); padding: 6px 10px; min-height: 32px; caret-color: var(--signal-red, #D62828); transition: border-color 150ms var(--ease, cubic-bezier(0.16, 1, 0.3, 1)); } .ds-search { width: 210px; } .ds-field::placeholder { color: var(--ink-3, #5D6068); } .ds-field:hover { border-color: #8A8A82; } .ds-field:focus { border-color: var(--ink, #141517); outline: none; } .ds-field:focus-visible { outline: 2px solid var(--ink, #141517); outline-offset: 2px; }"
+    },
+    {
+      "name": "Semaphore Status Marks",
+      "kind": "custom",
+      "refersTo": "semaphore",
+      "description": "Signature 8px square railway semaphore badges pairing solid, pulsing, and hollow geometry with uppercase tabular status codes.",
+      "html": "<div class=\"ds-sem-row\"><span class=\"ds-st ds-st-ok\"><span class=\"ds-sq\"></span>OK</span><span class=\"ds-st ds-st-run\"><span class=\"ds-sq\"></span>RUNNING</span><span class=\"ds-st ds-st-park\"><span class=\"ds-sq\"></span>PARKED</span><span class=\"ds-st ds-st-fail\"><span class=\"ds-sq\"></span>FAILED</span><span class=\"ds-st ds-st-skip\"><span class=\"ds-sq\"></span>SKIPPED</span></div>",
+      "css": ".ds-sem-row { display: inline-flex; gap: 16px; flex-wrap: wrap; align-items: center; } .ds-st { display: inline-flex; align-items: center; gap: 7px; font-family: \"SF Mono\", ui-monospace, Menlo, monospace; font-size: 11.5px; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; } .ds-sq { width: 8px; height: 8px; display: inline-block; flex-shrink: 0; } .ds-st-ok { color: var(--signal-green, #157A4B); } .ds-st-ok .ds-sq { background: var(--signal-green, #157A4B); } .ds-st-run { color: var(--signal-blue, #1D4ED8); } .ds-st-run .ds-sq { background: var(--signal-blue, #1D4ED8); animation: ds-pulse 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite; } .ds-st-park { color: var(--signal-red, #D62828); } .ds-st-park .ds-sq { background: var(--signal-red, #D62828); animation: ds-pulse 1.4s cubic-bezier(0.16, 1, 0.3, 1) infinite; } .ds-st-fail { color: var(--signal-red, #D62828); } .ds-st-fail .ds-sq { background: var(--signal-red, #D62828); } .ds-st-skip { color: var(--ink-2, #4A4D54); } .ds-st-skip .ds-sq { background: transparent; border: 1.5px solid var(--ink-2, #4A4D54); box-sizing: border-box; } @keyframes ds-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }"
+    },
+    {
+      "name": "Carbon Command Bar",
+      "kind": "nav",
+      "refersTo": "nav-bar",
+      "description": "Sticky 52px carbon bar: red brand square, FLEET wordmark, Agents / <agent> breadcrumb with a count that turns signal red while decisions are parked, live indicator, New agent.",
+      "html": "<header class=\"ds-bar\"><a class=\"ds-brand\"><span class=\"ds-mark\"></span>FLEET</a><nav class=\"ds-crumbs\"><a class=\"ds-crumb\">Agents<span class=\"ds-count ds-alert\">1</span></a><span class=\"ds-sep\">/</span><a class=\"ds-crumb ds-current\">perf-check</a></nav><span class=\"ds-live\"><span class=\"ds-dot\"></span>LIVE</span></header>",
+      "css": ".ds-bar { display: flex; align-items: center; gap: 18px; min-height: 52px; padding: 0 24px; background: #141517; color: #F7F7F5; border-bottom: 1px solid #090A0B; font-family: \"Helvetica Neue\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Arial, sans-serif; } .ds-brand { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 800; letter-spacing: -0.02em; } .ds-mark { width: 10px; height: 10px; background: #D62828; } .ds-crumbs { display: flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 600; } .ds-crumb { color: #A6ABB3; padding: 6px 10px; border-radius: 2px; cursor: pointer; transition: background 160ms cubic-bezier(0.16,1,0.3,1), color 160ms cubic-bezier(0.16,1,0.3,1); } .ds-crumb:hover { color: #F7F7F5; background: #25272B; } .ds-current { color: #141517; background: #F7F7F5; } .ds-current:hover { color: #141517; background: #F7F7F5; } .ds-count { font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 0 5px; margin-left: 5px; border-radius: 2px; background: rgba(255,255,255,0.14); } .ds-alert { background: #D62828; color: #fff; font-weight: 700; } .ds-sep { color: #4A4E57; font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; } .ds-live { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #A6ABB3; letter-spacing: 0.03em; } .ds-dot { width: 7px; height: 7px; border-radius: 1px; background: #22C55E; }"
+    },
+    {
+      "name": "Agent Roster Row with Line Plate",
+      "kind": "custom",
+      "description": "One row per agent on the departure board: line plate (carbon; red when it needs you, blue while working), name and description, latest line, next departure, semaphore state.",
+      "html": "<div class=\"ds-roster\"><a class=\"ds-row ds-needs\"><span class=\"ds-plate ds-plate-red\">TRI</span><span><strong>triage</strong><span class=\"ds-sub\">Triages issues</span></span><span class=\"ds-latest\">Include the migration in PR 419?<span class=\"ds-sub\">just now</span></span><span class=\"ds-quiet\">On request</span><span class=\"ds-state ds-red\"><i></i>NEEDS YOU</span></a><a class=\"ds-row\"><span class=\"ds-plate\">PC</span><span><strong>perf-check</strong><span class=\"ds-sub\">Checks p95 latency</span></span><span class=\"ds-latest\">p95 steady at 118ms<span class=\"ds-sub\">4 min ago</span></span><span class=\"ds-next\">07:00<span class=\"ds-sub\">0 7 * * *</span></span><span class=\"ds-state ds-green\"><i></i>IDLE</span></a></div>",
+      "css": ".ds-roster { background: #FFFFFF; border: 1px solid #D4D4CD; font-family: \"Helvetica Neue\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Arial, sans-serif; color: #141517; } .ds-row { display: grid; grid-template-columns: 52px minmax(140px,1fr) minmax(0,2fr) 110px 110px; align-items: center; column-gap: 16px; min-height: 64px; padding: 11px 16px; border-bottom: 1px solid #E5E5DF; cursor: pointer; transition: background 140ms cubic-bezier(0.16,1,0.3,1); } .ds-row:last-child { border-bottom: 0; } .ds-row:hover { background: #F3F3EE; } .ds-needs { background: #FFFBFB; } .ds-row strong { display: block; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; } .ds-sub { display: block; margin-top: 2px; font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 400; color: #5D6068; } .ds-latest { font-size: 13px; } .ds-plate { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; height: 24px; padding: 0 6px; background: #141517; color: #F7F7F5; font-size: 11.5px; font-weight: 800; letter-spacing: 0.04em; border-radius: 2px; } .ds-plate-red { background: #D62828; color: #fff; } .ds-next { font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; font-weight: 700; } .ds-quiet { font-size: 12.5px; font-weight: 600; color: #4A4D54; } .ds-state { display: inline-flex; align-items: center; gap: 7px; font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 700; } .ds-state i { width: 8px; height: 8px; background: currentColor; } .ds-red { color: #D62828; } .ds-green { color: #157A4B; }"
+    },
+    {
+      "name": "Conversation Track",
+      "kind": "custom",
+      "description": "An agent's conversation as a railway line: mono time gutter, 2px rail, and distinct stops for a session start, your message, a memory write, a compaction, a tool call (expandable to its parameters) and the agent's reply.",
+      "html": "<div class=\"ds-track\"><div class=\"ds-r\"><span class=\"ds-t\">19:05</span><span class=\"ds-rail\"><i class=\"ds-n ds-station\"></i></span><div><b>Session started</b> <span class=\"ds-m\">· idle for 3h</span><div class=\"ds-d\">Carried over the last 20 messages, loaded memory</div></div></div><div class=\"ds-r\"><span class=\"ds-t\">19:05</span><span class=\"ds-rail\"><i class=\"ds-n ds-you\"></i></span><div><div class=\"ds-sp\">You</div><div class=\"ds-bubble\">Is the cache warm yet?</div></div></div><div class=\"ds-r\"><span class=\"ds-t\">19:05</span><span class=\"ds-rail\"><i class=\"ds-n ds-tool\"></i></span><details class=\"ds-tc\"><summary><svg width=\"10\" height=\"10\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"><path d=\"M6 4l4 4-4 4\"/></svg><b>Bash</b> curl -s localhost:8080/metrics</summary><pre>{{ \"command\": \"curl -s localhost:8080/metrics\" }}</pre></details></div><div class=\"ds-r\"><span class=\"ds-t\">19:05</span><span class=\"ds-rail\"><i class=\"ds-n ds-mem\"></i></span><div><b>Saved to memory</b> <span class=\"ds-path\">jobs/perf-check.md</span><div>p95 baseline is 118ms</div></div></div><div class=\"ds-r\"><span class=\"ds-t\">19:05</span><span class=\"ds-rail\"><i class=\"ds-n ds-compact\"></i></span><div><b class=\"ds-m\">Context compacted</b><div class=\"ds-d\">About 82k tokens of earlier turns were summarized.</div></div></div><div class=\"ds-r\"><span class=\"ds-t\">19:06</span><span class=\"ds-rail\"><i class=\"ds-n ds-agent\"></i></span><div><div class=\"ds-sp\">perf-check</div>Warm now: p95 is 112ms.</div></div></div>",
+      "css": ".ds-track { font-family: \"Helvetica Neue\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Arial, sans-serif; font-size: 14px; color: #141517; background: #F7F7F5; padding: 16px; } .ds-r { display: grid; grid-template-columns: 50px 22px minmax(0,1fr); column-gap: 10px; } .ds-r > div, .ds-r > details { padding-bottom: 14px; min-width: 0; } .ds-t { font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #5D6068; text-align: right; padding-top: 3px; } .ds-rail { position: relative; display: flex; justify-content: center; } .ds-rail::before { content: \"\"; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; background: #D4D4CD; } .ds-n { position: relative; z-index: 1; margin-top: 6px; } .ds-station { width: 14px; height: 14px; background: #fff; box-shadow: inset 0 0 0 2.5px #141517; margin-top: 3px; } .ds-you { width: 8px; height: 8px; background: #F7F7F5; box-shadow: inset 0 0 0 2px #141517; } .ds-agent { width: 6px; height: 6px; background: #141517; } .ds-tool { width: 6px; height: 2px; background: #5D6068; margin-top: 9px; } .ds-mem { width: 10px; height: 10px; background: #141517; box-shadow: inset 0 0 0 2px #141517, inset 0 0 0 3px #F7F7F5; margin-top: 5px; } .ds-compact { width: 18px; height: 4px; background: #4A4D54; margin-top: 8px; } .ds-m { color: #4A4D54; font-weight: 500; } .ds-d { font-size: 12.5px; color: #4A4D54; margin-top: 2px; } .ds-sp { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #4A4D54; margin-bottom: 4px; } .ds-bubble { background: #fff; border: 1px solid #D4D4CD; padding: 9px 12px; max-width: 72ch; } .ds-path { font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #5D6068; } .ds-tc summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #4A4D54; padding: 2px 6px; margin-left: -6px; border-radius: 2px; transition: background 120ms cubic-bezier(0.16,1,0.3,1); } .ds-tc summary::-webkit-details-marker { display: none; } .ds-tc summary:hover { background: #ECECE8; color: #141517; } .ds-tc summary:focus-visible { outline: 2px solid #141517; outline-offset: 2px; } .ds-tc summary b { color: #141517; } .ds-tc svg { transition: transform 150ms cubic-bezier(0.16,1,0.3,1); } .ds-tc[open] svg { transform: rotate(90deg); } .ds-tc pre { margin: 6px 0 0; background: #141517; color: #E8E8E3; font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; padding: 9px 11px; white-space: pre-wrap; }"
+    },
+    {
+      "name": "Composer with Mode Selector",
+      "kind": "input",
+      "description": "Message box pinned under the conversation: auto-growing textarea, Send / Ask / Design segmented control for repo agents, carbon Send.",
+      "html": "<form class=\"ds-comp\"><textarea rows=\"2\" placeholder=\"Hand web-app some work…\"></textarea><div class=\"ds-foot\"><div class=\"ds-seg\"><button type=\"button\" aria-pressed=\"true\">Send</button><button type=\"button\">Ask</button><button type=\"button\">Design</button></div><button class=\"ds-send\" type=\"button\">Send</button></div></form>",
+      "css": ".ds-comp { background: #fff; border: 1px solid #BDBDB5; border-radius: 2px; font-family: \"Helvetica Neue\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Arial, sans-serif; transition: border-color 150ms cubic-bezier(0.16,1,0.3,1); } .ds-comp:focus-within { border-color: #141517; } .ds-comp textarea { display: block; width: 100%; border: 0; outline: none; resize: none; padding: 11px 12px 4px; font: inherit; font-size: 14px; line-height: 1.5; caret-color: #D62828; background: transparent; } .ds-foot { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px 8px 12px; } .ds-seg { display: inline-flex; border: 1px solid #D4D4CD; border-radius: 2px; padding: 3px; gap: 3px; } .ds-seg button { appearance: none; border: 0; background: transparent; color: #4A4D54; font: inherit; font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 1px; cursor: pointer; transition: background 140ms cubic-bezier(0.16,1,0.3,1); } .ds-seg button:hover { background: #ECECE8; color: #141517; } .ds-seg button[aria-pressed=\"true\"] { background: #141517; color: #F7F7F5; } .ds-send { appearance: none; background: #141517; color: #F7F7F5; border: 1px solid #141517; border-radius: 2px; min-height: 32px; padding: 6px 11px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; } .ds-send:hover { background: #2A2C30; } .ds-send:focus-visible, .ds-seg button:focus-visible { outline: 2px solid #141517; outline-offset: 2px; }"
+    },
+    {
+      "name": "Memory Index",
+      "kind": "nav",
+      "refersTo": "memory-index",
+      "description": "The Memory page's sticky stone index: search, then About you, Daily logs, Agent notes and Charts; the open file inverts to carbon.",
+      "html": "<nav class=\"ds-mi\"><input class=\"ds-mi-search\" type=\"search\" placeholder=\"Search memory\"><div class=\"ds-mi-g\">About you</div><a class=\"ds-mi-item ds-mi-cur\">About you<span>59b</span></a><div class=\"ds-mi-g\">Daily logs</div><a class=\"ds-mi-item\">Today<span>empty</span></a><a class=\"ds-mi-item\">Mon, Dec 7<span>26b</span></a><div class=\"ds-mi-g\">Agent notes</div><a class=\"ds-mi-item\">perf-check<span>66b</span></a></nav>",
+      "css": ".ds-mi { width: 280px; background: #ECECE8; border: 1px solid #D4D4CD; padding: 12px; display: flex; flex-direction: column; font-family: \"Helvetica Neue\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Arial, sans-serif; } .ds-mi-search { height: 32px; padding: 0 10px; border: 1px solid #BDBDB5; border-radius: 2px; background: #fff; font: inherit; font-size: 13px; margin-bottom: 14px; caret-color: #D62828; } .ds-mi-search:focus { outline: none; border-color: #141517; } .ds-mi-g { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #4A4D54; margin: 10px 0 4px; } .ds-mi-item { display: flex; justify-content: space-between; padding: 6px 8px; border-radius: 2px; font-size: 13px; color: #141517; cursor: pointer; transition: background 140ms cubic-bezier(0.16,1,0.3,1); } .ds-mi-item:hover { background: #E3E3DD; } .ds-mi-item:focus-visible { outline: 2px solid #141517; outline-offset: 2px; } .ds-mi-item span { font-family: \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #5D6068; } .ds-mi-cur, .ds-mi-cur:hover { background: #141517; color: #F7F7F5; } .ds-mi-cur span { color: #A6ABB3; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Swiss Transit Dispatch Board",
+    "overview": "Fleet Dispatch Console treats autonomous coding and monitoring agents like trains on a Swiss railway timetable rather than widgets in a dark developer dashboard. The workspace sits on cool daylight station paper anchored by a single dark carbon command bar at the top and dark carbon wells for tool parameters and raw logs. Every agent sits on one departure board, and each agent's work reads as one conversation drawn as a railway line, with resets, compactions and memory writes as stops. Crisp 1px hairline rules and tabular numerals let an operator scan overnight automation in seconds and act without leaving the browser.\n\nVisual calm is the default state. Healthy idle agents recede into quiet emerald marks and neutral ledgers while parked human decisions and failures claim immediate attention through a single disciplined accent of signal red. Rather than relying on ambient shadows, gradient chrome, or decorative cards, hierarchy is built from tonal surface stepping, 2px structural top rules, and exact numeric alignment.",
+    "keyCharacteristics": [
+      "Daylight paper, recessed stone, and pure white ledger surfaces anchored by a sticky carbon command bar.",
+      "Strict tabular timetable rhythm with right-aligned monospace numbers and 8px square semaphore state marks.",
+      "Signal red reserved exclusively for parked human judgments, failures, and destructive states.",
+      "One continuous conversation per agent, drawn as a railway line, with configuration and memory in a side panel opened on demand.",
+      "Zero-build native HTML, CSS, and inline SVG craftsmanship designed to stay responsive under live SSE updates without losing scroll or form state."
+    ],
+    "rules": [
+      {
+        "name": "The Signal Reservation Rule",
+        "body": "Signal Red (`#D62828`) is reserved strictly for items demanding human intervention or signaling failure—parked human-decision gates, failed or timed-out runs, tripped circuit breakers, failure stops, error toasts, and the single `10px` brand mark. Healthy states stay calm in daylight paper, stone, and emerald.",
+        "section": "colors"
+      },
+      {
+        "name": "The Daylight Canvas Rule",
+        "body": "The operating workspace lives on cool daylight paper (`#F7F7F5`), recessed stone (`#ECECE8`), and ledger white (`#FFFFFF`); deep carbon (`#141517`) is confined to the sticky command bar, line plates, and the wells for tool parameters and raw logs, so machine output reads like an embedded instrument rather than a dark-mode skin.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Telemetry Rule",
+        "body": "Every numeric readout (timestamps, the time gutter, departure times, durations, token counts, costs, counts, and sparkline bounds) renders in monospace with tabular lining figures (`font-variant-numeric: tabular-nums`) and right-aligned numeric columns in the session history, so live SSE updates never make columns jitter.",
+        "section": "typography"
+      },
+      {
+        "name": "The Decision-First Fold Rule",
+        "body": "When any agent is parked waiting for a human answer, its gate renders above the roster, the row sorts to the top with a red plate, and the same gate waits inline in that agent's conversation. Pending judgments are never buried.",
+        "section": "layout"
+      },
+      {
+        "name": "The Drill-In Rule",
+        "body": "The agent head shows only state and the one fact that matters for that kind of agent (next departure, repo path, or \"on call\"). Harness, schedule, guardrails, usage, session history and the definition live in Details; the agent's own notes and charts live in Memory. One control per job: nothing on the page repeats a control that is already visible.",
+        "section": "layout"
+      },
+      {
+        "name": "The Ruled Plane Rule",
+        "body": "Surfaces stay completely flat at rest and communicate hierarchy through tonal plane stepping (`#F7F7F5` → `#ECECE8` → `#FFFFFF`), `1px` structural hairlines (`#D4D4CD`), and `2px` top accent rules (`#141517` or `#D62828`). Drop shadows appear solely on floating layers: the toast and the side-panel sheet.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Sharp Ledger, Crisp Control Rule",
+        "body": "Structural containers (the roster, panels, decision gates, metric panels, message bubbles, wells, track stops, and `8px` semaphore squares) remain square (`0px` radius); only interactive controls, badges, and inputs receive a tight `2px` corner radius.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "**Do** keep Signal Red (`#D62828`) exclusive to parked human decisions, failures, tripped circuits, error toasts, and the `10px` brand mark.",
+      "**Do** render every numeric column, timestamp, ID, token count, and cost in tabular monospace (`font-variant-numeric: tabular-nums`) and right-align numeric table columns.",
+      "**Do** place pending human-decision gates at the top of the roster, and inline in the agent's conversation, with direct one-click option buttons and a custom reply field that preserves draft text across live SSE refreshes.",
+      "**Do** separate surfaces with tonal plane stepping (`#F7F7F5` → `#ECECE8` → `#FFFFFF`), `1px` hairline rules (`#D4D4CD` / `#E5E5DF`), and `2px` top semantic rules (`#141517` or `#D62828`).",
+      "**Do** preserve `0px` sharp corners on structural containers and semaphore squares, using `2px` radius strictly on interactive controls and chips.",
+      "**Do** honor `@media (prefers-reduced-motion: reduce)` by disabling semaphore pulses and transitions."
+    ],
+    "donts": [
+      "**Don't** turn the workspace canvas into a dark-mode dashboard; keep `#141517` bounded to the sticky top command bar, line plates, and the carbon wells for tool parameters and raw logs.",
+      "**Don't** apply drop shadows to tables, panels, metric cards, or decision gates; shadows belong only on the transient toast and the side panel when it floats as a sheet.",
+      "**Don't** add eyebrow kickers above headings, colored left/right accent stripes on cards, nested cards inside cards, or rounded pill radii (`>2px`) on controls or badges.",
+      "**Don't** use emoji or raw Unicode glyphs as UI icons; draw crisp minimal inline SVGs (`1.6–2px` stroke) or geometric semaphore squares.",
+      "**Don't** use Signal Red for decorative links, active healthy runs, or neutral badges—use Transit Blue (`#1D4ED8`) for active motion/links and Signal Emerald (`#157A4B`) for healthy completion.",
+      "**Don't** break live SSE ergonomics by wiping in-progress form inputs or forcing scroll jumps when the operator has scrolled up in a conversation."
+    ]
+  }
+}

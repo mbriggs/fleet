@@ -1,0 +1,4 @@
+interface:
+  display_name: "Fleet Run"
+  short_description: "Runtime CLI commands for agents executing inside a fleet job"
+  default_prompt: "Use $fleet-run when FLEET_RUN_ID is set in the environment."
