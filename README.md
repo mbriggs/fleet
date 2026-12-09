@@ -1,38 +1,106 @@
 # fleet
 
-Harness-agnostic scheduler, runner, dashboard, and messaging daemon for `claude`, `codex`, `agy`, and shell-script automations.
+`fleet` is a local macOS daemon, CLI, and web dashboard that schedules and supervises coding agents across `claude`, `codex`, Antigravity `agy`, and shell scripts. Use it to run unattended automations and interactive repository handoffs on one machine, storing session state in SQLite and agent definitions and memory in local Markdown files.
 
-`fleet` runs as a single user-level Rust binary (`launchd` LaunchAgent on macOS) built from a parallel-first Cargo workspace (`fleet-core`, `fleet-harness`, `fleet-api`, `fleet-assets`, `fleet-store`, `fleet-telegram`, `fleet-runtime`, `fleet-web`, `fleet-cli`, and the thin `fleet` entrypoint) and composes with:
+## Ask your coding agent
 
-- **hallpass** for GitHub credentials, repo allowlists, signing, and policy enforcement.
-- **bin/worktree** (`create-worktree-lanes`) for isolated repo lanes, port/DB isolation, landing, and merged-PR cleanup—injecting verified `worktree.env` variables into `codex` and `agy` as well as `claude`.
-- **rex** for interactive terminal takeover (`fleet attach <session-id> --rex`).
+Paste this prompt into your coding agent to inspect `fleet` against your setup before installing it:
 
-## Quick start
-
-```sh
-make install           # builds release binary, installs ~/.local/bin/fleet, skills, and LaunchAgent
-fleet status           # verify daemon and dashboard URL (default http://127.0.0.1:7420)
-fleet open             # open the authenticated dashboard in your browser
-fleet doctor           # check skills, daemon PATH, harnesses, hallpass, and Telegram
+```text
+Read this repository and explain what `fleet` installs on my machine, what stays local, how it separates operator and agent permissions, and three concrete ways I could use it with my repositories and harnesses.
 ```
 
-Remove everything with `fleet uninstall` (or `fleet uninstall --purge` to also delete `$FLEET_HOME`).
+## Install and quick start
 
-## Creating and calibrating an agent
+`fleet` targets macOS and runs as a user-level `launchd` service. You need Rust to build from source, `~/.local/bin` on your `PATH`, and at least one authenticated harness CLI such as `claude`, `codex`, or `agy` if you want LLM agents instead of shell scripts.
 
-Agents live as Markdown files with YAML frontmatter in `$FLEET_AGENTS_DIR` (default `~/.local/share/fleet/agents`, or set `agents_dir` in `$FLEET_HOME/config.toml` to point at a git repo):
+1. Clone this repository, build the release binary, install `~/.local/bin/fleet`, sync the embedded `fleet` and `fleet-run` skills into any existing `~/.claude/skills`, `~/.agents/skills`, and `~/.gemini/config/skills` directories, and start `com.fleet.daemon`:
+
+   ```sh
+   git clone https://github.com/mbriggs/fleet.git
+   cd fleet
+   make install
+   ```
+
+2. Confirm that the daemon is running and inspect local prerequisites such as harnesses, PATH, and optional GitHub/terminal tools:
+
+   ```sh
+   fleet status
+   fleet doctor
+   ```
+
+3. Open the authenticated localhost dashboard in your browser:
+
+   ```sh
+   fleet open
+   ```
+
+4. Create a first agent from a template and run it once in the foreground against an existing git repository:
+
+   ```sh
+   fleet agent init issue-triage --template issue-triage --harness claude --repo ~/src/my-app
+   fleet run issue-triage --wait
+   ```
+
+   Routine templates start with `enabled: false`, which pauses only cron scheduling. Manual `fleet run` still runs immediately and streams the session to the dashboard.
+
+All local state lives under `$FLEET_HOME`, which defaults to `~/.local/share/fleet`. To remove the LaunchAgent, synced skills, and `~/.local/bin/fleet` while keeping `$FLEET_HOME` intact, run `fleet uninstall`. To delete `$FLEET_HOME` as well, pass `--purge`.
+
+## Common usage
+
+### Define, calibrate, and run agents
+
+Each agent is a Markdown file with YAML frontmatter under `$FLEET_AGENTS_DIR`, which defaults to `$FLEET_HOME/agents`. To track your agent definitions in git, set `agents_dir` in `$FLEET_HOME/config.toml` to a repository directory.
+
+```markdown
+---
+name: issue-triage
+description: Triage new GitHub issues and open decision-free PRs
+harness: claude
+repo: ~/src/my-app
+schedule: "0 */4 * * *"
+delivery: pr
+enabled: false
+guardrails:
+  max_turns: 40
+  timeout_secs: 900
+---
+
+Inspect newly opened GitHub issues. Implement clear fixes in a lane and open a PR.
+Call `fleet ask` before changing public APIs or making product tradeoffs.
+```
+
+Built-in templates in `crates/fleet-core/src/agent.rs` are `default`, `issue-triage`, `perf-monitor`, `infra-monitor`, `retro`, `concierge`, and `repo`. `concierge` and `repo` templates start enabled; routine templates start with `enabled: false` so you can calibrate guardrails from sample runs before enabling cron runs.
 
 ```sh
-fleet agent init issue-triage --template issue-triage --harness claude --repo ~/src/my-app
+# Calibrate a scheduled agent from sample runs
 fleet run issue-triage --calibrate --wait
 fleet agent calibrate issue-triage --apply
-fleet agent enable issue-triage
+
+# Register a repository agent and send it a handoff
+fleet agent init my-repo --template repo --harness claude --repo ~/src/my-repo
+fleet message my-repo "Add pagination to the events endpoint" --mode design
 ```
 
-Built-in templates: `default`, `issue-triage`, `perf-monitor`, `infra-monitor`, `retro`, `concierge`.
+`fleet agent calibrate --apply` computes `max_turns`, `timeout_secs`, and budget guardrails from completed sample runs and updates the agent file. For `repo` agents, `fleet message` accepts `--mode send` to implement and report back, `--mode ask` for a read-only answer, or `--mode design` to agree on a plan first. For `concierge` and routine agents, `fleet message` sends a direct message in that agent's conversation thread.
 
-### One-shot schedules
+### Answer questions, resume, and take over sessions
+
+When an agent hits a judgment call, it calls `fleet ask`. If nobody answers within its short inline wait window, `fleet ask` parks the session and exits with code `75`. Answering from the dashboard, Telegram, or the CLI resumes the session automatically.
+
+```sh
+fleet questions --pending
+fleet answer <question-id> "Use the existing migration path"
+fleet resume <session-id> "Add a regression test for the empty case"
+fleet attach <session-id>
+fleet attach <session-id> --rex
+```
+
+`fleet attach` opens the underlying harness interactively in the session's working directory. Pass `--rex` to open the takeover inside a new Rex terminal window.
+
+### Schedule one-shot runs
+
+To trigger an agent once at a relative offset or RFC 3339 timestamp without changing its cron schedule, use `fleet schedule`:
 
 ```sh
 fleet schedule add issue-triage --at +30m
@@ -40,66 +108,79 @@ fleet schedule add perf-monitor --at 2026-12-09T03:00:00Z
 fleet schedule list
 ```
 
-### Resuming and taking over sessions
+### Connect Telegram
+
+Telegram uses outbound long-polling, so `fleet` needs no inbound ports or webhooks. `fleet telegram setup` locks traffic to your numeric Telegram user ID in a direct message chat and writes the bot token to `$FLEET_HOME/secrets.toml` with mode `0600`. If you store `op://` 1Password references in `secrets.toml`, `fleet secret sync` and `make install` cache their resolved values in macOS Keychain for offline fallback.
 
 ```sh
-fleet resume <session-id> "also add a regression test"
-fleet attach <session-id>         # interactive native resume in the session's worktree
-fleet attach <session-id> --rex   # open in a new Rex window
+printf '%s' "$BOT_TOKEN" | fleet telegram setup --token-stdin --user-id 123456789
+fleet restart
 ```
 
-## Transport and capability boundaries
+In Telegram, inline buttons and message replies answer parked `fleet ask` prompts. Free-form messages route to your `concierge` agent, while slash commands dispatch directly in the daemon without routing through an LLM:
 
-- **Operator socket (`$FLEET_ADMIN_SOCKET`, default `$FLEET_HOME/admin.sock`, `0600`)**: used by the operator CLI (`fleet agent`, `fleet run`, `fleet answer`, etc.).
-- **Agent socket (`$FLEET_AGENT_SOCKET`, default `$FLEET_HOME/agent.sock`, `0600`)**: mounted only with agent-scoped routes and requiring `Authorization: Bearer <FLEET_RUN_TOKEN>`. Inside a session, `fleet` injects `FLEET_RUN_ID`, `FLEET_AGENT_ID`, `FLEET_AGENT_SOCKET`, and `FLEET_RUN_TOKEN`—never `FLEET_ADMIN_SOCKET`. In addition, `admin.sock` verifies the peer's kernel PGID (`LOCAL_PEERPID`) and rejects active agent sessions.
-- **Localhost web dashboard (`127.0.0.1:$FLEET_PORT`, default `7420`)**: authenticated via `$FLEET_HOME/web.token` (`0600`). `fleet open` visits `/auth?token=...`, which exchanges the bearer token for a distinct `HttpOnly; SameSite=Strict` session cookie (`$FLEET_HOME/web.cookie`); API and WebSocket routes enforce token/cookie auth plus `Host`/`Origin` checks.
+- `/status`, `/agents`, and `/memory <query>` query local state directly.
+- `/run <agent>`, `/pause <agent>`, and `/unpause <agent>` control scheduled agents.
+- `/send <agent> <brief>`, `/ask <agent> <brief>`, and `/design <agent> <brief>` start repo handoffs.
 
-### Scoped agent CLI
+### Commands available inside an agent session
 
-Running agents can only call scoped verbs for their own session/agent:
+Every new session receives a briefing assembled from shared memory, that agent's own notes, sibling sessions running in parallel, and that agent's last 20 conversation messages. Inside a running session, `fleet` exposes scoped verbs for that session:
 
-- `fleet ask "<question>" --option A --option B` — sends the question to Dashboard/Telegram; waits briefly for an inline reply, otherwise parks the session in `parked` (exits `75`) and resumes automatically once answered.
-- `fleet notify "<message>"` — fire-and-forget update (sessions default to silent on healthy completion).
-- `fleet memory list|show|append|search` — Markdown notes shared with and editable in the dashboard (writes restricted to the agent's own notes or daily logs, plus `MEMORY.md` with `write_shared_memory`).
-- `fleet metric record <name> <value> [--unit <unit>]` — time-series metrics for perf/infra charts.
-- `fleet artifact add <kind> <label> <url-or-path>` — attach PRs or reports to the session.
+- `fleet ask "<question>" --option A --option B` requests a decision from the operator.
+- `fleet notify "<message>"` sends a fire-and-forget update to the dashboard and Telegram.
+- `fleet memory list|show|append|search` reads and writes Markdown notes under `$FLEET_HOME/memory/` with SQLite FTS5 search.
+- `fleet metric record <name> <value> --unit <unit>` records numeric time-series points that render as charts in the dashboard.
+- `fleet artifact add <kind> <label> <url-or-path>` attaches pull requests or report links to the session.
 
-## Telegram backend and concierge agent
+## Architecture and security
 
-Configure a bot token (stored in macOS Keychain via `Security.framework` or `$FLEET_HOME/secrets.toml` mode `0600`) locked to your numeric Telegram user ID and DM chat:
+`fleet` compiles into a single Rust binary from the workspace in `Cargo.toml` and embeds the unbundled HTML, CSS, and ES module dashboard from `assets/dashboard/`. Session history, events, questions, metrics, schedules, and the FTS5 memory index live in one WAL-mode SQLite database at `$FLEET_HOME/fleet.db`. Agent definitions live in `agents/*.md`, notes live in `memory/*.md`, and local credentials live in `secrets.toml`, `web.token` (the fallback bearer token for `/auth` and API calls), and `web.cookie`.
+
+```mermaid
+flowchart LR
+  Operator["Operator CLI"] -->|"admin.sock (0600, UID and PGID check)"| Daemon["fleet daemon"]
+  Browser["Browser (127.0.0.1:7420)"] -->|"nonce to HttpOnly cookie and Origin check"| Daemon
+  Telegram["Telegram long-poll"] <-->|"locked to user ID"| Daemon
+  Daemon -->|"spawns and supervises"| Agent["Agent session (claude, codex, agy, or script)"]
+  Agent -->|"agent.sock (0600, Bearer FLEET_RUN_TOKEN)"| Daemon
+  Daemon --> Store["SQLite (fleet.db) and Markdown files"]
+```
+
+`fleet` separates operator and agent authority across three local transports. Each path or port can be overridden via environment variables, which worktree lanes use for isolation:
+
+| Transport | Env var and default | Auth and isolation |
+| --- | --- | --- |
+| Operator IPC | `FLEET_ADMIN_SOCKET`, default `$FLEET_HOME/admin.sock`, mode `0600` | Verifies kernel peer UID and PGID via `LOCAL_PEERPID` and rejects active agent process groups. |
+| Agent IPC | `FLEET_AGENT_SOCKET`, default `$FLEET_HOME/agent.sock`, mode `0600` | Mounts only agent-scoped routes and requires `Authorization: Bearer <FLEET_RUN_TOKEN>`. Sessions never receive `FLEET_ADMIN_SOCKET`. |
+| Web dashboard | `FLEET_PORT` on `127.0.0.1`, default `7420` | `fleet open` requests a single-use nonce over `admin.sock` and exchanges it at `/auth` for an `HttpOnly; SameSite=Strict` cookie backed by `$FLEET_HOME/web.cookie`, with `Host` and `Origin` checks. |
+
+Agent processes run as your local macOS user under the permission tier configured on the agent (`read-only`, `workspace-write`, or `full-access`), passed through to the underlying harness adapter. `fleet` composes with three optional local tools when installed:
+
+- `hallpass` brokers GitHub credentials, repository allowlists, and policy enforcement.
+- `bin/worktree` inside a target repository isolates per-session git worktree lanes, ports, and databases, injecting verified `worktree.env` variables into `claude`, `codex`, and `agy`. Without `bin/worktree`, the default `workspace: auto` policy falls back to `readonly` for report and PR agents or `main` for main-branch agents.
+- `rex` hosts interactive terminal takeovers via `fleet attach --rex`.
+
+## Development and verification
+
+Make all code edits inside a linked worktree lane created with `bin/worktree next <branch>` rather than in the primary checkout. See `AGENTS.md` and `.claude/skills/worktree/SKILL.md` for lane commands.
+
+Local checks expect `biome`, `shellcheck`, `cargo-machete`, `cargo-deny`, `cargo-nextest`, `cargo-llvm-cov`, and `cargo-crap`, plus Node and Playwright for `make e2e`.
 
 ```sh
-fleet telegram setup --token "<BOT_TOKEN>" --user-id <YOUR_NUMERIC_ID>
-fleet install   # restarts the LaunchAgent with Telegram enabled
+make check   # rustfmt, clippy (-D warnings), biome, shellcheck, cargo-machete, cargo-deny, nextest, doctests
+make crap    # cargo-llvm-cov + cargo-crap complexity and coverage gate (threshold 30.0)
+make e2e     # Playwright dashboard journeys against real fleet daemons
+bin/verify   # Full landing gate on a clean committed tree; stamps HEAD^{tree}
 ```
-
-Telegram uses outbound long-polling (no inbound ports required). It supports:
-
-- Inline keyboard buttons and reply-to-message answers for `fleet ask` (resumes the parked session automatically).
-- Deterministic zero-LLM slash commands: `/status`, `/agents`, `/run <agent>`, `/pause <agent>`, `/unpause <agent>`, `/send|ask|design <agent> <brief>`, `/memory <query>`.
-- Free-form messages routed to your `concierge` agent with rolling session reuse.
-
-## Development & verification
-
-```sh
-make check     # rustfmt check + clippy (-D warnings) + cargo nextest + doctests
-make crap      # cargo-llvm-cov LCOV + cargo-crap CRAP score audit
-make e2e       # Playwright dashboard journeys against real fleet daemons
-```
-
-### Environment overrides (lane-friendly)
-
-- `FLEET_HOME` (default `~/.local/share/fleet`)
-- `FLEET_AGENTS_DIR` (default `$FLEET_HOME/agents`)
-- `FLEET_ADMIN_SOCKET` (default `$FLEET_HOME/admin.sock`)
-- `FLEET_AGENT_SOCKET` (default `$FLEET_HOME/agent.sock`)
-- `FLEET_PORT` (default `7420`)
 
 ### Dashboard journey tests
 
-`make e2e` drives the real dashboard in Chromium against a real `fleet daemon`. Each test boots its own daemon in a temp `FLEET_HOME` on a free port, with `HOME` isolated too, and seeds `script`-harness agents (plain `/bin/sh`). Every session is real (runner, SQLite, WebSocket live updates, `fleet ask` parking and resume) but finishes in milliseconds, so the suite runs in parallel in a few seconds with no retries.
+`make e2e` drives the real dashboard in Chromium against real `fleet daemon` processes in temporary `FLEET_HOME` and `HOME` directories using `script`-harness agents. Specs live in `tests/e2e/journeys/` and the daemon harness lives in `tests/e2e/support/fleet.js`.
 
-- Specs live in `tests/e2e/journeys/`; the daemon harness and seeded agents are in `tests/e2e/support/fleet.js`.
-- Run one file or test: `cd tests/e2e && npx playwright test decisions` or `npx playwright test -g "parked question"`.
-- Point at another binary with `FLEET_BIN=/path/to/fleet`.
-- Failures keep a Playwright trace, a screenshot, and the daemon log under `tests/e2e/test-results/`.
+```sh
+cd tests/e2e && npx playwright test decisions
+cd tests/e2e && npx playwright test -g "parked question"
+```
+
+To test against a specific binary, set `FLEET_BIN=/path/to/fleet`. Failed runs save a Playwright trace, screenshot, and daemon log under `tests/e2e/test-results/`.
