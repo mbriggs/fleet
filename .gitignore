@@ -7,3 +7,4 @@ worktree.env
 /tests/e2e/playwright-report
 /.impeccable/hook.cache.json
 /.impeccable/review
+/.claude/worktrees

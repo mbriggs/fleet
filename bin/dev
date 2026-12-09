@@ -1,0 +1,33 @@
+#!/bin/sh
+# Run `fleet daemon` in the foreground for this checkout.
+# In a lane, loads worktree.env (refusing if the lane is unprovisioned or broken),
+# writes its PID so `bin/worktree teardown` can stop it, and binds the lane's port and home.
+set -eu
+
+self_dir=$(cd "$(dirname "$0")" && pwd -P)
+top=$(git -C "$self_dir" rev-parse --show-toplevel)
+top=$(cd "$top" && pwd -P)
+cd "$top"
+
+# shellcheck source=/dev/null
+. "$top/bin/worktree-env.sh"
+worktree_load "$top"
+
+cargo build
+
+if [ -f "$top/.git" ]; then
+  pid_dir=$(dirname "$FLEET_HOME")/pids
+  mkdir -p "$pid_dir"
+  pid_file=$pid_dir/daemon.pid
+  echo "starting lane $WORKTREE_LANE fleet daemon at http://127.0.0.1:$FLEET_PORT ($FLEET_HOME)"
+  "$top/target/debug/fleet" daemon "$@" &
+  child=$!
+  echo "$child" > "$pid_file"
+  trap 'kill -TERM "$child" 2>/dev/null || true' HUP INT TERM
+  rc=0
+  wait "$child" || rc=$?
+  rm -f "$pid_file"
+  exit "$rc"
+fi
+
+exec "$top/target/debug/fleet" daemon "$@"

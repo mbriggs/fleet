@@ -1,0 +1,6 @@
+interface:
+  display_name: "Worktree Lanes"
+  short_description: "Work, verify, land, and merge inside isolated fleet lanes"
+  default_prompt: "Use $worktree before editing or landing changes in fleet."
+policy:
+  allow_implicit_invocation: true
