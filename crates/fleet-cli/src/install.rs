@@ -414,8 +414,12 @@ pub async fn run_doctor(
     paths: &FleetPaths,
     verbosity: DoctorVerbosity,
 ) -> Result<Vec<DoctorCheckItem>> {
-    let home = dirs::home_dir().context("could not resolve home directory")?;
-    let mut items = collect_skill_checks(&home);
+    let mut items = if crate::client::is_agent_env() {
+        Vec::new()
+    } else {
+        let home = dirs::home_dir().context("could not resolve home directory")?;
+        collect_skill_checks(&home)
+    };
     collect_daemon_checks(paths, verbosity, &mut items).await;
     Ok(items)
 }

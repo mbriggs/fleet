@@ -153,6 +153,7 @@ export function renderDetailsPanel() {
           <option value="perf-monitor">Performance watch</option>
           <option value="infra-monitor">Infrastructure watch</option>
           <option value="retro">Weekly retro</option>
+          <option value="patrol">Fleet patrol (ops)</option>
         </select>
       </div>
       <div class="field"><label for="rtSchedule">Schedule (optional cron)</label><input id="rtSchedule" class="input mono" type="text" placeholder="0 7 * * *" autocomplete="off" /></div>

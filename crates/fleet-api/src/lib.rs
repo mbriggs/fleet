@@ -7,12 +7,14 @@ use fleet_core::agent::{
     HarnessKind, ResolvedWorkspaceMode, WorkspacePolicy,
 };
 use fleet_core::briefing::LastLine;
+use fleet_core::health::{OpsWatchdogState, SchedulerHealth, TelegramHealthState};
 use fleet_core::ids::{
     AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, RoutineId, SessionId,
 };
 use fleet_core::message::{
-    ArtifactRecord, AskOutcome, MemoryFileSummary, MemorySearchHit, MemoryTarget, MetricPoint,
-    NotificationRecord, OneShotSchedule, QuestionRecord, QuestionStatus,
+    ArtifactRecord, AskOutcome, DeliveryStatus, MemoryFileSummary, MemorySearchHit, MemoryTarget,
+    MetricPoint, NotificationRecord, NotificationSource, OneShotSchedule, QuestionRecord,
+    QuestionStatus,
 };
 use fleet_core::routine::RoutineTemplate;
 use fleet_core::session::{
@@ -35,6 +37,22 @@ pub struct HealthResponse {
     pub running_sessions: usize,
     pub parked_sessions: usize,
     pub pending_questions: usize,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub uptime_secs: u64,
+    #[serde(default)]
+    pub interrupted_on_boot: usize,
+    #[serde(default)]
+    pub tripped_circuits: usize,
+    #[serde(default)]
+    pub failed_notifications: usize,
+    #[serde(default)]
+    pub telegram: TelegramHealthState,
+    #[serde(default)]
+    pub scheduler: SchedulerHealth,
+    #[serde(default)]
+    pub ops_watchdog: Option<OpsWatchdogState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -313,6 +331,12 @@ pub struct NotificationDto {
     pub id: NotificationId,
     pub session_id: Option<SessionId>,
     pub agent_id: Option<AgentId>,
+    #[serde(default)]
+    pub source: NotificationSource,
+    #[serde(default)]
+    pub delivery_status: DeliveryStatus,
+    #[serde(default)]
+    pub delivery_error: Option<String>,
     pub body: String,
     pub created_at: DateTime<Utc>,
 }
@@ -323,6 +347,9 @@ impl From<&NotificationRecord> for NotificationDto {
             id: n.id.clone(),
             session_id: n.session_id.clone(),
             agent_id: n.agent_id.clone(),
+            source: n.source,
+            delivery_status: n.delivery_status,
+            delivery_error: n.delivery_error.clone(),
             body: n.body.clone(),
             created_at: n.created_at,
         }
@@ -545,6 +572,7 @@ pub type MemorySearchResponse = Vec<MemorySearchHit>;
 pub type MetricsListResponse = Vec<MetricPoint>;
 pub type ArtifactsListResponse = Vec<ArtifactRecord>;
 pub type SchedulesListResponse = Vec<OneShotSchedule>;
+pub type NotificationsListResponse = Vec<NotificationDto>;
 
 #[cfg(test)]
 mod tests {

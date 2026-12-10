@@ -60,7 +60,6 @@ const fn is_operator_only_local_command(cmd: &Commands) -> bool {
             | Commands::Restart
             | Commands::Uninstall { .. }
             | Commands::Skills
-            | Commands::Doctor { .. }
             | Commands::Secret { .. }
             | Commands::Telegram { .. }
             | Commands::Attach { .. }
@@ -74,6 +73,20 @@ async fn dispatch_command(cmd: Commands, client: &UdsClient, paths: &FleetPaths)
             handlers::handle_status(client, OutputFormat::from_json_flag(json)).await?;
             Ok(0)
         }
+        Commands::Notifications {
+            agent,
+            since,
+            limit,
+            json,
+        } => handlers::handle_notifications(
+            client,
+            agent,
+            since,
+            limit,
+            OutputFormat::from_json_flag(json),
+        )
+        .await
+        .map(|()| 0),
         Commands::Open => {
             handlers::handle_open(client, paths).await?;
             Ok(0)

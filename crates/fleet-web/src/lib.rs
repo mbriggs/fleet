@@ -111,6 +111,7 @@ fn operator_api_routes(service: Arc<FleetService>) -> Router {
             post(handlers::api_answer_question),
         )
         .route("/api/notify", post(handlers::api_notify))
+        .route("/api/notifications", get(handlers::api_list_notifications))
         .route("/api/memory", get(handlers::api_list_memory))
         .route("/api/memory/charts", get(handlers::api_memory_charts))
         .route(
@@ -136,6 +137,8 @@ fn operator_api_routes(service: Arc<FleetService>) -> Router {
 fn agent_api_routes(service: Arc<FleetService>) -> Router {
     let auth_state = Arc::clone(&service);
     Router::new()
+        .route("/api/health", get(handlers::api_health))
+        .route("/api/doctor", get(handlers::api_doctor))
         .route("/api/agents", get(handlers::api_list_agents))
         .route("/api/agents/{name}", get(handlers::api_get_agent))
         .route("/api/agents/{name}/run", post(handlers::api_trigger_agent))
@@ -155,6 +158,7 @@ fn agent_api_routes(service: Arc<FleetService>) -> Router {
         .route("/api/questions", get(handlers::api_list_questions))
         .route("/api/questions/ask", post(handlers::api_ask))
         .route("/api/notify", post(handlers::api_notify))
+        .route("/api/notifications", get(handlers::api_list_notifications))
         .route("/api/memory", get(handlers::api_list_memory))
         .route("/api/memory/charts", get(handlers::api_memory_charts))
         .route("/api/memory/file", get(handlers::api_read_memory))

@@ -4,6 +4,7 @@ use std::str::FromStr;
 use chrono::{DateTime, Utc};
 use fleet_core::agent::{PauseAction, RuntimeState, ScheduleState};
 use fleet_core::error::{FleetError, Result};
+use fleet_core::health::OpsWatchdogState;
 use fleet_core::ids::{
     AgentId, OneShotId, QuestionId, RelMemoryPath, RoutineId, SessionId, validate_artifact_location,
 };
@@ -19,16 +20,17 @@ use rusqlite::{
 };
 
 use super::schema::{
-    SESSION_COLUMNS, escape_like_prefix, fmt_ts, row_to_artifact, row_to_event, row_to_memory_hit,
-    row_to_metric, row_to_notification, row_to_one_shot, row_to_question, row_to_runtime,
-    row_to_session, sql_err,
+    SESSION_COLUMNS, escape_like_prefix, fmt_ts, parse_ts, row_to_artifact, row_to_event,
+    row_to_memory_hit, row_to_metric, row_to_notification, row_to_one_shot, row_to_question,
+    row_to_runtime, row_to_session, row_to_watchdog_state, sql_err,
 };
 use super::{
-    AgentRosterStats, FinishSessionUpdate, InterruptedSession, NewNotification, NewQuestion,
-    NewSession, OutcomeCircuitResult,
+    AgentRosterStats, FinishSessionUpdate, HealthDbCounts, InterruptedSession, NewNotification,
+    NewQuestion, NewSession, OutcomeCircuitResult,
 };
 
 const QUESTION_COLUMNS: &str = "id, session_id, agent_id, status, body, options_json, answer, external_id, created_at, answered_at";
+const NOTIFICATION_COLUMNS: &str = "id, session_id, agent_id, source, delivery_status, delivery_error, body, external_id, created_at";
 const RUNTIME_COLUMNS: &str = "agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at";
 const ONE_SHOT_COLUMNS: &str =
     "id, agent_id, routine_id, prompt_override, run_at, status, session_id, created_at";
@@ -987,12 +989,15 @@ pub(crate) fn create_notification(
 ) -> Result<NotificationRecord> {
     let created_at = Utc::now();
     conn.execute(
-        "INSERT INTO notifications (id, session_id, agent_id, body, external_id, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO notifications (id, session_id, agent_id, source, delivery_status, delivery_error, body, external_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             req.id.as_str(),
             req.session_id.as_ref().map(SessionId::as_str),
             req.agent_id.as_ref().map(AgentId::as_str),
+            req.source.as_str(),
+            req.delivery_status.as_str(),
+            req.delivery_error,
             req.body,
             req.external_id,
             fmt_ts(created_at),
@@ -1003,6 +1008,9 @@ pub(crate) fn create_notification(
         id: req.id,
         session_id: req.session_id,
         agent_id: req.agent_id,
+        source: req.source,
+        delivery_status: req.delivery_status,
+        delivery_error: req.delivery_error,
         body: req.body,
         external_id: req.external_id,
         created_at,
@@ -1015,15 +1023,42 @@ pub(crate) fn list_notifications_for_agent(
     limit: usize,
 ) -> Result<Vec<NotificationRecord>> {
     let lim = i64::try_from(limit.min(500)).unwrap_or(100);
-    query_list(
-        conn,
-        "SELECT id, session_id, agent_id, body, external_id, created_at
+    let sql = format!(
+        "SELECT {NOTIFICATION_COLUMNS}
          FROM (
-             SELECT id, session_id, agent_id, body, external_id, created_at
+             SELECT {NOTIFICATION_COLUMNS}
              FROM notifications WHERE agent_id = ?1 ORDER BY created_at DESC LIMIT ?2
          )
-         ORDER BY created_at ASC",
+         ORDER BY created_at ASC"
+    );
+    query_list(
+        conn,
+        &sql,
         params![agent_id.as_str(), lim],
+        row_to_notification,
+    )
+}
+
+pub(crate) fn list_notifications(
+    conn: &Connection,
+    agent_id: Option<&AgentId>,
+    since: Option<DateTime<Utc>>,
+    limit: usize,
+) -> Result<Vec<NotificationRecord>> {
+    let lim = i64::try_from(limit.min(500)).unwrap_or(100);
+    let since_str = since.map(fmt_ts);
+    let sql = format!(
+        "SELECT {NOTIFICATION_COLUMNS}
+         FROM notifications
+         WHERE (?1 IS NULL OR agent_id = ?1)
+           AND (?2 IS NULL OR created_at >= ?2)
+         ORDER BY created_at DESC
+         LIMIT ?3"
+    );
+    query_list(
+        conn,
+        &sql,
+        params![agent_id.map(AgentId::as_str), since_str, lim],
         row_to_notification,
     )
 }
@@ -1442,6 +1477,112 @@ pub(crate) fn set_telegram_offset(conn: &Connection, offset: i64) -> Result<()> 
     )
     .map_err(sql_err)?;
     Ok(())
+}
+
+// --- Watchdog state and lightweight health counters ---
+
+pub(crate) fn get_ops_watchdog_state(conn: &Connection) -> Result<Option<OpsWatchdogState>> {
+    conn.query_row(
+        "SELECT consecutive_alerts, last_alert_at, next_alert_at, last_reason, last_ok_at, updated_at
+         FROM ops_watchdog_state WHERE id = 1",
+        [],
+        |r| Ok(row_to_watchdog_state(r)),
+    )
+    .optional()
+    .map_err(sql_err)?
+    .transpose()
+}
+
+pub(crate) fn save_ops_watchdog_state(conn: &Connection, state: &OpsWatchdogState) -> Result<()> {
+    conn.execute(
+        "INSERT INTO ops_watchdog_state
+            (id, consecutive_alerts, last_alert_at, next_alert_at, last_reason, last_ok_at, updated_at)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET
+            consecutive_alerts = excluded.consecutive_alerts,
+            last_alert_at = excluded.last_alert_at,
+            next_alert_at = excluded.next_alert_at,
+            last_reason = excluded.last_reason,
+            last_ok_at = excluded.last_ok_at,
+            updated_at = excluded.updated_at",
+        params![
+            i64::from(state.consecutive_alerts),
+            state.last_alert_at.map(fmt_ts),
+            state.next_alert_at.map(fmt_ts),
+            state.last_reason,
+            state.last_ok_at.map(fmt_ts),
+            fmt_ts(state.updated_at),
+        ],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+const FAILED_NOTIFICATIONS_WINDOW_HOURS: i64 = 24;
+
+pub(crate) fn collect_health_counts(
+    conn: &Connection,
+    ops_agent_id: Option<&AgentId>,
+) -> Result<HealthDbCounts> {
+    let (running_sessions, parked_sessions) = count_sessions_by_status(conn)?;
+    let pending_questions = query_count(
+        conn,
+        "SELECT COUNT(*) FROM questions WHERE status = 'pending'",
+        [],
+    )?;
+    let tripped_circuits = query_count(
+        conn,
+        "SELECT COUNT(*) FROM schedule_runtime WHERE schedule_state = 'circuit_tripped'",
+        [],
+    )?;
+    let last_ops_completed_at = match ops_agent_id {
+        Some(id) => load_latest_completed_at(conn, id)?,
+        None => None,
+    };
+    let failed_since =
+        fmt_ts(Utc::now() - chrono::Duration::hours(FAILED_NOTIFICATIONS_WINDOW_HOURS));
+    let failed_notifications = query_count(
+        conn,
+        "SELECT COUNT(*) FROM notifications
+         WHERE delivery_status = 'failed'
+           AND created_at >= ?1",
+        params![failed_since],
+    )?;
+    let watchdog_state = get_ops_watchdog_state(conn)?;
+
+    Ok(HealthDbCounts {
+        running_sessions,
+        parked_sessions,
+        pending_questions,
+        tripped_circuits,
+        failed_notifications,
+        last_ops_completed_at,
+        watchdog_state,
+    })
+}
+
+fn query_count<P: Params>(conn: &Connection, sql: &str, params: P) -> Result<usize> {
+    let count: i64 = conn.query_row(sql, params, |r| r.get(0)).map_err(sql_err)?;
+    Ok(usize::try_from(count.max(0)).unwrap_or(0))
+}
+
+fn load_latest_completed_at(
+    conn: &Connection,
+    agent_id: &AgentId,
+) -> Result<Option<DateTime<Utc>>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT COALESCE(finished_at, created_at)
+             FROM sessions
+             WHERE agent_id = ?1 AND status = 'completed'
+             ORDER BY COALESCE(finished_at, created_at) DESC
+             LIMIT 1",
+            params![agent_id.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    raw.as_deref().map(parse_ts).transpose()
 }
 
 // --- Derived FTS5 search index ---

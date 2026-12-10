@@ -78,6 +78,8 @@ pub enum RoutineTemplate {
     InfraMonitor,
     #[strum(serialize = "retro", serialize = "retrospective")]
     Retro,
+    #[strum(serialize = "patrol", serialize = "watchdog", serialize = "health")]
+    Patrol,
 }
 
 /// Validate routine mutations against caller privileges and the parent agent's security bounds.
@@ -246,6 +248,32 @@ fn apply_routine_template(meta: &mut RoutineMeta, template: RoutineTemplate) -> 
              Identify recurring failures, timeouts, and guardrail outliers, and propose concrete\n\
              improvements to agent instructions or pre-checks."
         }
+        RoutineTemplate::Patrol => {
+            if meta.description.is_empty() {
+                "Scheduled fleet health check across all agents, sessions, and notifications"
+                    .clone_into(&mut meta.description);
+            }
+            if meta.schedule.is_none() {
+                meta.schedule = Some("0 */4 * * *".to_owned());
+            }
+            meta.delivery = Some(DeliveryPolicy::Report);
+            meta.notify = Some(NotifyPolicy::Quiet);
+            "Check fleet health across all agents, routines, and daemon subsystems.\n\n\
+             1. Inspect `fleet status --json`, `fleet doctor --json`,\n\
+                `fleet notifications --since 24h --json`, `fleet sessions --json`, and\n\
+                `fleet questions --pending --json`.\n\
+             2. Check `fleet notifications` first so you see what the daemon already reported\n\
+                deterministically—do not repeat raw alerts; add root cause, cross-agent correlation,\n\
+                or follow-up if an outbound delivery failed (`delivery_status: failed`).\n\
+             3. Take safe, reversible automatic actions when clearly warranted and tell the operator:\n\
+                - Pause a flapping or repeatedly broken routine (`fleet pause <agent:routine>`).\n\
+                - Schedule one delayed retry for an obvious transient error (`fleet schedule add`),\n\
+                  recording it in `fleet memory append --agent` so you never retry-loop.\n\
+             4. Always use `fleet ask` before unpausing circuit-tripped routines, changing guardrails,\n\
+                editing routine instructions, or cancelling live sessions.\n\
+             5. Stay quiet when everything is healthy; call `fleet notify` only for actionable\n\
+                findings or actions you took, and note open issues in memory to avoid repeat pings."
+        }
     }
 }
 
@@ -267,6 +295,7 @@ mod tests {
             "perf-monitor",
             "infra-monitor",
             "retro",
+            "patrol",
         ] {
             let tpl = RoutineTemplate::from_str(raw).unwrap();
             let id = RoutineId::new(raw).unwrap();

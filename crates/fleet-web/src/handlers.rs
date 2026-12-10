@@ -12,11 +12,11 @@ use fleet_api::{
     ArtifactsListResponse, AskRequest, AskResponse, AuthNonceResponse, CancelScheduleResponse,
     ConversationSessionDto, CreateAgentRequest, CreateRoutineRequest, DoctorCheckItem,
     DoctorResponse, HealthResponse, MemoryFileResponse, MemoryListResponse, MemorySearchResponse,
-    MetricsListResponse, NotificationDto, NotifyRequest, QuestionDto, RateSessionRequest,
-    RawLogResponse, RecordMetricRequest, ResumeSessionRequest, RoutineSourceResponse,
-    RoutineSummaryDto, SchedulesListResponse, SendMessageRequest, SendMessageResponse,
-    SessionDetailResponse, SessionEventDto, SessionSummaryDto, TriggerAgentRequest,
-    UpdateAgentSourceRequest, UpdateRoutineSourceRequest, WriteMemoryRequest,
+    MetricsListResponse, NotificationDto, NotificationsListResponse, NotifyRequest, QuestionDto,
+    RateSessionRequest, RawLogResponse, RecordMetricRequest, ResumeSessionRequest,
+    RoutineSourceResponse, RoutineSummaryDto, SchedulesListResponse, SendMessageRequest,
+    SendMessageResponse, SessionDetailResponse, SessionEventDto, SessionSummaryDto,
+    TriggerAgentRequest, UpdateAgentSourceRequest, UpdateRoutineSourceRequest, WriteMemoryRequest,
 };
 use fleet_core::agent::{CalibrationSuggestion, PauseAction};
 use fleet_core::caller::Caller;
@@ -63,7 +63,11 @@ pub async fn deprecated_sse_gone() -> impl IntoResponse {
     )
 }
 
-pub async fn api_health(State(svc): State<Arc<FleetService>>) -> ApiResult<Json<HealthResponse>> {
+pub async fn api_health(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+) -> ApiResult<Json<HealthResponse>> {
+    caller.require_dispatch()?;
     let summary = svc.health_summary().await?;
     let cfg = svc.config();
     let port = svc.paths().effective_port(&cfg);
@@ -75,6 +79,14 @@ pub async fn api_health(State(svc): State<Arc<FleetService>>) -> ApiResult<Json<
         running_sessions: summary.running_sessions,
         parked_sessions: summary.parked_sessions,
         pending_questions: summary.pending_questions,
+        started_at: Some(summary.started_at),
+        uptime_secs: summary.uptime_secs,
+        interrupted_on_boot: summary.interrupted_on_boot,
+        tripped_circuits: summary.tripped_circuits,
+        failed_notifications: summary.failed_notifications,
+        telegram: summary.telegram,
+        scheduler: summary.scheduler,
+        ops_watchdog: summary.ops_watchdog,
     }))
 }
 
@@ -90,57 +102,45 @@ pub async fn api_doctor(
     State(svc): State<Arc<FleetService>>,
     Extension(caller): Extension<Caller>,
 ) -> ApiResult<Json<DoctorResponse>> {
-    caller.require_operator()?;
-    let cfg = svc.config();
-    let daemon_path = cfg
-        .daemon_path
-        .clone()
-        .or_else(|| std::env::var("PATH").ok())
-        .unwrap_or_default();
-    let path_clone = daemon_path.clone();
-    let checks = tokio::task::spawn_blocking(move || run_doctor_checks_sync(&path_clone))
-        .await
-        .map_err(|e| ApiError(FleetError::Internal(format!("doctor task failed: {e}"))))?;
+    let (path, checks) = svc.run_doctor_checks(&caller).await?;
     Ok(Json(DoctorResponse {
-        path: daemon_path,
-        checks,
+        path,
+        checks: checks
+            .into_iter()
+            .map(|c| DoctorCheckItem {
+                name: c.name,
+                ok: c.ok,
+                detail: c.detail,
+            })
+            .collect(),
     }))
 }
 
-fn run_doctor_checks_sync(path_env: &str) -> Vec<DoctorCheckItem> {
-    let mut checks = Vec::new();
-    for bin in ["claude", "codex", "agy", "git"] {
-        let found = find_in_path(bin, path_env);
-        checks.push(DoctorCheckItem {
-            name: format!("harness:{bin}"),
-            ok: found.is_some(),
-            detail: found.map_or_else(
-                || "not found on daemon PATH".to_owned(),
-                |p| p.display().to_string(),
-            ),
-        });
-    }
-    let hallpass = std::path::Path::new("/opt/hallpass/bin/hallpass");
-    checks.push(DoctorCheckItem {
-        name: "hallpass".to_owned(),
-        ok: hallpass.is_file(),
-        detail: if hallpass.is_file() {
-            hallpass.display().to_string()
-        } else {
-            "not installed (optional)".to_owned()
-        },
-    });
-    checks
+#[derive(Debug, Deserialize)]
+pub struct NotificationsQuery {
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default = "default_notifications_limit")]
+    pub limit: usize,
 }
 
-fn find_in_path(bin: &str, path_env: &str) -> Option<std::path::PathBuf> {
-    for dir in std::env::split_paths(path_env) {
-        let candidate = dir.join(bin);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+const fn default_notifications_limit() -> usize {
+    50
+}
+
+pub async fn api_list_notifications(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<NotificationsQuery>,
+) -> ApiResult<Json<NotificationsListResponse>> {
+    let agent = q.agent.map(AgentId::new).transpose()?;
+    let since = fleet_core::health::parse_optional_rfc3339(q.since.as_deref())?;
+    let rows = svc
+        .list_notifications(&caller, agent, since, q.limit)
+        .await?;
+    Ok(Json(rows.iter().map(NotificationDto::from).collect()))
 }
 
 // --- Agents ---

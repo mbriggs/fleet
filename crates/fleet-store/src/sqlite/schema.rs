@@ -5,19 +5,20 @@ use fleet_core::agent::{
     HandoffMode, HarnessKind, ResolvedWorkspaceMode, RuntimeState, ScheduleState,
 };
 use fleet_core::error::{FleetError, Result};
+use fleet_core::health::OpsWatchdogState;
 use fleet_core::ids::{
     AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, RoutineId, SessionId,
 };
 use fleet_core::message::{
-    ArtifactRecord, MetricPoint, NotificationRecord, OneShotSchedule, OneShotStatus,
-    QuestionRecord, QuestionStatus,
+    ArtifactRecord, DeliveryStatus, MetricPoint, NotificationRecord, NotificationSource,
+    OneShotSchedule, OneShotStatus, QuestionRecord, QuestionStatus,
 };
 use fleet_core::session::{
     ExecutionSnapshot, SessionEvent, SessionEventKind, SessionRecord, SessionStatus, TriggerKind,
 };
 use rusqlite::{Connection, Row};
 
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub(crate) const SCHEMA_VERSION: i64 = 6;
 
 pub(crate) const SCHEMA_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS sessions (
@@ -90,6 +91,9 @@ CREATE TABLE IF NOT EXISTS notifications (
     id TEXT PRIMARY KEY,
     session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
     agent_id TEXT,
+    source TEXT NOT NULL DEFAULT 'agent',
+    delivery_status TEXT NOT NULL DEFAULT 'local_only',
+    delivery_error TEXT,
     body TEXT NOT NULL,
     external_id TEXT,
     created_at TEXT NOT NULL
@@ -97,6 +101,7 @@ CREATE TABLE IF NOT EXISTS notifications (
 
 CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_agent_created ON notifications(agent_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_delivery_created ON notifications(delivery_status, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS metrics (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -150,6 +155,16 @@ CREATE TABLE IF NOT EXISTS schedule_runtime (
 CREATE TABLE IF NOT EXISTS telegram_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     last_update_id INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS ops_watchdog_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    consecutive_alerts INTEGER NOT NULL DEFAULT 0,
+    last_alert_at TEXT,
+    next_alert_at TEXT,
+    last_reason TEXT,
+    last_ok_at TEXT,
+    updated_at TEXT NOT NULL
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
@@ -237,6 +252,44 @@ fn apply_migration_step(conn: &mut Connection, from_version: i64) -> Result<()> 
                 .map_err(sql_err)?;
             }
         }
+        5 => {
+            add_column_if_missing(
+                &tx,
+                "notifications",
+                "source",
+                "TEXT NOT NULL DEFAULT 'agent'",
+            )?;
+            let added_delivery_status = add_column_if_missing(
+                &tx,
+                "notifications",
+                "delivery_status",
+                "TEXT NOT NULL DEFAULT 'local_only'",
+            )?;
+            add_column_if_missing(&tx, "notifications", "delivery_error", "TEXT")?;
+            if added_delivery_status {
+                tx.execute(
+                    "UPDATE notifications
+                     SET delivery_status = 'delivered'
+                     WHERE external_id IS NOT NULL AND TRIM(external_id) != ''",
+                    [],
+                )
+                .map_err(sql_err)?;
+            }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_notifications_delivery_created
+                     ON notifications(delivery_status, created_at DESC);
+                 CREATE TABLE IF NOT EXISTS ops_watchdog_state (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     consecutive_alerts INTEGER NOT NULL DEFAULT 0,
+                     last_alert_at TEXT,
+                     next_alert_at TEXT,
+                     last_reason TEXT,
+                     last_ok_at TEXT,
+                     updated_at TEXT NOT NULL
+                 );",
+            )
+            .map_err(sql_err)?;
+        }
         other => {
             return Err(FleetError::Store(format!(
                 "no migration path from schema version {other} to {SCHEMA_VERSION}"
@@ -254,7 +307,7 @@ fn add_column_if_missing(
     table: &str,
     column: &str,
     col_type: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let mut stmt = tx
         .prepare(&format!("PRAGMA table_info({table})"))
         .map_err(sql_err)?;
@@ -269,8 +322,9 @@ fn add_column_if_missing(
             [],
         )
         .map_err(sql_err)?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Fixed-width UTC RFC3339 timestamp with millisecond precision for monotonic SQLite ordering.
@@ -538,6 +592,11 @@ pub(crate) fn row_to_question(row: &Row<'_>) -> Result<QuestionRecord> {
 }
 
 pub(crate) fn row_to_notification(row: &Row<'_>) -> Result<NotificationRecord> {
+    let source = NotificationSource::from_str(&row.get::<_, String>("source").map_err(sql_err)?)
+        .unwrap_or(NotificationSource::Agent);
+    let delivery_status =
+        DeliveryStatus::from_str(&row.get::<_, String>("delivery_status").map_err(sql_err)?)
+            .unwrap_or(DeliveryStatus::LocalOnly);
     Ok(NotificationRecord {
         id: NotificationId::parse(row.get::<_, String>("id").map_err(sql_err)?)?,
         session_id: row
@@ -550,9 +609,45 @@ pub(crate) fn row_to_notification(row: &Row<'_>) -> Result<NotificationRecord> {
             .map_err(sql_err)?
             .map(AgentId::new)
             .transpose()?,
+        source,
+        delivery_status,
+        delivery_error: row.get("delivery_error").map_err(sql_err)?,
         body: row.get("body").map_err(sql_err)?,
         external_id: row.get("external_id").map_err(sql_err)?,
         created_at: parse_ts(&row.get::<_, String>("created_at").map_err(sql_err)?)?,
+    })
+}
+
+pub(crate) fn row_to_watchdog_state(row: &Row<'_>) -> Result<OpsWatchdogState> {
+    let consecutive_alerts = u32::try_from(
+        row.get::<_, i64>("consecutive_alerts")
+            .map_err(sql_err)?
+            .max(0),
+    )
+    .unwrap_or(u32::MAX);
+    let last_alert_at = row
+        .get::<_, Option<String>>("last_alert_at")
+        .map_err(sql_err)?
+        .map(|s| parse_ts(&s))
+        .transpose()?;
+    let next_alert_at = row
+        .get::<_, Option<String>>("next_alert_at")
+        .map_err(sql_err)?
+        .map(|s| parse_ts(&s))
+        .transpose()?;
+    let last_ok_at = row
+        .get::<_, Option<String>>("last_ok_at")
+        .map_err(sql_err)?
+        .map(|s| parse_ts(&s))
+        .transpose()?;
+    let updated_at = parse_ts(&row.get::<_, String>("updated_at").map_err(sql_err)?)?;
+    Ok(OpsWatchdogState {
+        consecutive_alerts,
+        last_alert_at,
+        next_alert_at,
+        last_reason: row.get("last_reason").map_err(sql_err)?,
+        last_ok_at,
+        updated_at,
     })
 }
 

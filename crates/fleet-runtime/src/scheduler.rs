@@ -12,22 +12,18 @@ use fleet_core::session::TriggerKind;
 use crate::FleetService;
 
 const TICK_INTERVAL: Duration = Duration::from_secs(5);
+const WATCHDOG_INTERVAL: Duration = Duration::from_secs(60);
 const LANE_PRUNE_INTERVAL: Duration = Duration::from_mins(15);
 
-/// Background scheduler loop driving routine crons, one-shot schedules, and merged-lane pruning.
+/// Background scheduler loop driving routine crons, one-shot schedules, `ops` watchdog, and merged-lane pruning.
 pub async fn run_scheduler_loop(service: Arc<FleetService>) {
     let boot_time = Utc::now();
     let mut last_prune = Instant::now();
+    let mut last_watchdog = Instant::now();
     let shutdown = service.shutdown_token();
 
     loop {
-        if let Err(err) = tick_once(&service, boot_time).await {
-            tracing::warn!(error = %err, "scheduler tick error");
-        }
-        if last_prune.elapsed() >= LANE_PRUNE_INTERVAL {
-            prune_known_lane_repos(&service).await;
-            last_prune = Instant::now();
-        }
+        run_scheduler_iteration(&service, boot_time, &mut last_watchdog, &mut last_prune).await;
         tokio::select! {
             () = shutdown.cancelled() => {
                 tracing::info!("scheduler shutting down");
@@ -38,13 +34,40 @@ pub async fn run_scheduler_loop(service: Arc<FleetService>) {
     }
 }
 
+async fn run_scheduler_iteration(
+    service: &Arc<FleetService>,
+    boot_time: DateTime<Utc>,
+    last_watchdog: &mut Instant,
+    last_prune: &mut Instant,
+) {
+    match tick_once(service, boot_time).await {
+        Ok(()) => service.report_scheduler_tick_ok(),
+        Err(err) => {
+            tracing::warn!(error = %err, "scheduler tick error");
+            service.report_scheduler_tick_error(&err.to_string());
+        }
+    }
+    if last_watchdog.elapsed() >= WATCHDOG_INTERVAL {
+        if let Err(err) = service.evaluate_ops_watchdog_at(Utc::now()).await {
+            tracing::warn!(error = %err, "ops watchdog evaluation failed");
+        }
+        *last_watchdog = Instant::now();
+    }
+    if last_prune.elapsed() >= LANE_PRUNE_INTERVAL {
+        prune_known_lane_repos(service).await;
+        *last_prune = Instant::now();
+    }
+}
+
 async fn tick_once(
     service: &Arc<FleetService>,
     boot_time: DateTime<Utc>,
 ) -> fleet_core::error::Result<()> {
     let now = Utc::now();
+    let mut first_error: Option<FleetError> = None;
     if let Err(err) = fire_due_one_shots(service, now).await {
         tracing::warn!(error = %err, "one-shot scheduling pass failed");
+        first_error.get_or_insert(err);
     }
     for agent in service.agents.list().await? {
         if agent.routines.is_empty() {
@@ -55,6 +78,7 @@ async fn tick_once(
             Ok(rt) => rt,
             Err(err) => {
                 tracing::warn!(agent = %agent.meta.name, error = %err, "failed to load agent runtime");
+                first_error.get_or_insert(err);
                 continue;
             }
         };
@@ -70,10 +94,11 @@ async fn tick_once(
                     error = %err,
                     "failed evaluating cron schedule for routine"
                 );
+                first_error.get_or_insert(err);
             }
         }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 async fn fire_due_one_shots(
@@ -292,7 +317,9 @@ mod tests {
             .await
             .unwrap();
 
-        tick_once(&svc, Utc::now()).await.unwrap();
+        let mut last_wd = Instant::now();
+        let mut last_prune = Instant::now();
+        run_scheduler_iteration(&svc, Utc::now(), &mut last_wd, &mut last_prune).await;
 
         let active_sessions = svc.list_sessions(Some(active), 10).await.unwrap();
         let paused_sessions = svc.list_sessions(Some(paused.clone()), 10).await.unwrap();

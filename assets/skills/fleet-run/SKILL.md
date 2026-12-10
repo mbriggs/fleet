@@ -34,3 +34,11 @@ When `FLEET_RUN_ID` is set, the CLI automatically connects to `agent.sock` using
 - Record numeric telemetry for dashboard charts (`fleet metric record <name> <value> [--unit <unit>]`).
 - Register PR URLs or generated reports (`fleet artifact add pr "<title>" "<url>"`).
 - Apply relevant global skills installed in your user skills directory (`ketchup` for end-of-run reports, `decisions` for `design` back-and-forth alignment, `standards-*`, `testing`, `debugging`, `prove-it-works`).
+
+## Observe the fleet (`ops`)
+
+When running as `ops` (`dispatch_agents` capability), you can inspect fleet-wide health:
+
+- `fleet status --json` inspects uptime, Telegram and scheduler state, tripped circuits, failed notification deliveries, and `ops` watchdog status.
+- `fleet doctor --json` checks daemon PATH, harnesses, repo directories, Telegram health, and missing declared secrets.
+- `fleet notifications [--since 24h] [--agent <name>] [--json]` lists notifications already sent (with `source` and `delivery_status`) so you don't repeat deterministic daemon alerts and can spot failed outbound deliveries.

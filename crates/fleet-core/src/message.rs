@@ -50,12 +50,80 @@ pub struct QuestionRecord {
     pub answered_at: Option<DateTime<Utc>>,
 }
 
+/// Who originated a notification (distinguishes deterministic daemon alerts from agent prose).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    Display,
+    EnumString,
+    IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case", ascii_case_insensitive)]
+pub enum NotificationSource {
+    #[default]
+    Agent,
+    Daemon,
+    Watchdog,
+}
+
+impl NotificationSource {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
+/// Outbound delivery outcome for a notification.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    Display,
+    EnumString,
+    IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case", ascii_case_insensitive)]
+pub enum DeliveryStatus {
+    Delivered,
+    Failed,
+    #[default]
+    LocalOnly,
+}
+
+impl DeliveryStatus {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
 /// Immutable fire-and-forget notification emitted via `fleet notify` or failure alerts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationRecord {
     pub id: NotificationId,
     pub session_id: Option<SessionId>,
     pub agent_id: Option<AgentId>,
+    #[serde(default)]
+    pub source: NotificationSource,
+    #[serde(default)]
+    pub delivery_status: DeliveryStatus,
+    #[serde(default)]
+    pub delivery_error: Option<String>,
     pub body: String,
     pub external_id: Option<String>,
     pub created_at: DateTime<Utc>,

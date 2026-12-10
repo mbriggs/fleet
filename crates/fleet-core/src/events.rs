@@ -4,12 +4,13 @@ use crate::ids::{AgentId, QuestionId, SessionId};
 use crate::message::{MetricPoint, NotificationRecord, QuestionRecord};
 use crate::session::{SessionEventKind, SessionStatus};
 
-/// Scope of a broadcast structural change (roster or memory files).
+/// Scope of a broadcast structural change (roster, memory files, or subsystem health).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeScope {
     Agents,
     Memory,
+    Health,
 }
 
 /// Domain events emitted by `FleetService` and forwarded to WebSocket clients / channels.

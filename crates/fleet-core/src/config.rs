@@ -182,6 +182,9 @@ pub struct FleetConfig {
     /// Telegram bot configuration.
     #[serde(default)]
     pub telegram: TelegramConfig,
+    /// Deterministic `ops` check-in watchdog configuration.
+    #[serde(default)]
+    pub watchdog: WatchdogConfig,
 }
 
 fn default_bind_host() -> String {
@@ -209,6 +212,7 @@ impl Default for FleetConfig {
             conversation_idle_minutes: default_conversation_idle_mins(),
             macos_notifications: false,
             telegram: TelegramConfig::default(),
+            watchdog: WatchdogConfig::default(),
         }
     }
 }
@@ -292,6 +296,49 @@ impl Default for TelegramConfig {
             user_id_secret: None,
             token_secret: default_telegram_token_secret(),
             api_base_url: None,
+        }
+    }
+}
+
+/// Deterministic exponential-backoff watchdog for the `ops` agent's check-in schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchdogConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Maximum silence (seconds) before `ops` is considered overdue for a check-in.
+    #[serde(default = "default_watchdog_max_silence_secs")]
+    pub max_silence_secs: u64,
+    /// Initial backoff delay (seconds) between repeated watchdog alerts.
+    #[serde(default = "default_watchdog_base_backoff_secs")]
+    pub base_backoff_secs: u64,
+    /// Maximum backoff delay (seconds) between repeated watchdog alerts.
+    #[serde(default = "default_watchdog_max_backoff_secs")]
+    pub max_backoff_secs: u64,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_watchdog_max_silence_secs() -> u64 {
+    crate::health::DEFAULT_WATCHDOG_MAX_SILENCE_SECS
+}
+
+const fn default_watchdog_base_backoff_secs() -> u64 {
+    crate::health::DEFAULT_WATCHDOG_BASE_BACKOFF_SECS
+}
+
+const fn default_watchdog_max_backoff_secs() -> u64 {
+    crate::health::DEFAULT_WATCHDOG_MAX_BACKOFF_SECS
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_silence_secs: default_watchdog_max_silence_secs(),
+            base_backoff_secs: default_watchdog_base_backoff_secs(),
+            max_backoff_secs: default_watchdog_max_backoff_secs(),
         }
     }
 }

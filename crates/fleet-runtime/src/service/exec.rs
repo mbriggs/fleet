@@ -17,6 +17,7 @@ use fleet_core::events::DomainEvent;
 use fleet_core::ids::{
     AgentId, QuestionId, RelMemoryPath, RoutineId, SessionId, is_dangerous_env_key,
 };
+use fleet_core::message::NotificationSource;
 use fleet_core::session::{
     ExecutionSnapshot, SessionEventKind, SessionRecord, SessionStatus, TriggerKind, UsageDelta,
 };
@@ -195,6 +196,85 @@ impl FleetService {
             .await;
         self.maybe_resume_queued_answer(&session.id, final_status, queued_answer)
             .await;
+    }
+
+    async fn run_pre_check(
+        &self,
+        session: &SessionRecord,
+        pre_cmd: &str,
+        repo_path: Option<&Path>,
+        token: &str,
+        cfg: &FleetConfig,
+        control_rx: &mut watch::Receiver<ControlSignal>,
+    ) -> Result<bool> {
+        let check_dir = repo_path.unwrap_or(self.paths.home.as_path());
+        let mut check_env = self
+            .build_session_env(
+                &session.id,
+                &session.agent_id,
+                token,
+                &session.snapshot,
+                None,
+                cfg,
+            )
+            .await?;
+        strip_agent_credentials(&mut check_env);
+        let check_res = run_shell_check(
+            pre_cmd,
+            check_dir,
+            &check_env,
+            Duration::from_secs(120),
+            control_rx,
+            Some(self.make_pgid_callback(&session.id, PgidPersistence::MemoryOnly)),
+        )
+        .await;
+        self.clear_active_pgid(&session.id);
+        let outcome = check_res?;
+        let _ = self
+            .db
+            .append_event(
+                session.id.clone(),
+                SessionEventKind::PreCheck {
+                    output: outcome.output.clone(),
+                },
+            )
+            .await;
+        if outcome.timed_out {
+            return Err(FleetError::Internal(
+                "pre_check timed out after 120s".to_owned(),
+            ));
+        }
+        if outcome.exit_code != 0 {
+            let code = outcome.exit_code;
+            let summary = if outcome.output.is_empty() {
+                format!("pre_check exited with {code}; skipped")
+            } else {
+                format!("pre_check exited with {code}: {}", outcome.output)
+            };
+            self.db
+                .finish_session(
+                    session.id.clone(),
+                    FinishSessionUpdate {
+                        status: SessionStatus::Skipped,
+                        native_session_id: None,
+                        summary: Some(summary),
+                        error: None,
+                        exit_code: Some(code),
+                        usage_delta: UsageDelta::default(),
+                        duration_ms: 0,
+                        post_check_passed: None,
+                        pr_url: None,
+                    },
+                )
+                .await?;
+            self.emit(DomainEvent::SessionUpdated {
+                session_id: session.id.clone(),
+                agent_id: session.agent_id.clone(),
+                status: SessionStatus::Skipped,
+            });
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     async fn wait_for_queue_cancellable(
@@ -384,68 +464,19 @@ impl FleetService {
         let _ = state_tx.send(SessionStatus::Preparing);
 
         // 1. Optional cancellable deterministic pre_check before allocating a worktree lane.
-        //    Strip Fleet agent credentials from shell checks and track PGID against admin.sock.
-        if let Some(pre_cmd) = &snap.pre_check {
-            let check_dir = repo_path.as_deref().unwrap_or(self.paths.home.as_path());
-            let mut check_env = self
-                .build_session_env(&session.id, &session.agent_id, &token, snap, None, &cfg)
-                .await?;
-            strip_agent_credentials(&mut check_env);
-            let check_res = run_shell_check(
-                pre_cmd,
-                check_dir,
-                &check_env,
-                Duration::from_secs(120),
-                &mut control_rx,
-                Some(self.make_pgid_callback(&session.id, PgidPersistence::MemoryOnly)),
-            )
-            .await;
-            self.clear_active_pgid(&session.id);
-            let outcome = check_res?;
-            let _ = self
-                .db
-                .append_event(
-                    session.id.clone(),
-                    SessionEventKind::PreCheck {
-                        output: outcome.output.clone(),
-                    },
+        if let Some(pre_cmd) = &snap.pre_check
+            && !self
+                .run_pre_check(
+                    session,
+                    pre_cmd,
+                    repo_path.as_deref(),
+                    &token,
+                    &cfg,
+                    &mut control_rx,
                 )
-                .await;
-            if outcome.timed_out {
-                return Err(FleetError::Internal(
-                    "pre_check timed out after 120s".to_owned(),
-                ));
-            }
-            if outcome.exit_code != 0 {
-                let code = outcome.exit_code;
-                let summary = if outcome.output.is_empty() {
-                    format!("pre_check exited with {code}; skipped")
-                } else {
-                    format!("pre_check exited with {code}: {}", outcome.output)
-                };
-                self.db
-                    .finish_session(
-                        session.id.clone(),
-                        FinishSessionUpdate {
-                            status: SessionStatus::Skipped,
-                            native_session_id: None,
-                            summary: Some(summary),
-                            error: None,
-                            exit_code: Some(code),
-                            usage_delta: UsageDelta::default(),
-                            duration_ms: 0,
-                            post_check_passed: None,
-                            pr_url: None,
-                        },
-                    )
-                    .await?;
-                self.emit(DomainEvent::SessionUpdated {
-                    session_id: session.id.clone(),
-                    agent_id: session.agent_id.clone(),
-                    status: SessionStatus::Skipped,
-                });
-                return Ok(SessionStatus::Skipped);
-            }
+                .await?
+        {
+            return Ok(SessionStatus::Skipped);
         }
 
         // 2. Acquire workspace lease (lane / main lock / readonly).
@@ -1190,7 +1221,12 @@ impl FleetService {
                 error.unwrap_or("unknown")
             );
             let _ = self
-                .send_notification_internal(Some(session_id.clone()), Some(agent_id.clone()), &msg)
+                .send_notification_internal(
+                    Some(session_id.clone()),
+                    Some(agent_id.clone()),
+                    NotificationSource::Daemon,
+                    &msg,
+                )
                 .await;
         }
     }
@@ -1214,6 +1250,7 @@ impl FleetService {
                     .send_notification_internal(
                         Some(session_id.clone()),
                         Some(agent_id.clone()),
+                        NotificationSource::Daemon,
                         text.trim(),
                     )
                     .await;
@@ -1224,6 +1261,7 @@ impl FleetService {
                     .send_notification_internal(
                         Some(session_id.clone()),
                         Some(agent_id.clone()),
+                        NotificationSource::Daemon,
                         &format!("Session failed ({status}): {detail}"),
                     )
                     .await;
@@ -1391,16 +1429,28 @@ impl FleetService {
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|s| &s.agent.meta.name != agent_id)
-                .map(|s| FleetAgentBriefingItem {
-                    name: s.agent.meta.name,
-                    kind: s.kind,
-                    repo: s.agent.meta.repo,
-                    routines: s
+                .map(|s| {
+                    let tripped_routines = s
                         .routines
-                        .into_iter()
-                        .map(|r| r.routine.meta.name)
-                        .collect(),
-                    running_sessions: s.running,
+                        .iter()
+                        .filter(|r| r.runtime.schedule_state.is_circuit_tripped())
+                        .count()
+                        + usize::from(s.runtime.schedule_state.is_circuit_tripped());
+                    FleetAgentBriefingItem {
+                        name: s.agent.meta.name,
+                        kind: s.kind,
+                        repo: s.agent.meta.repo,
+                        routines: s
+                            .routines
+                            .into_iter()
+                            .map(|r| r.routine.meta.name)
+                            .collect(),
+                        running_sessions: s.running,
+                        paused: s.runtime.schedule_state.is_paused(),
+                        tripped_routines,
+                        pending_questions: s.waiting,
+                        last_status: s.last_status,
+                    }
                 })
                 .collect()
         } else {
@@ -1449,6 +1499,30 @@ impl FleetService {
         )
     }
 
+    async fn inject_session_secrets(
+        &self,
+        agent_id: &AgentId,
+        snap: &ExecutionSnapshot,
+        cfg: &FleetConfig,
+        env: &mut BTreeMap<String, String>,
+    ) -> Result<()> {
+        if snap.secrets.is_empty() {
+            return Ok(());
+        }
+        let secrets = SecretsStore::load(&self.paths.secrets_file).await?;
+        let resolved = secrets
+            .resolve_many(&snap.secrets, cfg.daemon_path.as_deref())
+            .await?;
+        for key in &snap.secrets {
+            if let Some(val) = resolved.get(key.as_str()) {
+                env.insert(key.as_str().to_owned(), val.clone());
+            } else {
+                tracing::warn!(agent = %agent_id, secret = %key, "declared secret missing from secrets.toml");
+            }
+        }
+        Ok(())
+    }
+
     async fn build_session_env(
         &self,
         session_id: &SessionId,
@@ -1472,19 +1546,8 @@ impl FleetService {
             }
         }
 
-        if !snap.secrets.is_empty() {
-            let secrets = SecretsStore::load(&self.paths.secrets_file).await?;
-            let resolved = secrets
-                .resolve_many(&snap.secrets, cfg.daemon_path.as_deref())
-                .await?;
-            for key in &snap.secrets {
-                if let Some(val) = resolved.get(key.as_str()) {
-                    env.insert(key.as_str().to_owned(), val.clone());
-                } else {
-                    tracing::warn!(agent = %agent_id, secret = %key, "declared secret missing from secrets.toml");
-                }
-            }
-        }
+        self.inject_session_secrets(agent_id, snap, cfg, &mut env)
+            .await?;
 
         // Scrub operator IPC/home overrides that may have come from `worktree.env` or `snap.env`.
         for key in [
