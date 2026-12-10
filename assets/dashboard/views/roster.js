@@ -272,6 +272,21 @@ export async function answerQuestion(id, answer) {
 export function boardAnnouncement() {
   const p = state.pending.length;
   if (p) return { tone: 'needs', text: `${p} ${plural(p, 'agent is', 'agents are')} holding for your call`, detail: '' };
+  const h = state.health;
+  if (h?.ops_watchdog?.consecutive_alerts > 0) {
+    return {
+      tone: 'failed',
+      text: `Ops watchdog alert #${h.ops_watchdog.consecutive_alerts}`,
+      detail: h.ops_watchdog.last_reason || 'ops check-in overdue',
+    };
+  }
+  if (h?.telegram?.state === 'degraded') {
+    return {
+      tone: 'failed',
+      text: 'Telegram bridge degraded',
+      detail: h.telegram.last_error || '',
+    };
+  }
   const broken = state.agents.filter((a) => a.circuit_tripped || a.last_status === 'failed' || a.last_status === 'timed_out');
   if (broken.length) {
     const a = broken[0];
@@ -279,6 +294,13 @@ export function boardAnnouncement() {
       tone: 'failed',
       text: broken.length === 1 ? `${a.name} failed its last session` : `${broken.length} agents failed their last session`,
       detail: a.last_activity_at ? fmtWhen(a.last_activity_at) : '',
+    };
+  }
+  if (h?.failed_notifications > 0) {
+    return {
+      tone: 'failed',
+      text: `${h.failed_notifications} outbound ${plural(h.failed_notifications, 'notification', 'notifications')} failed to deliver`,
+      detail: '',
     };
   }
   const working = state.agents.filter((a) => a.running > 0).length;
@@ -329,6 +351,7 @@ export async function refreshRoster() {
   ]);
   state.agents = agents;
   state.pending = pending;
+  state.health = health;
   $('versionLabel').textContent = `v${health.version}`;
   rebuildPlateMap();
   updateTopbarCounts();

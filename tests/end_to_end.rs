@@ -436,11 +436,31 @@ async fn cli_execute_round_trips_commands_over_admin_socket() {
         CliOutcome::RunDaemon
     );
 
-    // Status + doctor check against live daemon.
+    // Status, notifications, and doctor checks against live daemon.
     assert_eq!(
         execute(Commands::Status { json: true }, paths)
             .await
             .unwrap(),
+        CliOutcome::Exit(0)
+    );
+    assert_eq!(
+        execute(Commands::Status { json: false }, paths)
+            .await
+            .unwrap(),
+        CliOutcome::Exit(0)
+    );
+    assert_eq!(
+        execute(
+            Commands::Notifications {
+                agent: None,
+                since: Some("24h".to_owned()),
+                limit: 10,
+                json: false,
+            },
+            paths,
+        )
+        .await
+        .unwrap(),
         CliOutcome::Exit(0)
     );
     let _ = execute(
@@ -1677,6 +1697,153 @@ async fn e2e_security_invariants_daily_memory_nonce_exchange_and_headers() {
         .await
         .unwrap();
     assert_eq!(replay.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn ops_session_and_cli_self_observability_end_to_end() {
+    let daemon = TestDaemon::start().await;
+    let bin = env!("CARGO_BIN_EXE_fleet");
+
+    let ops_id = AgentId::new("ops").unwrap();
+    daemon
+        .service
+        .create_agent(
+            &Caller::Operator,
+            CreateAgentInput {
+                name: ops_id.clone(),
+                template: AgentTemplate::Ops,
+                harness: Some(HarnessKind::Script),
+                repo: None,
+                description: None,
+                workspace: None,
+                delivery: None,
+                post_check: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let worker_id = AgentId::new("worker").unwrap();
+    daemon
+        .service
+        .create_agent(
+            &Caller::Operator,
+            CreateAgentInput {
+                name: worker_id.clone(),
+                template: AgentTemplate::Workspace,
+                harness: Some(HarnessKind::Script),
+                repo: None,
+                description: None,
+                workspace: None,
+                delivery: None,
+                post_check: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Regular workspace agent MUST be forbidden from fleet-wide status/doctor endpoints.
+    let worker_md = format!(
+        r#"---
+name: worker
+description: Worker scope test
+harness: script
+workspace: readonly
+delivery: report
+---
+set -eu
+if "{bin}" status --json >/dev/null 2>&1; then exit 11; fi
+echo "FLEET_SUMMARY=worker-scoped-ok"
+"#
+    );
+    daemon
+        .service
+        .update_agent_source(&Caller::Operator, &worker_id, &worker_md)
+        .await
+        .unwrap();
+    let ws = daemon
+        .service
+        .trigger_agent(&Caller::Operator, &worker_id, TriggerKind::Manual, None)
+        .await
+        .unwrap();
+    let wd = daemon.service.wait_for_session(&ws.id).await.unwrap();
+    assert_eq!(wd.status, SessionStatus::Completed);
+    assert_eq!(wd.summary.as_deref(), Some("worker-scoped-ok"));
+
+    // Trigger a deterministic daemon failure alert, then verify `ops` can read status, doctor,
+    // and the deterministic notification over `agent.sock`.
+    let fail_md = r"---
+name: worker
+description: Worker failure test
+harness: script
+workspace: readonly
+delivery: report
+notify: quiet
+---
+exit 2
+";
+    daemon
+        .service
+        .update_agent_source(&Caller::Operator, &worker_id, fail_md)
+        .await
+        .unwrap();
+    let fail_s = daemon
+        .service
+        .trigger_agent(&Caller::Operator, &worker_id, TriggerKind::Manual, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        daemon
+            .service
+            .wait_for_session(&fail_s.id)
+            .await
+            .unwrap()
+            .status,
+        SessionStatus::Failed
+    );
+
+    let ops_md = format!(
+        r#"---
+name: ops
+description: Ops observability test
+harness: script
+workspace: readonly
+delivery: report
+channel: telegram_default
+capabilities:
+  - dispatch_agents
+  - manage_schedules
+  - write_shared_memory
+---
+set -eu
+"{bin}" status --json >/dev/null
+doctor_out=$("{bin}" doctor --json || true)
+printf '%s' "$doctor_out" | tr -d '\n ' | grep -q '"name":"daemon","ok":true'
+printf '%s' "$doctor_out" | tr -d '\n ' | grep -q '"name":"daemon:PATH"'
+"{bin}" notifications --since 24h --json | grep -q '"source": "daemon"'
+echo "FLEET_SUMMARY=ops-observed-all"
+"#
+    );
+    daemon
+        .service
+        .update_agent_source(&Caller::Operator, &ops_id, &ops_md)
+        .await
+        .unwrap();
+    let os = daemon
+        .service
+        .trigger_agent(&Caller::Operator, &ops_id, TriggerKind::Manual, None)
+        .await
+        .unwrap();
+    let od = daemon.service.wait_for_session(&os.id).await.unwrap();
+    assert_eq!(
+        od.status,
+        SessionStatus::Completed,
+        "ops failed: {:?}",
+        od.error
+    );
+    assert_eq!(od.summary.as_deref(), Some("ops-observed-all"));
 
     daemon.shutdown().await;
 }

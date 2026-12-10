@@ -7,16 +7,17 @@ use fleet_api::{
     AnswerQuestionRequest, AnswerQuestionResponse, AppendMemoryRequest, AppendMemoryResponse,
     ArtifactsListResponse, AskRequest, AskResponse, AuthNonceResponse, CancelScheduleResponse,
     CreateAgentRequest, CreateRoutineRequest, HealthResponse, MemoryFileResponse,
-    MemoryListResponse, MemorySearchResponse, MetricsListResponse, NotifyRequest, QuestionDto,
-    RateSessionRequest, RawLogResponse, RecordMetricRequest, ResumeSessionRequest,
-    RoutineSourceResponse, RoutineSummaryDto, SchedulesListResponse, SendMessageRequest,
-    SendMessageResponse, SessionDetailResponse, SessionSummaryDto, TriggerAgentRequest,
-    UpdateRoutineSourceRequest,
+    MemoryListResponse, MemorySearchResponse, MetricsListResponse, NotificationsListResponse,
+    NotifyRequest, QuestionDto, RateSessionRequest, RawLogResponse, RecordMetricRequest,
+    ResumeSessionRequest, RoutineSourceResponse, RoutineSummaryDto, SchedulesListResponse,
+    SendMessageRequest, SendMessageResponse, SessionDetailResponse, SessionSummaryDto,
+    TriggerAgentRequest, UpdateRoutineSourceRequest,
 };
 use fleet_core::agent::{
     AgentTemplate, CalibrationSuggestion, DeliveryPolicy, HandoffMode, HarnessKind, WorkspacePolicy,
 };
 use fleet_core::config::{FleetPaths, format_url_host, is_loopback_host};
+use fleet_core::health::{TelegramHealthState, parse_duration_secs};
 use fleet_core::ids::{
     AgentId, RelMemoryPath, RoutineId, SecretKey, parse_agent_or_routine_target,
     validate_native_session_id,
@@ -102,13 +103,121 @@ pub async fn handle_status(client: &UdsClient, fmt: OutputFormat) -> Result<()> 
     if fmt == OutputFormat::Json {
         return print_json(&health);
     }
-    println!("fleet v{} (running)", health.version);
+    println!(
+        "fleet v{} (running · uptime {})",
+        health.version,
+        format_uptime(health.uptime_secs)
+    );
     println!("  dashboard:  {}", health.dashboard_url);
     println!("  agents:     {}", health.agents_count);
     println!("  running:    {}", health.running_sessions);
     println!("  parked:     {}", health.parked_sessions);
     println!("  questions:  {}", health.pending_questions);
+    println!("  telegram:   {}", format_telegram_health(&health.telegram));
+    if health.tripped_circuits > 0 || health.failed_notifications > 0 {
+        println!(
+            "  alerts:     {} tripped · {} failed deliver(ies)",
+            health.tripped_circuits, health.failed_notifications
+        );
+    }
+    if let Some(wd) = &health.ops_watchdog
+        && wd.consecutive_alerts > 0
+    {
+        println!(
+            "  watchdog:   ALERT #{} ({})",
+            wd.consecutive_alerts,
+            wd.last_reason.as_deref().unwrap_or("ops overdue")
+        );
+    }
     Ok(())
+}
+
+pub async fn handle_notifications(
+    client: &UdsClient,
+    agent: Option<String>,
+    since: Option<String>,
+    limit: usize,
+    fmt: OutputFormat,
+) -> Result<()> {
+    let mut query = vec![format!("limit={limit}")];
+    if let Some(a) = agent.as_deref() {
+        query.push(format!("agent={}", enc(a)));
+    }
+    if let Some(raw_since) = since.as_deref() {
+        let ts = parse_since_param(raw_since)?;
+        query.push(format!("since={}", enc(&ts.to_rfc3339())));
+    }
+    let items: NotificationsListResponse = client
+        .get(&format!("/api/notifications?{}", query.join("&")))
+        .await?;
+    if fmt == OutputFormat::Json {
+        return print_json(&items);
+    }
+    if items.is_empty() {
+        println!("No notifications.");
+        return Ok(());
+    }
+    for n in items {
+        let who = n.agent_id.as_ref().map_or("fleet", AgentId::as_str);
+        let err_tag = n
+            .delivery_error
+            .as_deref()
+            .map_or(String::new(), |e| format!(" ({e})"));
+        println!(
+            "{}  {:<8}  {:<10}  {:<12}  {}{}",
+            n.created_at.format("%Y-%m-%d %H:%M"),
+            n.source,
+            n.delivery_status,
+            who,
+            n.body.replace('\n', " "),
+            err_tag
+        );
+    }
+    Ok(())
+}
+
+fn parse_since_param(raw: &str) -> Result<DateTime<Utc>> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(raw.trim()) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    let secs = parse_duration_secs(raw)?;
+    let delta = i64::try_from(secs)
+        .ok()
+        .and_then(Duration::try_seconds)
+        .ok_or_else(|| anyhow::anyhow!("duration '{raw}' is out of range"))?;
+    Utc::now()
+        .checked_sub_signed(delta)
+        .ok_or_else(|| anyhow::anyhow!("duration '{raw}' is out of range"))
+}
+
+fn format_uptime(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3_600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h {}m", secs / 3_600, (secs % 3_600) / 60)
+    } else {
+        format!("{}d {}h", secs / 86_400, (secs % 86_400) / 3_600)
+    }
+}
+
+fn format_telegram_health(tg: &TelegramHealthState) -> String {
+    match tg {
+        TelegramHealthState::Disabled => "disabled".to_owned(),
+        TelegramHealthState::Connected {
+            failed_deliveries: 0,
+            ..
+        } => "connected".to_owned(),
+        TelegramHealthState::Connected {
+            failed_deliveries, ..
+        } => format!("connected ({failed_deliveries} failed deliver(ies))"),
+        TelegramHealthState::Degraded {
+            last_error,
+            failed_deliveries,
+            ..
+        } => format!("DEGRADED ({failed_deliveries} failed): {last_error}"),
+    }
 }
 
 pub async fn handle_open(client: &UdsClient, paths: &FleetPaths) -> Result<()> {
@@ -1699,5 +1808,14 @@ mod tests {
                 .map(String::as_str),
             Some("123:tok")
         );
+    }
+
+    #[test]
+    fn parse_since_param_handles_rfc3339_durations_and_rejects_bad_inputs() {
+        assert!(parse_since_param("2026-01-01T00:00:00Z").is_ok());
+        assert!(parse_since_param("24h").is_ok());
+        assert!(parse_since_param("1µ").is_err());
+        assert!(parse_since_param("18446744073709551615s").is_err());
+        assert!(parse_since_param("9999999999999999d").is_err());
     }
 }

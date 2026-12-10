@@ -3,6 +3,7 @@ export const state = {
   agentName: null,
   agents: [],
   pending: [],
+  health: null,
   detail: null,
   sessions: [],
   sessionLimit: 30,

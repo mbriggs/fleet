@@ -20,6 +20,17 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// List persisted notifications (deterministic daemon alerts and agent notices).
+    Notifications {
+        #[arg(long, alias = "job")]
+        agent: Option<String>,
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Open the authenticated web dashboard in the default browser.
     Open,
     /// Install binary, skills, PATH config, and macOS `LaunchAgent`.

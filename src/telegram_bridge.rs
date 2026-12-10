@@ -136,11 +136,13 @@ pub async fn run_polling_loop(client: TelegramClient, service: Arc<FleetService>
         match updates {
             Ok(batch) => {
                 backoff_secs = 2;
+                service.report_telegram_poll_ok();
                 offset =
                     process_update_batch(&client, &service, offset, batch, &mut watchers).await;
             }
             Err(err) => {
                 tracing::warn!(error = %err, backoff_secs, "Telegram poll failed");
+                service.report_telegram_poll_error(&err.to_string());
                 tokio::select! {
                     () = shutdown.cancelled() => {
                         watchers.abort_all();

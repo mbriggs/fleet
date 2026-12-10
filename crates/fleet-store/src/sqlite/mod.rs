@@ -7,12 +7,13 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use fleet_core::agent::{HandoffMode, PauseAction, ResolvedWorkspaceMode, RuntimeState};
 use fleet_core::error::{FleetError, Result};
+use fleet_core::health::OpsWatchdogState;
 use fleet_core::ids::{
     AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, RoutineId, SessionId,
 };
 use fleet_core::message::{
-    ArtifactRecord, MemorySearchHit, MetricPoint, NotificationRecord, OneShotSchedule,
-    OneShotStatus, QuestionRecord, QuestionStatus,
+    ArtifactRecord, DeliveryStatus, MemorySearchHit, MetricPoint, NotificationRecord,
+    NotificationSource, OneShotSchedule, OneShotStatus, QuestionRecord, QuestionStatus,
 };
 use fleet_core::session::{
     ExecutionSnapshot, SessionEvent, SessionEventKind, SessionRecord, SessionStatus, TriggerKind,
@@ -69,8 +70,23 @@ pub struct NewNotification {
     pub id: NotificationId,
     pub session_id: Option<SessionId>,
     pub agent_id: Option<AgentId>,
+    pub source: NotificationSource,
+    pub delivery_status: DeliveryStatus,
+    pub delivery_error: Option<String>,
     pub body: String,
     pub external_id: Option<String>,
+}
+
+/// Lightweight health counters fetched in one SQLite actor round-trip.
+#[derive(Debug, Clone)]
+pub struct HealthDbCounts {
+    pub running_sessions: usize,
+    pub parked_sessions: usize,
+    pub pending_questions: usize,
+    pub tripped_circuits: usize,
+    pub failed_notifications: usize,
+    pub last_ops_completed_at: Option<DateTime<Utc>>,
+    pub watchdog_state: Option<OpsWatchdogState>,
 }
 
 /// Interrupted session returned during boot-time crash recovery.
@@ -420,6 +436,33 @@ impl Database {
         limit: usize,
     ) -> Result<Vec<NotificationRecord>> {
         self.exec(move |c| ops::list_notifications_for_agent(c, &agent_id, limit))
+            .await
+    }
+
+    pub async fn list_notifications(
+        &self,
+        agent_id: Option<AgentId>,
+        since: Option<DateTime<Utc>>,
+        limit: usize,
+    ) -> Result<Vec<NotificationRecord>> {
+        self.exec(move |c| ops::list_notifications(c, agent_id.as_ref(), since, limit))
+            .await
+    }
+
+    pub async fn get_ops_watchdog_state(&self) -> Result<Option<OpsWatchdogState>> {
+        self.exec(|c| ops::get_ops_watchdog_state(c)).await
+    }
+
+    pub async fn save_ops_watchdog_state(&self, state: OpsWatchdogState) -> Result<()> {
+        self.exec(move |c| ops::save_ops_watchdog_state(c, &state))
+            .await
+    }
+
+    pub async fn collect_health_counts(
+        &self,
+        ops_agent_id: Option<AgentId>,
+    ) -> Result<HealthDbCounts> {
+        self.exec(move |c| ops::collect_health_counts(c, ops_agent_id.as_ref()))
             .await
     }
 
@@ -847,8 +890,11 @@ mod tests {
             id: NotificationId::parse("n-1").unwrap(),
             session_id: Some(sid1.clone()),
             agent_id: Some(agent.clone()),
+            source: NotificationSource::Daemon,
+            delivery_status: DeliveryStatus::Delivered,
+            delivery_error: None,
             body: "All clear".into(),
-            external_id: None,
+            external_id: Some("tg-1".into()),
         })
         .await
         .unwrap();
@@ -858,6 +904,12 @@ mod tests {
             .unwrap();
         assert_eq!(notifs.len(), 1);
         assert_eq!(notifs[0].body, "All clear");
+        assert_eq!(notifs[0].source, NotificationSource::Daemon);
+        assert_eq!(notifs[0].delivery_status, DeliveryStatus::Delivered);
+        assert_eq!(
+            db.list_notifications(None, None, 10).await.unwrap().len(),
+            1
+        );
 
         db.create_question(NewQuestion {
             id: QuestionId::parse("q-s1").unwrap(),
@@ -1098,6 +1150,21 @@ mod tests {
             conn.execute_batch(schema::SCHEMA_SQL).unwrap();
             conn.execute_batch(
                 "DROP INDEX IF EXISTS idx_notifications_agent_created;
+                 DROP INDEX IF EXISTS idx_notifications_delivery_created;
+                 DROP TABLE IF EXISTS notifications;
+                 CREATE TABLE notifications (
+                     id TEXT PRIMARY KEY,
+                     session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                     agent_id TEXT,
+                     body TEXT NOT NULL,
+                     external_id TEXT,
+                     created_at TEXT NOT NULL
+                 );
+                 INSERT INTO notifications (id, session_id, agent_id, body, external_id, created_at)
+                 VALUES
+                     ('n-delivered', NULL, 'gs', 'sent via tg', 'tg-123', '2026-01-01T00:00:00Z'),
+                     ('n-local', NULL, 'gs', 'local only', NULL, '2026-01-01T00:05:00Z');
+                 DROP TABLE IF EXISTS ops_watchdog_state;
                  DROP TABLE IF EXISTS schedule_runtime;
                  CREATE TABLE agent_runtime (
                      agent_id TEXT PRIMARY KEY,
@@ -1135,6 +1202,139 @@ mod tests {
             )
             .unwrap();
         assert_eq!(migrated_state, "paused");
+        let wd_tbl: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ops_watchdog_state'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(wd_tbl, 1);
+        let (delivered_src, delivered_status): (String, String) = conn
+            .query_row(
+                "SELECT source, delivery_status FROM notifications WHERE id = 'n-delivered'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(delivered_src, "agent");
+        assert_eq!(delivered_status, "delivered");
+        let local_status: String = conn
+            .query_row(
+                "SELECT delivery_status FROM notifications WHERE id = 'n-local'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(local_status, "local_only");
+    }
+
+    #[tokio::test]
+    async fn watchdog_state_and_health_counts_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("health.db");
+        let db = Database::open(&db_path).unwrap();
+        let ops_id = AgentId::new("ops").unwrap();
+        let gs_id = AgentId::new("gs").unwrap();
+
+        let now = Utc::now();
+        let wd = OpsWatchdogState {
+            consecutive_alerts: 2,
+            last_alert_at: Some(now),
+            next_alert_at: Some(now + chrono::Duration::hours(1)),
+            last_reason: Some("ops overdue".to_owned()),
+            last_ok_at: None,
+            updated_at: now,
+        };
+        db.save_ops_watchdog_state(wd).await.unwrap();
+        let loaded = db.get_ops_watchdog_state().await.unwrap().unwrap();
+        assert_eq!(loaded.consecutive_alerts, 2);
+        assert_eq!(loaded.last_reason.as_deref(), Some("ops overdue"));
+
+        // Insert a stale (>24h) failed notification directly to verify it expires from health counts.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO notifications (id, agent_id, source, delivery_status, delivery_error, body, created_at)
+                 VALUES ('n-stale-fail', 'gs', 'daemon', 'failed', '502', 'old alert', '2020-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+
+        db.create_notification(NewNotification {
+            id: NotificationId::parse("n-fail").unwrap(),
+            session_id: None,
+            agent_id: Some(gs_id),
+            source: NotificationSource::Daemon,
+            delivery_status: DeliveryStatus::Failed,
+            delivery_error: Some("502".to_owned()),
+            body: "alert".to_owned(),
+            external_id: None,
+        })
+        .await
+        .unwrap();
+
+        // Completing an ops session must NOT hide prior failed notifications within the 24h window.
+        let ops_def = build_template_agent(
+            ops_id.clone(),
+            AgentTemplate::Ops,
+            HarnessKind::Script,
+            None,
+            None,
+            Path::new("/tmp/agents"),
+        );
+        let sid = SessionId::generate();
+        db.insert_session(NewSession {
+            id: sid.clone(),
+            agent_id: ops_id.clone(),
+            trigger: TriggerKind::Schedule,
+            handoff_mode: None,
+            snapshot: ExecutionSnapshot::from_agent(&ops_def, None),
+            workdir: "/tmp".to_owned(),
+            lane_branch: None,
+            workspace_mode: ResolvedWorkspaceMode::Readonly,
+            prompt: "patrol".to_owned(),
+            log_path: "/tmp/ops.log".to_owned(),
+            one_shot_id: None,
+        })
+        .await
+        .unwrap();
+        db.transition_session(sid.clone(), SessionStatus::Preparing, None)
+            .await
+            .unwrap();
+        db.mark_session_running(
+            sid.clone(),
+            "/tmp".to_owned(),
+            None,
+            ResolvedWorkspaceMode::Readonly,
+        )
+        .await
+        .unwrap();
+        db.finish_session(
+            sid,
+            FinishSessionUpdate {
+                status: SessionStatus::Completed,
+                exit_code: Some(0),
+                summary: Some("ok".to_owned()),
+                error: None,
+                native_session_id: None,
+                usage_delta: UsageDelta::default(),
+                duration_ms: 100,
+                post_check_passed: None,
+                pr_url: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let counts = db.collect_health_counts(Some(ops_id)).await.unwrap();
+        assert_eq!(counts.failed_notifications, 1);
+        assert!(counts.last_ops_completed_at.is_some());
+        assert_eq!(
+            counts.watchdog_state.as_ref().map(|w| w.consecutive_alerts),
+            Some(2)
+        );
     }
 
     #[test]

@@ -6,33 +6,17 @@ use fleet_core::agent::{RuntimeState, ScheduleState, next_cron_after, suggest_gu
 use fleet_core::briefing::last_line_of;
 use fleet_core::error::{FleetError, Result};
 use fleet_core::ids::{AgentId, RelMemoryPath, SessionId};
-use fleet_core::message::{ArtifactRecord, OneShotStatus, QuestionStatus};
+use fleet_core::message::{ArtifactRecord, OneShotStatus};
 use fleet_core::session::{SessionEvent, SessionRecord};
 use fleet_store::AgentRosterStats;
 
 use super::{
-    AgentDetail, AgentSummary, ConversationSession, FleetService, HealthSummary, RawLogSlice,
-    RoutineSummary,
+    AgentDetail, AgentSummary, ConversationSession, FleetService, RawLogSlice, RoutineSummary,
 };
 
 const MAX_RAW_LOG_BYTES: u64 = 256 * 1024;
 
 impl FleetService {
-    pub async fn health_summary(&self) -> Result<HealthSummary> {
-        let agents = self.agents.list().await?;
-        let (running_sessions, parked_sessions) = self.db.count_sessions_by_status().await?;
-        let pending = self
-            .db
-            .list_questions(Some(QuestionStatus::Pending), 200)
-            .await?;
-        Ok(HealthSummary {
-            agents_count: agents.len(),
-            running_sessions,
-            parked_sessions,
-            pending_questions: pending.len(),
-        })
-    }
-
     pub async fn list_agent_summaries(&self) -> Result<Vec<AgentSummary>> {
         let agents = self.agents.list().await?;
         let ids: Vec<AgentId> = agents.iter().map(|a| a.meta.name.clone()).collect();

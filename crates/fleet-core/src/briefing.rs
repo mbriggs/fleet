@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentKind;
 use crate::ids::{AgentId, RoutineId, SessionId, clip_chars};
-use crate::session::{SessionEvent, SessionEventKind, SessionRecord};
+use crate::session::{SessionEvent, SessionEventKind, SessionRecord, SessionStatus};
 
 pub const BRIEFING_MESSAGES: usize = 20;
 const BRIEFING_MAX_CHARS: usize = 32_000;
@@ -55,6 +55,10 @@ pub struct FleetAgentBriefingItem {
     pub repo: Option<String>,
     pub routines: Vec<RoutineId>,
     pub running_sessions: usize,
+    pub paused: bool,
+    pub tripped_routines: usize,
+    pub pending_questions: usize,
+    pub last_status: Option<SessionStatus>,
 }
 
 /// Context passed into [`build_briefing`].
@@ -237,6 +241,20 @@ fn build_fleet_overview_section(input: &BriefingInput<'_>) -> Option<String> {
         }
         if a.running_sessions > 0 {
             parts.push(format!("{} running", a.running_sessions));
+        }
+        if a.paused {
+            parts.push("paused".to_owned());
+        }
+        if a.tripped_routines > 0 {
+            parts.push(format!("{} tripped", a.tripped_routines));
+        }
+        if a.pending_questions > 0 {
+            parts.push(format!("{} waiting", a.pending_questions));
+        }
+        if let Some(st) = a.last_status
+            && st.is_failure()
+        {
+            parts.push(format!("last: {st}"));
         }
         lines.push(format!("- `{}` ({})", a.name, parts.join(" · ")));
     }
@@ -580,6 +598,10 @@ mod tests {
                 repo: Some("~/src/gs".to_owned()),
                 routines: vec![RoutineId::new("perf").unwrap()],
                 running_sessions: 1,
+                paused: false,
+                tripped_routines: 1,
+                pending_questions: 2,
+                last_status: Some(SessionStatus::Failed),
             }],
             recent_sessions: &recent,
         });
@@ -599,7 +621,7 @@ mod tests {
         assert!(
             briefing
                 .text
-                .contains("`gs` (workspace · repo ~/src/gs · routines: perf · 1 running)")
+                .contains("`gs` (workspace · repo ~/src/gs · routines: perf · 1 running · 1 tripped · 2 waiting · last: failed)")
         );
     }
 

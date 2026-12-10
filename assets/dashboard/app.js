@@ -215,6 +215,10 @@ function handleLiveEvent(data) {
     if (state.view === 'agent' && state.panel === 'memory') loadMemoryPanel();
     return;
   }
+  if (ev.type === 'changed' && ev.scope === 'health') {
+    scheduleRefresh(180, { roster: true, agent: false });
+    return;
+  }
   if (ev.type === 'session_output') {
     const kind = ev.event?.kind;
     if (kind === 'assistant_delta') return;

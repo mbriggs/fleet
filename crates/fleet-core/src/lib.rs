@@ -7,6 +7,7 @@ pub mod caller;
 pub mod config;
 pub mod error;
 pub mod events;
+pub mod health;
 pub mod ids;
 pub mod message;
 pub mod routine;

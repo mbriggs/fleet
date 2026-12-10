@@ -13,6 +13,6 @@ pub use secrets::{
     SecretsStore, load_config_sync, load_or_create_web_token_sync, save_config_sync,
 };
 pub use sqlite::{
-    AgentRosterStats, Database, FinishSessionUpdate, NewNotification, NewQuestion, NewSession,
-    OutcomeCircuitResult,
+    AgentRosterStats, Database, FinishSessionUpdate, HealthDbCounts, NewNotification, NewQuestion,
+    NewSession, OutcomeCircuitResult,
 };

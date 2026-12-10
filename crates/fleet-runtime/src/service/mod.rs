@@ -1,5 +1,8 @@
 mod exec;
+mod health;
 mod queries;
+
+pub use health::DoctorCheck;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -18,14 +21,15 @@ use fleet_core::caller::{Caller, SessionAuth};
 use fleet_core::config::{FleetConfig, FleetPaths, expand_tilde};
 use fleet_core::error::{FleetError, Result};
 use fleet_core::events::{ChangeScope, DomainEvent};
+use fleet_core::health::{OpsWatchdogState, SchedulerHealth, TelegramHealthState};
 use fleet_core::ids::{
     AgentId, NotificationId, OneShotId, QuestionId, RelMemoryPath, RoutineId, SessionId,
     validate_artifact_location,
 };
 use fleet_core::message::{
-    ArtifactRecord, AskOutcome, MemoryFileSummary, MemoryMetricChart, MemorySearchHit,
-    MemoryTarget, MetricPoint, NotificationRecord, OneShotSchedule, OneShotStatus, QuestionRecord,
-    QuestionStatus,
+    ArtifactRecord, AskOutcome, DeliveryStatus, MemoryFileSummary, MemoryMetricChart,
+    MemorySearchHit, MemoryTarget, MetricPoint, NotificationRecord, NotificationSource,
+    OneShotSchedule, OneShotStatus, QuestionRecord, QuestionStatus,
 };
 use fleet_core::routine::{
     RoutineDef, RoutineTemplate, build_template_routine, parse_routine_markdown,
@@ -133,6 +137,14 @@ pub struct HealthSummary {
     pub running_sessions: usize,
     pub parked_sessions: usize,
     pub pending_questions: usize,
+    pub started_at: DateTime<Utc>,
+    pub uptime_secs: u64,
+    pub interrupted_on_boot: usize,
+    pub tripped_circuits: usize,
+    pub failed_notifications: usize,
+    pub telegram: TelegramHealthState,
+    pub scheduler: SchedulerHealth,
+    pub ops_watchdog: Option<OpsWatchdogState>,
 }
 
 /// Bounded raw-log tail slice.
@@ -207,6 +219,7 @@ pub struct FleetService {
     pub(crate) inline_waiters: Mutex<HashMap<QuestionId, oneshot::Sender<String>>>,
     pub(crate) web_auth_nonces: Mutex<HashMap<String, Instant>>,
     pub(crate) tasks: Mutex<JoinSet<()>>,
+    pub(crate) telemetry: StdRwLock<health::DaemonTelemetry>,
     pub(crate) shutdown: CancellationToken,
     _instance_lock: std::fs::File,
 }
@@ -247,8 +260,22 @@ impl FleetService {
             tracing::warn!(session = %row.session_id, "marked interrupted session from prior daemon lifecycle");
         }
 
+        let started_at = Utc::now();
+        let interrupted_count = interrupted.len();
+        let initial_telegram = if outbound.is_some() {
+            TelegramHealthState::Connected {
+                last_poll_ok_at: None,
+                failed_deliveries: 0,
+            }
+        } else if config.telegram.enabled {
+            TelegramHealthState::init_failed(
+                "Telegram enabled in config.toml but client failed to initialize (check secrets.toml)",
+            )
+        } else {
+            TelegramHealthState::Disabled
+        };
         let (events_tx, _) = broadcast::channel::<DomainEvent>(512);
-        Ok(Arc::new(Self {
+        let svc = Arc::new(Self {
             paths,
             config: StdRwLock::new(config),
             db,
@@ -265,9 +292,29 @@ impl FleetService {
             inline_waiters: Mutex::new(HashMap::new()),
             web_auth_nonces: Mutex::new(HashMap::new()),
             tasks: Mutex::new(JoinSet::new()),
+            telemetry: StdRwLock::new(health::DaemonTelemetry::new(
+                started_at,
+                interrupted_count,
+                initial_telegram,
+            )),
             shutdown: CancellationToken::new(),
             _instance_lock: lock_file,
-        }))
+        });
+
+        if interrupted_count > 0 {
+            let ids: Vec<String> = interrupted.iter().map(|r| r.session_id.short()).collect();
+            let msg = format!(
+                "Daemon restarted and recovered {interrupted_count} interrupted session(s): {}",
+                ids.join(", ")
+            );
+            let svc_bg = Arc::clone(&svc);
+            svc.tasks.lock().await.spawn(async move {
+                let _ = svc_bg
+                    .send_notification_internal(None, None, NotificationSource::Daemon, &msg)
+                    .await;
+            });
+        }
+        Ok(svc)
     }
 
     #[must_use]
@@ -1343,7 +1390,7 @@ impl FleetService {
             }
             Caller::Operator => (None, agent_override),
         };
-        self.send_notification_internal(session_id, agent_id, trimmed)
+        self.send_notification_internal(session_id, agent_id, NotificationSource::Agent, trimmed)
             .await
     }
 
@@ -1351,17 +1398,38 @@ impl FleetService {
         &self,
         session_id: Option<SessionId>,
         agent_id: Option<AgentId>,
+        source: NotificationSource,
         body: &str,
     ) -> Result<NotificationId> {
         let id = NotificationId::generate();
         let mut external_id = None;
+        let mut delivery_status = DeliveryStatus::LocalOnly;
+        let mut delivery_error = None;
         if let Some(outbound) = &self.outbound {
             match outbound.send_notification(agent_id.as_ref(), body).await {
-                Ok(ext) => external_id = ext,
-                Err(err) => tracing::warn!(error = %err, "outbound notification delivery failed"),
+                Ok(ext) => {
+                    external_id = ext;
+                    delivery_status = DeliveryStatus::Delivered;
+                    self.report_telegram_delivery_ok();
+                }
+                Err(err) => {
+                    let err_str = err.to_string();
+                    tracing::warn!(error = %err_str, "outbound notification delivery failed");
+                    delivery_status = DeliveryStatus::Failed;
+                    delivery_error = Some(err_str.clone());
+                    self.report_telegram_delivery_failure(&err_str);
+                }
             }
+        } else if self.config().telegram.enabled {
+            let err_str =
+                "Telegram enabled in config.toml but client is unavailable (check secrets.toml)";
+            tracing::warn!(error = %err_str, "outbound notification delivery failed");
+            delivery_status = DeliveryStatus::Failed;
+            delivery_error = Some(err_str.to_owned());
+            self.report_telegram_delivery_failure(err_str);
         }
-        if self.config().macos_notifications {
+        let force_macos_fallback = should_force_macos_fallback(source, delivery_status);
+        if self.config().macos_notifications || force_macos_fallback {
             let title = agent_id
                 .as_ref()
                 .map_or_else(|| "fleet".to_owned(), |a| format!("fleet · {a}"));
@@ -1373,6 +1441,9 @@ impl FleetService {
                 id: id.clone(),
                 session_id,
                 agent_id,
+                source,
+                delivery_status,
+                delivery_error,
                 body: body.to_owned(),
                 external_id,
             })
@@ -1749,14 +1820,25 @@ impl FleetService {
                 .await
             {
                 Ok(Some(ext_id)) => {
+                    self.report_telegram_delivery_ok();
                     let _ = self
                         .db
                         .set_question_external_id(question_id.clone(), ext_id)
                         .await;
                 }
-                Ok(None) => {}
-                Err(err) => tracing::warn!(error = %err, "outbound question delivery failed"),
+                Ok(None) => {
+                    self.report_telegram_delivery_ok();
+                }
+                Err(err) => {
+                    let err_str = err.to_string();
+                    tracing::warn!(error = %err_str, "outbound question delivery failed");
+                    self.report_telegram_delivery_failure(&err_str);
+                }
             }
+        } else if self.config().telegram.enabled {
+            self.report_telegram_delivery_failure(
+                "Telegram enabled in config.toml but client is unavailable (check secrets.toml)",
+            );
         }
         if self.config().macos_notifications {
             let title =
@@ -1764,6 +1846,17 @@ impl FleetService {
             macos::send_notification(&title, body).await;
         }
     }
+}
+
+pub(crate) const fn should_force_macos_fallback(
+    source: NotificationSource,
+    delivery_status: DeliveryStatus,
+) -> bool {
+    matches!(delivery_status, DeliveryStatus::Failed)
+        && matches!(
+            source,
+            NotificationSource::Daemon | NotificationSource::Watchdog
+        )
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -37,6 +37,11 @@ pub async fn run_forever(paths: FleetPaths) -> Result<()> {
     // Boot FleetService FIRST so `daemon.lock` is held exclusively before initializing
     // `web.token`/`web.cookie` or touching listener sockets.
     let service = FleetService::boot(paths.clone(), config.clone(), outbound).await?;
+    if config.telegram.enabled && tg_client.is_none() {
+        service.report_telegram_init_error(
+            "Telegram enabled in config.toml but client failed to initialize (check secrets.toml)",
+        );
+    }
     let (web_token, cookie_secret) = load_daemon_tokens(&paths)?;
     let port = paths.effective_port(&config);
     let listeners = bind_all_listeners(&paths, &config.bind_host, port).await?;
