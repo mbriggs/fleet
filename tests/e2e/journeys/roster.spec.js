@@ -259,9 +259,18 @@ test('the wordmark stays legible while the three logo bars move and settle', asy
   await expect(word).toHaveCSS('color', 'rgb(255, 255, 255)');
   expect(await bars.evaluateAll((paths) => paths.map((p) => getComputedStyle(p).animationDelay)))
     .toEqual(['0s', '0.045s', '0.09s']);
-  await brand.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+  await brand.evaluate((el) => {
+    for (const animation of el.getAnimations({ subtree: true })) animation.pause();
+  });
+  await page.mouse.move(0, 0);
+  await expect(bars.first()).toHaveCSS('animation-name', 'fleet-shift');
+  await brand.evaluate((el) => {
+    for (const animation of el.getAnimations({ subtree: true })) animation.finish();
+  });
+  await expect(bars.first()).toHaveCSS('transform', 'none');
   expect(await word.boundingBox()).toEqual(before);
   await page.emulateMedia({ reducedMotion: 'reduce' });
+  await brand.hover();
   await expect(bars.first()).toHaveCSS('animation-name', 'none');
   await expect(word).toHaveCSS('color', 'rgb(255, 255, 255)');
 });

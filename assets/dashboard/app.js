@@ -14,6 +14,25 @@ import {
   loadMemoryPanel, saveMemoryPath, loadMemoryPage,
 } from './views/panels.js';
 
+// Let a quick pass over an icon finish its return, even after the pointer leaves.
+async function greet(icon) {
+  if (reducedMotion.matches || icon.classList.contains('is-greeting')) return;
+  icon.classList.add('is-greeting');
+  const animations = icon.getAnimations({ subtree: true });
+  await Promise.allSettled(animations.map((animation) => animation.finished));
+  icon.classList.remove('is-greeting');
+}
+
+const brand = document.querySelector('.brand');
+brand.addEventListener('focus', () => {
+  if (brand.matches(':focus-visible')) greet(brand);
+});
+document.addEventListener('pointerenter', (event) => {
+  if (event.pointerType === 'touch') return;
+  const icon = event.target;
+  if (icon instanceof Element && icon.matches('.brand, .agent-row .plate')) greet(icon);
+}, true);
+
 // ---------- Routing ----------
 export function showView(view) {
   $('directory').hidePopover();
