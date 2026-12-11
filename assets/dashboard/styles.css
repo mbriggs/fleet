@@ -109,19 +109,16 @@ input, select, textarea, button { font-family: inherit; font-size: 13px; caret-c
 .wordmark { font-size: 30px; font-stretch: 113%; font-weight: 900; letter-spacing: -0.04em; transform: skewX(-10deg); }
 .brand-mark { color: var(--yellow); flex-shrink: 0; overflow: visible; }
 @keyframes fleet-shift {
-  40% { transform: translateX(3px); }
+  46% { transform: translateX(3px); }
   100% { transform: translateX(0); }
 }
 @keyframes agent-nod {
-  35% { transform: translateY(-2px); }
+  46% { transform: translateY(-2px); }
   100% { transform: translateY(0); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .brand:focus-visible path { animation: fleet-shift 340ms var(--ease); }
-  @media (hover: hover) {
-    .brand:hover path { animation: fleet-shift 340ms var(--ease); }
-    .agent-row .plate:hover svg { animation: agent-nod 300ms var(--ease); }
-  }
+  .brand.is-greeting path { animation: fleet-shift 540ms cubic-bezier(.37, 0, .63, 1); }
+  .agent-row .plate.is-greeting svg { animation: agent-nod 460ms cubic-bezier(.37, 0, .63, 1); }
   .brand-mark path:nth-child(2) { animation-delay: 45ms; }
   .brand-mark path:nth-child(3) { animation-delay: 90ms; }
 }
