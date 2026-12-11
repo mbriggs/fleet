@@ -1,10 +1,11 @@
+import { refreshActivity } from './views/activity.js';
 import {
   state, memState, reducedMotion, $, enc, esc, shortId, fmtSecs,
   hasAnyUnsavedEdits, clearAllDirtyEdits, showToast,
 } from './state.js';
 import { api } from './api.js';
 import {
-  startStationClock, visibleRosterAgents, renderRoster, renderGates,
+  updateIndex, visibleRosterAgents, renderRoster, renderGates,
   renderAnnouncement, updateTabSignals, refreshRoster, toggleNewAgent,
 } from './views/roster.js';
 import { openAgent, refreshAgent } from './views/conversation.js';
@@ -15,7 +16,8 @@ import {
 
 // ---------- Routing ----------
 export function showView(view) {
-  const changed = state.view !== view;
+  $('directory').hidePopover();
+  $('activityDialog').close();
   state.view = view;
   $('view-roster').classList.toggle('active', view === 'roster');
   $('view-agent').classList.toggle('active', view === 'agent');
@@ -25,7 +27,7 @@ export function showView(view) {
   $('btnNewAgentTop').classList.toggle('hidden', view === 'roster');
   $('crumbSep').classList.toggle('hidden', view !== 'agent');
   $('crumbAgent').classList.toggle('hidden', view !== 'agent');
-  if (changed) startStationClock();
+  updateIndex();
 }
 
 export function parseHash() {
@@ -37,6 +39,9 @@ export function parseHash() {
     }
   };
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(safeDecode);
+  if (parts[0] === 'agents' && parts[1] && parts[2] === 'routines') {
+    return { view: 'agent', name: parts[1], panel: 'details', routine: parts[3] || '' };
+  }
   if (parts[0] === 'agents' && parts[1]) return { view: 'agent', name: parts[1], panel: ['details', 'memory'].includes(parts[2]) ? parts[2] : null };
   if (parts[0] === 'runs' && parts[1]) return { view: 'run', id: parts[1] };
   if (parts[0] === 'jobs' && parts[1]) return { view: 'legacy-job', name: parts[1] };
@@ -56,7 +61,21 @@ export async function applyRoute() {
   }
   lastAppliedHash = location.hash;
   const r = parseHash();
-  if (r.view === 'agent') return openAgent(r.name, r.panel);
+  if (r.view === 'agent') {
+    await openAgent(r.name, r.panel);
+    if (r.routine !== undefined && location.hash === lastAppliedHash && state.agentName === r.name && state.panel === 'details') {
+      const item = r.routine
+        ? $('panelBody').querySelector(`.routine-item[data-routine="${CSS.escape(r.routine)}"]`)
+        : $('btnAddRoutine');
+      if (!r.routine && item && !state.detail?.agent.routines?.length && !state.routineAdding) {
+        item.click();
+        return;
+      }
+      item?.scrollIntoView({ block: 'nearest' });
+      item?.focus({ preventScroll: true });
+    }
+    return;
+  }
   if (r.view === 'legacy-job') { location.replace(`#/agents/${enc(r.name)}/details`); return; }
   if (r.view === 'memory') {
     state.agentName = null;
@@ -78,6 +97,7 @@ export async function applyRoute() {
   }
   state.agentName = null;
   showView('roster');
+  refreshActivity();
   renderRoster();
   renderGates();
   renderAnnouncement();
@@ -98,6 +118,7 @@ export function trapModalTab(container, e) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if ($('activityDialog').open || $('directory').matches(':popover-open')) return;
   // Cmd/Ctrl+S saves active Definition, Routine, or Memory editor
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     if ($('routineEditor')) { e.preventDefault(); saveRoutineEditor(); return; }
@@ -153,7 +174,7 @@ document.addEventListener('keydown', (e) => {
       state.rosterIdx = Math.max(0, state.rosterIdx - 1);
       renderRoster();
       $('rosterWrap').querySelector('.agent-row.is-kbd')?.scrollIntoView({ block: 'nearest' });
-    } else if (e.key === 'Enter' && state.rosterIdx >= 0 && list[state.rosterIdx]) {
+    } else if (e.key === 'Enter' && !e.target.closest('a,button') && state.rosterIdx >= 0 && list[state.rosterIdx]) {
       e.preventDefault();
       location.hash = `#/agents/${enc(list[state.rosterIdx].name)}`;
     }
@@ -239,6 +260,7 @@ function handleLiveEvent(data) {
     ev.type === 'question_answered' ||
     ev.type === 'notification_created'
   ) {
+    if (ev.type === 'session_updated') refreshActivity();
     const evAgent = ev.agent_id || ev.question?.agent_id || ev.notification?.agent_id || null;
     const refreshAgentToo = state.view === 'agent' && (!evAgent || evAgent === state.agentName);
     scheduleRefresh(120, { roster: true, agent: refreshAgentToo });
@@ -255,6 +277,7 @@ function connectLiveEvents() {
   ws.onopen = () => {
     liveRetry = 0;
     setLiveStatus(true);
+    if (state.health) refreshActivity();
     scheduleRefresh(0, { roster: true, agent: true });
   };
   ws.onmessage = (msg) => handleLiveEvent(msg.data);
@@ -291,6 +314,5 @@ function bootstrap() {
   });
 }
 
-startStationClock();
 bootstrap();
 connectLiveEvents();

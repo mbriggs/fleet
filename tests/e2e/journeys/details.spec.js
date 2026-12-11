@@ -29,7 +29,7 @@ test.describe('Agent details', () => {
   test('pause and resume flip the agent state', async ({ page, fleet }) => {
     await openAgent(page, fleet, 'perf-check', 'details');
     await page.getByRole('button', { name: 'Pause' }).click();
-    await expect(page.locator('#agentStatus .status-cell')).toHaveText('Paused');
+    await expect(page.locator('#agentStatus .status-cell')).toHaveText('Schedules paused');
     await page.getByRole('button', { name: 'Resume' }).click();
     await expect(page.locator('#agentStatus .status-cell')).toHaveText('New');
   });
@@ -89,7 +89,18 @@ test.describe('Agent details', () => {
     await other.goto(`${fleet.baseURL}/`);
     await openAgent(page, fleet, 'nightly', 'details');
     await page.locator('#btnPause').click();
-    await expect(other.locator('.agent-row[data-agent="nightly"] .status-cell')).toHaveText('Paused');
+    await expect(other.locator('.agent-row[data-agent="nightly"] .status-cell')).toHaveText('Schedules paused');
   });
 });
 
+
+test('resizing an open panel keeps the agent visible and hides desktop width controls', async ({ page, fleet }) => {
+  await openAgent(page, fleet, 'perf-check', 'details');
+  await expect(page.locator('#btnWidenPanel')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('#sidePanelTitle')).toHaveText('perf-check · Details');
+  await expect(page.locator('#btnWidenPanel')).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator('#sidePanelTitle')).toHaveText('Details');
+  await expect(page.locator('#btnWidenPanel')).toBeVisible();
+});

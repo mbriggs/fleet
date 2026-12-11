@@ -29,7 +29,7 @@ test.describe('Workspace routines', () => {
     const row = page.locator('.routine-item[data-routine="morning-check"]');
     await expect(row).toBeVisible();
     await expect(row).toContainText('0 7 * * *');
-    await expect(row).toContainText('Active');
+    await expect(row).toContainText('Scheduled');
 
     // Edit the routine Markdown in place to run a quick script summary.
     await row.getByRole('button', { name: 'Edit' }).click();
@@ -49,7 +49,7 @@ test.describe('Workspace routines', () => {
     await row.getByRole('button', { name: 'Pause' }).click();
     await expect(row.locator('.status-cell')).toHaveText('Paused');
     await row.getByRole('button', { name: 'Resume' }).click();
-    await expect(row.locator('.status-cell')).toHaveText('Active');
+    await expect(row.locator('.status-cell')).toHaveText('Scheduled');
 
     // Roster shows the workspace with its routine count and next scheduled run.
     await page.locator('#crumbAgents').click();
@@ -57,8 +57,20 @@ test.describe('Workspace routines', () => {
     await expect(rosterRow).toContainText('1 routine');
     await expect(rosterRow.locator('.agent-next')).toContainText(/^(\w{3} )?07:00/);
 
+    const parent = page.locator('[data-lane="gs"]:not([data-routine]) .activity-mark');
+    const child = page.locator('[data-lane="gs"][data-routine="morning-check"] .activity-mark');
+    await expect(child).toHaveCount(1);
+    await expect(parent).toHaveCount(0);
+    await page.locator('#showRoutines').uncheck();
+    await expect(child).toHaveCount(0);
+    await expect(parent).toHaveCount(1);
+    await page.locator('#showRoutines').check();
+    await page.locator('#rosterSearch').fill('morning-check');
+    await expect(page.locator('.agent-row')).toHaveCount(1);
+    await page.getByRole('link', { name: 'gs routine morning-check' }).click();
+    await expect(row).toBeFocused();
+
     // Delete the routine with two-step confirmation.
-    await openAgent(page, fleet, 'gs', 'details');
     const delRow = page.locator('.routine-item[data-routine="morning-check"]');
     await delRow.getByRole('button', { name: 'Delete' }).click();
     await delRow.getByRole('button', { name: 'Confirm delete?' }).click();

@@ -1,11 +1,11 @@
 import {
   state, reducedMotion, $, enc, esc, shortId, plural, fmtClock, fmtDay, fmtSecs,
-  fmtTokens, shortPath, plateCode, copyText, clearAllDirtyEdits,
+  fmtTokens, shortPath, copyText, clearAllDirtyEdits,
   showToast, preserveFocus, wireTwoStep,
 } from '../state.js';
 import { api, postJson } from '../api.js';
-import { lineSignalSvg, renderMarkdown, wireCopyAndCharts, highlightJson } from '../markdown.js';
-import { agentState, stateCell, nextLine, gateHtml, wireGates, updateTabSignals } from './roster.js';
+import { renderMarkdown, wireCopyAndCharts, highlightJson } from '../markdown.js';
+import { agentGlyph, agentState, agentStatus, nextLine, gateHtml, wireGates, updateTabSignals } from './roster.js';
 import { setPanel, renderDetailsPanel, openRawModal } from './panels.js';
 import { showView, scheduleRefresh } from '../app.js';
 
@@ -22,10 +22,10 @@ export function updateComposerHint() {
   const liveCount = (state.sessions || []).filter((s) => isLiveStatus(s.session.status)).length;
   const hasRepo = Boolean(a.repo_path);
   const routing = liveCount > 0
-    ? `Starts a parallel session (${liveCount} working)`
+    ? `Doesn’t interrupt the current work (${liveCount} active)`
     : (hasRepo ? modeDesc : 'Enter to send · Shift+Enter for new line');
   hint.textContent = hasRepo && liveCount > 0
-    ? `${modeDesc} · runs in parallel`
+    ? `${modeDesc} · starts a new handoff`
     : routing;
 }
 
@@ -36,26 +36,25 @@ export function renderAgentHead() {
   const isOps = a.kind === 'ops';
   const hasRepo = Boolean(a.repo_path);
   const routines = a.routines || [];
-  $('agentPlate').textContent = plateCode(a.name);
+  $('agentPlate').innerHTML = agentGlyph(a.name);
   $('agentPlate').className = `plate plate-lg ${s.plate}`;
   $('agentName').textContent = a.name;
   const next = nextLine(a);
-  const parts = [stateCell(s, false)];
-  if (isOps) {
-    parts.push('<span>On call, here and on Telegram</span>');
-    if (a.next_run_at) parts.push(`<span>Next routine <strong class="mono">${esc(next.main)}</strong></span>`);
+  const parts = [agentStatus(a)];
+  if (isOps) parts.push('<span>Fleet coordinator</span>');
+  if (hasRepo) parts.push(`<span class="mono" title="${esc(a.repo_path)}">${esc(shortPath(a.repo_path))}</span>`);
+  if (!hasRepo && !isOps) parts.push('<span>Workspace</span>');
+  if (routines.length) {
+    parts.push(`<a href="#/agents/${enc(a.name)}/routines">${routines.length} ${plural(routines.length, 'routine', 'routines')}</a>`);
+    if (a.next_run_at) parts.push(`<span>Next: ${esc(next.sub)} <strong class="mono">${esc(next.main)}</strong></span>`);
   } else {
-    if (hasRepo) parts.push(`<span class="mono" title="${esc(a.repo_path)}">${esc(shortPath(a.repo_path))}</span>`);
-    if (a.next_run_at) parts.push(`<span>Next routine <strong class="mono">${esc(next.main)}</strong></span>`);
-    else if (a.paused && routines.some((r) => r.schedule)) parts.push('<span>Routines paused</span>');
-    else if (routines.length) parts.push(`<span>${routines.length} ${plural(routines.length, 'routine', 'routines')}</span>`);
-    else if (!hasRepo) parts.push('<span>Works when you message it</span>');
+    parts.push(`<a href="#/agents/${enc(a.name)}/routines">Add routine</a>`);
   }
+  if (state.composerMode === null) setComposerMode(drafts.get(a.name)?.mode || a.handoff_default || 'send');
   $('agentStatus').innerHTML = parts.join('');
   $('composerMode').classList.toggle('hidden', !hasRepo);
-  $('composerInput').placeholder = hasRepo
-    ? `Hand ${a.name} some work…`
-    : `Message ${a.name}…`;
+  $('composerInput').placeholder = isOps ? 'Ask about the fleet or delegate work…'
+    : hasRepo ? `Hand ${a.name} some work…` : `Message ${a.name}…`;
   updateComposerHint();
   const sessions = state.detail.sessions || [];
   const first = sessions[sessions.length - 1];
@@ -275,7 +274,7 @@ export function renderSession(s, idx, sessions, agentName, liveMeta) {
         break;
       }
       case 'trigger': {
-        const label = { schedule: 'Running its standing instructions on schedule', manual: 'Running its standing instructions', one_shot: 'Running a one-off schedule', calibration: 'Calibration run of its standing instructions', retro: 'Running the retro' }[parsePayload(e)?.trigger] || 'Running its standing instructions';
+        const label = run.routine_id ? `Instructions for ${run.routine_id}` : { schedule: 'Running its standing instructions on schedule', manual: 'Running its standing instructions', one_shot: 'Running a one-off schedule', calibration: 'Calibration run of its standing instructions', retro: 'Running the retro' }[parsePayload(e)?.trigger] || 'Running its standing instructions';
         out.push(rowHtml('row msg trigger-row', time, 'node-tool', `
           <div class="msg-body"><details class="prompt-peek"><summary><svg class="chev" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>${esc(label)}</summary><pre>${esc(text)}</pre></details></div>`));
         break;
@@ -371,8 +370,8 @@ export function renderConversation({ stickToBottom } = {}) {
 
   let html = '';
   if (!sessions.length && !state.sending.length) {
-    html = `<div class="conv-empty">${lineSignalSvg('dark')}<h2>No conversation yet</h2><p>${a?.repo_path
-      ? `Hand ${esc(a.name)} some work below. Each handoff runs in its own session, in parallel with any routines or other sessions, and lands here.`
+    html = `<div class="conv-empty"><h2>No conversation yet</h2><p>${a?.repo_path
+      ? `Hand ${esc(a.name)} some work below. Each handoff starts a session. Handoffs and routines share this conversation and memory.`
       : `Send ${esc(a?.name || 'this agent')} a message below${a?.kind !== 'ops' ? ', or run its standing instructions from Details' : ''}. Everything it says and does shows up here as one conversation.`}</p></div>`;
   } else {
     const total = state.detail?.sessions?.length || sessions.length;
@@ -438,17 +437,10 @@ export function wireConversation(root) {
   });
   root.querySelectorAll('[data-retry-run]').forEach((b) => {
     b.addEventListener('click', async () => {
-      const a = state.detail?.agent;
-      if (!a) return;
       b.disabled = true;
       try {
-        if (a.kind === 'routine') {
-          await postJson(`/api/agents/${enc(a.name)}/run`, {});
-          showToast(`Retrying ${a.name}`);
-        } else {
-          await postJson(`/api/sessions/${enc(b.dataset.retryRun)}/resume`, { prompt: 'Please retry and recover from the previous error.' });
-          showToast(`Retrying session ${shortId(b.dataset.retryRun)}`);
-        }
+        await postJson(`/api/sessions/${enc(b.dataset.retryRun)}/resume`, { prompt: 'Please retry and recover from the previous error.' });
+        showToast(`Retrying session ${shortId(b.dataset.retryRun)}`);
         scheduleRefresh(0);
       } catch (err) {
         b.disabled = false;
@@ -491,8 +483,10 @@ export async function openAgent(name, panel) {
   $('crumbAgent').href = `#/agents/${enc(name)}`;
   if (changed) {
     state.detail = null;
+    state.composerMode = null;
+    $('composerMode').classList.add('hidden');
     state.sessions = [];
-    state.sessionLimit = 30;
+    state.sessionLimit = state.focusRun ? 100 : 30;
     state.sending = [];
     state.openTools.clear();
     state.openClusters.clear();
@@ -500,11 +494,12 @@ export async function openAgent(name, panel) {
     clearAllDirtyEdits();
     state.panelWide = false;
     $('agentName').textContent = name;
-    $('agentPlate').textContent = plateCode(name);
+    $('agentPlate').innerHTML = agentGlyph(name);
     $('agentStatus').innerHTML = '';
     $('convMeta').textContent = '';
     $('convInner').innerHTML = `<div class="loading-line" role="status"><span class="sem"></span>Loading ${esc(name)}…</div>`;
-    $('composerInput').value = '';
+    $('composerInput').value = drafts.get(name)?.text || '';
+    syncComposerAvailability();
     autosizeComposer();
   }
   setPanel(panel, { fromRoute: true });
@@ -512,7 +507,20 @@ export async function openAgent(name, panel) {
   if (changed && !state.panel) $('composerInput').focus({ preventScroll: true });
 }
 
-// ---------- Composer ----------
+// Keep unfinished handoffs local to this tab and their intended workspace.
+const drafts = new Map();
+const submitting = new Set();
+function syncComposerAvailability() {
+  const busy = submitting.has(state.agentName);
+  $('composerInput').readOnly = busy;
+  $('btnSend').disabled = busy;
+}
+function rememberDraft() {
+  const text = $('composerInput').value;
+  if (text) drafts.set(state.agentName, { text, mode: state.composerMode });
+  else drafts.delete(state.agentName);
+}
+$('composerInput').addEventListener('input', rememberDraft);
 export function autosizeComposer() {
   const t = $('composerInput');
   t.style.height = 'auto';
@@ -525,40 +533,54 @@ $('composerInput').addEventListener('keydown', (e) => {
     $('composer').requestSubmit();
   }
 });
-document.querySelectorAll('#composerMode [data-mode]').forEach((b) => {
-  b.addEventListener('click', () => {
-    state.composerMode = b.dataset.mode;
-    for (const x of document.querySelectorAll('#composerMode [data-mode]')) {
-      x.setAttribute('aria-pressed', String(x === b));
-    }
-    updateComposerHint();
-  });
+function setComposerMode(mode) {
+  state.composerMode = mode;
+  for (const button of $('composerMode').querySelectorAll('[data-mode]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  }
+}
+$('composerMode').addEventListener('click', (event) => {
+  if (!event.target.dataset.mode) return;
+  setComposerMode(event.target.dataset.mode);
+  rememberDraft();
+  updateComposerHint();
 });
 $('composer').addEventListener('submit', async (e) => {
   e.preventDefault();
   const input = $('composerInput');
   const text = input.value.trim();
   const name = state.agentName;
-  if (!text || !name) return;
-  const a = state.detail?.agent;
+  if (!text || !name || !state.detail || submitting.has(name)) return;
+  const a = state.detail.agent;
+  const mode = state.composerMode;
+  drafts.delete(name);
   state.sending.push({ text, at: Date.now() });
   input.value = '';
   autosizeComposer();
   renderConversation({ stickToBottom: true });
-  $('btnSend').disabled = true;
+  submitting.add(name);
+  syncComposerAvailability();
   try {
     const body = { text };
     if (a?.repo_path) body.mode = state.composerMode;
     await postJson(`/api/agents/${enc(name)}/messages`, body);
     scheduleRefresh(0);
   } catch (err) {
+    drafts.set(name, { text, mode });
+    if (state.agentName !== name) {
+      showToast(`Message to ${name} failed. Draft saved in this tab.`, true);
+      return;
+    }
     state.sending = state.sending.filter((m) => m.text !== text);
     input.value = text;
+    setComposerMode(mode);
+    updateComposerHint();
     autosizeComposer();
     renderConversation({ stickToBottom: true });
     showToast(err.message, true);
   } finally {
-    $('btnSend').disabled = false;
+    submitting.delete(name);
+    syncComposerAvailability();
   }
 });
 
