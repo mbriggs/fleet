@@ -115,11 +115,44 @@ test('reduced motion keeps panel and menu changes immediate', async ({ page, fle
     const counts = [];
     for (const selector of ['#btnDetails', '#btnMemory', '#btnClosePanel', '.directory-toggle']) {
       document.querySelector(selector).click();
-      counts.push(panel.getAnimations().length + body.getAnimations().length + menu.getAnimations().length);
+      counts.push(document.getElementById('agentLayout').getAnimations().length + panel.getAnimations().length + body.getAnimations().length + menu.getAnimations().length);
     }
     return counts;
   });
   expect(changes).toEqual([0, 0, 0, 0]);
   await expect(page.locator('#sidePanel')).toBeHidden();
   await expect(page.locator('#directory')).toBeVisible();
+});
+
+test('panel width eases without losing the end of a long conversation', async ({ page, fleet }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await fleet.runToEnd('perf-check');
+  await openAgent(page, fleet, 'perf-check');
+  await page.locator('.bubble').first().evaluate((bubble) => {
+    bubble.textContent = 'A long response that wraps when the conversation narrows. '.repeat(200);
+    const chat = document.getElementById('conversation');
+    chat.scrollTop = chat.scrollHeight;
+  });
+  for (const [button, width] of [['btnDetails', 460], ['btnWidenPanel', 680], ['btnWidenPanel', 460], ['btnClosePanel', 0]]) {
+    const result = await page.evaluate(async (id) => {
+      const layout = document.getElementById('agentLayout');
+      const chat = document.getElementById('conversation');
+      const before = chat.clientWidth;
+      document.getElementById(id).click();
+      const resize = layout.getAnimations().find((a) => a.transitionProperty === 'grid-template-columns');
+      resize.pause();
+      resize.currentTime = resize.effect.getTiming().duration / 2;
+      const middle = chat.clientWidth;
+      const sheet = document.getElementById('sidePanel').offsetWidth;
+      resize.finish();
+      await resize.finished;
+      return { before, middle, sheet, after: chat.clientWidth,
+        gap: chat.scrollHeight - chat.clientHeight - chat.scrollTop };
+    }, button);
+    expect(result.middle).toBeGreaterThan(Math.min(result.before, result.after));
+    expect(result.middle).toBeLessThan(Math.max(result.before, result.after));
+    expect(result.sheet).toBeGreaterThanOrEqual(460);
+    expect(result.after).toBe(1440 - width);
+    expect(result.gap).toBeLessThanOrEqual(2);
+  }
 });
