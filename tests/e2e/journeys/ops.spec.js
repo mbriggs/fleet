@@ -5,7 +5,7 @@ import { test, expect, openAgent, agentRow } from '../support/fleet.js';
 test.describe('Ops coordinator', () => {
   test('a message gets a reply, and a follow-up continues the same session', async ({ page, fleet }) => {
     await openAgent(page, fleet, 'ops');
-    await expect(page.locator('#agentStatus')).toContainText('On call, here and on Telegram');
+    await expect(page.locator('#agentStatus')).toContainText('Fleet coordinator');
 
     await page.locator('#composerInput').fill('What is on today?');
     await page.keyboard.press('Enter');

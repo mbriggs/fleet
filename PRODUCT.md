@@ -16,7 +16,7 @@ A single developer (Matt) running unattended coding and monitoring agents on an 
 
 ## Product Purpose
 
-`fleet` runs harness-agnostic agents across `claude`, `codex`, `agy`, and shell scripts through a local user daemon. The operator thinks in **agents**, not runs or jobs: some agents have a schedule, some work when messaged, each registered repo is an agent that takes handoffs, and the concierge is the assistant also reachable on Telegram.
+`fleet` runs harness-agnostic agents across `claude`, `codex`, `agy`, and shell scripts through a local user daemon. Each workspace agent owns its conversation, memory and named routines. A repo workspace accepts Send, Ask and Design handoffs. The home template supports personal work across projects. The ops coordinator can dispatch work, manage routines across agents and communicate over Telegram.
 
 Each agent is one continuous conversation. Sessions, resets, compactions and memory writes are points on that conversation, not separate things to browse. An agent can work several sessions at once: a message never interrupts a running session, and every new session starts with a fleet-built briefing (the agent's notes, shared memory, the sessions running alongside, and the last 20 messages) so it remembers across resets.
 
@@ -24,7 +24,7 @@ The web dashboard is the primary desktop console for:
 
 1. **Triage:** the agent roster says which agents need a decision, which failed, which are working and what each said last. Parked `fleet ask` questions are answered in one click. Learning is reflective, not manual: retrospectives come from analyzing transcripts, so the dashboard asks for no per-run ratings.
 2. **Talking to agents:** open an agent, read its conversation (tool calls with parameters, optionally hidden), and message it; repo agents take Send, Ask or Design handoffs.
-3. **Drill-in control:** each agent's Details (schedule, guardrails and calibration, usage, session history and raw logs, definition editing, pause) and Memory (its own notes and charts) slide out on demand inside the agent page.
+3. **Drill-in control:** each agent's Details (routines and schedules, guardrails and calibration, usage, session history and raw logs, definition editing, pause) and Memory (its own notes and charts) slide out on demand inside the agent page.
 4. **Shared memory:** the Memory page in the top bar holds what belongs to no single agent (what fleet knows about you and the daily logs), alongside every agent's notes and a search across all of it.
 
 Success means opening `fleet open` and knowing at once what needs judgment, then acting (answer, message, stop, pause, edit memory or definition, create an agent) without dropping back to the terminal.
@@ -36,7 +36,7 @@ Unlike harness-specific schedulers or cloud CI dashboards, `fleet` is a local, h
 ## Operating Context
 
 - Runs on an always-on desktop Mac (`launchd` LaunchAgent `com.fleet.daemon`), typically checked in a desktop browser at `http://127.0.0.1:7420`, paired with Telegram for away-from-desk notifications/questions and the `fleet` CLI for terminal workflows.
-- First real automations: issue triage + decision-free PR implementation, performance monitoring and optimization, infrastructure monitoring and recommendations, weekly retrospectives, and a Telegram concierge agent.
+- First real automations: issue triage + decision-free PR implementation, performance monitoring and optimization, infrastructure monitoring and recommendations, weekly retrospectives, and the ops coordinator on Telegram.
 - All state lives in one local WAL-mode SQLite DB (`sessions`, `session_events`, `questions`, `notifications`, `metrics`, `artifacts`, `one_shots`, `agent_runtime`, `telegram_state`, `memory_fts`) with live WebSocket updates on `/api/live`.
 
 ## Capabilities and Constraints

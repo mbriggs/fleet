@@ -8,7 +8,7 @@ test.describe('Human decisions', () => {
     await expect(gate).toHaveCount(1);
     await expect(gate).toContainText('triage');
     await expect(gate).toContainText('Include the migration in PR 419');
-    await expect(page.locator('#announceText')).toHaveText('1 agent is holding for your call');
+    await expect(page.locator('#announceText')).toHaveText('1 decision waiting for you');
     await expect(page).toHaveTitle('(1) Decision needed · fleet');
     await expect(page.locator('#crumbAlert')).toBeVisible();
     await expect(agentRow(page, 'triage').locator('.status-cell')).toHaveText('Needs you');

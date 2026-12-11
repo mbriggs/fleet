@@ -10,7 +10,7 @@ test.describe('Agent roster', () => {
     await expect(perf.locator('.status-cell')).toHaveText('New');
     await expect(perf.locator('.plate')).toHaveText('PC');
     await expect(page.locator('#announceText')).toHaveText('All clear. Nothing needs you.');
-    await expect(page.locator('.board-end-left')).toHaveText('End of board · 6 agents');
+    await expect(page.locator('.board-end-left')).toHaveText('6 agents');
   });
 
   test('a session that finishes while you watch updates its row without a reload', async ({ page, fleet }) => {
@@ -49,12 +49,13 @@ test.describe('Agent roster', () => {
 
   test('a new agent with instructions is created and opened', async ({ page }) => {
     await page.locator('#btnNewAgent').click();
-    await page.locator('#naName').fill('nightly-digest');
+    await page.locator('[data-template=home]').click();
+    await page.locator('#naName').fill('notebook');
     await page.locator('#naHarness').selectOption('script');
     await page.getByRole('button', { name: 'Create agent' }).click();
 
-    await expect(page).toHaveURL(/#\/agents\/nightly-digest$/);
-    await expect(page.locator('#agentName')).toHaveText('nightly-digest');
+    await expect(page).toHaveURL(/#\/agents\/notebook$/);
+    await expect(page.locator('#agentName')).toHaveText('notebook');
     await expect(page.locator('.conv-empty')).toContainText('No conversation yet');
   });
 
@@ -67,8 +68,8 @@ test.describe('Agent roster', () => {
   test('a workspace becomes an agent that works through handoffs and routines', async ({ page, fleet }) => {
     await page.locator('#btnNewAgent').click();
     await page.getByRole('button', { name: 'Workspace' }).click();
-    await page.locator('#nrName').fill('scratch');
-    await page.locator('#nrPath').fill(fleet.daemon.home);
+    await page.locator('#naName').fill('scratch');
+    await page.locator('#naRepo').fill(fleet.daemon.home);
     await page.getByRole('button', { name: 'Create agent' }).click();
 
     await expect(page.locator('#agentName')).toHaveText('scratch');
@@ -89,21 +90,21 @@ test.describe('Agent roster', () => {
   test('a scheduled workspace shows its next routine; ops is on call', async ({ page }) => {
     const nightly = agentRow(page, 'nightly');
     await expect(nightly.locator('.agent-next')).toContainText(/^(\w{3} )?03:00/);
-    await expect(nightly.locator('.agent-next')).toContainText('1 routine');
+    await expect(nightly.locator('.agent-next')).toContainText('audit');
     await expect(agentRow(page, 'ops').locator('.agent-next')).toHaveText('On call');
     await expect(agentRow(page, 'perf-check').locator('.agent-next')).toHaveText('On request');
   });
 
-  test('rows sort by urgency: needs you, then working, then failed, then the rest', async ({ page, fleet }) => {
+  test('rows sort by urgency: needs you, then failed, then working, then the rest', async ({ page, fleet }) => {
     await fleet.runToEnd('infra-check');
     const lh = await fleet.trigger('long-haul');
     await fleet.waitForRun(lh.id, ['running']);
     await fleet.runToEnd('triage', ['parked']);
     const order = page.locator('.agent-row');
     await expect(order.nth(0)).toHaveAttribute('data-agent', 'triage');
-    await expect(order.nth(1)).toHaveAttribute('data-agent', 'long-haul');
-    await expect(order.nth(2)).toHaveAttribute('data-agent', 'infra-check');
-    await expect(order.nth(0).locator('.agent-latest')).toContainText('Waiting for your call above');
+    await expect(order.nth(1)).toHaveAttribute('data-agent', 'infra-check');
+    await expect(order.nth(2)).toHaveAttribute('data-agent', 'long-haul');
+    await expect(order.nth(0).locator('.agent-latest')).toContainText('Awaiting your answer');
     await fleet.api(`/api/sessions/${lh.id}/cancel`, { method: 'POST', body: {} });
   });
 
@@ -116,7 +117,7 @@ test.describe('Agent roster', () => {
 
   test('a paused agent says so on the roster', async ({ page, fleet }) => {
     await fleet.api('/api/agents/nightly/pause', { method: 'POST', body: {} });
-    await expect(agentRow(page, 'nightly').locator('.status-cell')).toHaveText('Paused');
+    await expect(agentRow(page, 'nightly').locator('.status-cell')).toHaveText('Schedules paused');
     await expect(agentRow(page, 'nightly').locator('.plate')).toHaveClass(/is-paused/);
   });
 
@@ -141,4 +142,109 @@ test.describe('Agent roster', () => {
     await page.keyboard.press('Escape');
     await expect(page.locator('#newAgentForm')).toBeHidden();
   });
+});
+
+test('status filters keep pending decisions and the conversation index available', async ({ page, fleet }) => {
+  await fleet.runToEnd('infra-check');
+  await fleet.runToEnd('triage', ['parked']);
+  const filters = page.getByRole('group', { name: 'Filter by status' });
+  await filters.getByRole('button', { name: 'Needs attention 2' }).click();
+  await expect(page.locator('.agent-row')).toHaveCount(2);
+  await page.locator('#rosterSearch').fill('infra');
+  await expect(page.locator('.agent-row')).toHaveCount(1);
+  await filters.getByRole('button', { name: 'Working' }).click();
+  await expect(page.getByText('No matching agents')).toBeVisible();
+  await expect(page.locator('#gateStack .gate-item')).toBeVisible();
+  await page.getByRole('button', { name: 'Conversations' }).click();
+  const index = page.getByRole('navigation', { name: 'Conversations' });
+  await index.getByRole('link', { name: /perf-check/ }).click();
+  await expect(page.locator('#agentName')).toHaveText('perf-check');
+  await page.getByRole('button', { name: 'Conversations' }).click();
+  await expect(index.locator('[aria-current]')).toContainText('perf-check');
+});
+
+test('a session on the shared time axis opens its conversation at the right run', async ({ page, fleet }) => {
+  const run = await fleet.runToEnd('infra-check');
+  const lane = page.locator('[data-lane="infra-check"]');
+  await expect(lane.locator('.error')).toHaveCount(1);
+  await page.getByLabel('Activity range').selectOption('1');
+  await lane.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('infra-check · Last 1h');
+  await expect(dialog.getByRole('link', { name: /failed/ })).toHaveAttribute('href', `#/runs/${run.id}`);
+  await page.keyboard.press('Escape');
+  await lane.locator('.error').click();
+  await expect(page.locator(`.session[data-run-id="${run.id}"]`)).toBeInViewport();
+});
+
+test('the roster remains usable when session history fails', async ({ page }) => {
+  await page.route('**/api/sessions?limit=*', (route) => route.abort());
+  await page.reload();
+  await expect(page.locator('#activityNote')).toHaveText('History unavailable');
+  await agentRow(page, 'triage').click();
+  await expect(page.locator('#agentName')).toHaveText('triage');
+});
+
+test('the time window clips old sessions and keeps overlapping work visible', async ({ page }) => {
+  const now = Date.now();
+  const ago = (hours) => new Date(now - hours * 3600000).toISOString();
+  await page.route('**/api/sessions?limit=*', (route) => route.fulfill({ json:
+    [[0.6, 0.3], [0.7, 0.2], [0.8, 0.2], [1.5, 0.4], [8, 7]].map(([start, end], id) => ({
+      id, agent_id: 'ops', status: 'completed', created_at: ago(start), finished_at: ago(end),
+    })),
+  }));
+  await page.reload();
+  const marks = page.locator('[data-lane="ops"] .activity-mark');
+  await expect(marks).toHaveCount(5);
+  await page.getByLabel('Activity range').selectOption('1');
+  await expect(marks).toHaveCount(4);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const bounds = await marks.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+    for (let i = 1; i < bounds.length; i++) expect(bounds[i].top).toBeGreaterThan(bounds[i - 1].bottom);
+  }
+  await page.getByRole('button', { name: 'Conversations' }).click();
+  const index = page.getByRole('navigation', { name: 'Conversations' });
+  await expect(index).toBeInViewport({ ratio: 1 });
+  await index.getByRole('link', { name: /ops/ }).click();
+  await expect(page.locator('#agentName')).toHaveText('ops');
+});
+
+test('the playhead identifies concurrent agents and clears on exit', async ({ page }) => {
+  const ago = (hours) => new Date(Date.now() - hours * 3600000).toISOString();
+  await page.route('**/api/sessions?limit=*', (route) => route.fulfill({ json:
+    ['ops', 'triage', 'nightly'].map((agent_id, id) => ({
+      id, agent_id, status: 'completed', created_at: ago(14), finished_at: ago(id === 2 ? 13 : 10),
+    })),
+  }));
+  await page.reload();
+  await expect(page.locator('.activity-mark')).toHaveCount(3);
+  await page.locator('#timeAxis').hover();
+  const highlighted = page.locator('.at-cursor .agent-row');
+  await expect(highlighted).toHaveCount(2);
+  await expect(highlighted.nth(0)).toHaveAttribute('data-agent', 'ops');
+  await expect(highlighted.nth(1)).toHaveAttribute('data-agent', 'triage');
+  await page.locator('#btnNewAgent').hover();
+  await expect(highlighted).toHaveCount(0);
+});
+
+test('the variable dashboard typeface loads from the daemon', async ({ page, fleet }) => {
+  const font = await page.request.get(`${fleet.baseURL}/assets/archivo.woff2`);
+  expect(font.headers()['content-type']).toBe('font/woff2');
+  expect(await page.evaluate(async () => (await document.fonts.load('850 52px Archivo')).length)).toBeGreaterThan(0);
+});
+
+test('an agent can need an answer, have a tripped routine and still be working', async ({ page }) => {
+  await page.route('**/api/agents', (route) => route.fulfill({ json: [{
+    name: 'ops', kind: 'ops', waiting: 1, running: 2,
+    routines: [{ name: 'patrol', description: 'Fleet health', circuit_tripped: true }],
+  }] }));
+  await page.reload();
+  const ops = agentRow(page, 'ops');
+  await expect(ops.locator('.status-cell')).toHaveText(['Needs you', 'Routine tripped', '2 working']);
+  await expect(page.locator('.routine-link')).toContainText('Tripped');
+  for (const name of ['Working 1', 'Needs attention 1']) {
+    await page.locator('#statusFilters').getByRole('button', { name }).click();
+    await expect(ops).toBeVisible();
+  }
 });

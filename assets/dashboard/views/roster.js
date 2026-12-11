@@ -1,53 +1,58 @@
+import { labelQuestions, paintActivity } from './activity.js';
 import {
   state, reducedMotion, $, enc, esc, plural, isToday, fmtClock, fmtWhen, relTime,
   shortPath, rebuildPlateMap, plateCode, showToast, preserveFocus,
 } from '../state.js';
 import { api, postJson } from '../api.js';
-import { lineSignalSvg, renderMarkdown, wireCopyAndCharts } from '../markdown.js';
+import { renderMarkdown, wireCopyAndCharts } from '../markdown.js';
 import { renderConversation } from './conversation.js';
 import { scheduleRefresh } from '../app.js';
 
-// ---------- Station clock ----------
-(function drawClockTicks() {
-  let out = '';
-  for (let i = 0; i < 60; i++) {
-    const hour = i % 5 === 0;
-    out += `<line x1="24" y1="2.6" x2="24" y2="${hour ? 7.8 : 4.4}" stroke-width="${hour ? 2.2 : 0.8}" transform="rotate(${i * 6} 24 24)" />`;
+let lastIndexMarkup = '';
+export function updateIndex() {
+  const index = $('agentIndex');
+  const agents = [...state.agents].sort((a, b) => a.name.localeCompare(b.name));
+  const links = agents.map((a) => {
+    const current = state.view === 'agent' && a.name === state.agentName;
+    const status = agentState(a);
+    return `<a href="#/agents/${enc(a.name)}" data-state="${status.key}" ${current ? 'aria-current="page"' : ''}
+      title="${esc(a.name)} · ${esc(status.label)}"><span>${esc(a.name)}</span><span class="sr-only">${esc(status.label)}</span></a>`;
+  }).join('');
+  document.querySelector('.directory-toggle').hidden = !agents.length;
+  if (lastIndexMarkup === links) return;
+  const focused = index.contains(document.activeElement) ? document.activeElement.href : null;
+  index.innerHTML = links;
+  lastIndexMarkup = links;
+  if (focused) Array.from(index.children).find((a) => a.href === focused)?.focus({ preventScroll: true });
+}
+
+// Mirror a hash of the name so the same agent always has the same glyph,
+// even as agents join, leave or reorder in the roster.
+export function agentGlyph(name) {
+  let hash = 2166136261;
+  for (const c of name) hash = Math.imul(hash ^ c.codePointAt(0), 16777619);
+  let pixels = '';
+  for (let y = 0; y < 7; y++) {
+    for (let x = 0; x < 7; x++) {
+      const bit = y * 4 + Math.min(x, 6 - x);
+      if ((hash >>> bit) & 1) pixels += `M${x} ${y}h1v1h-1z`;
+    }
   }
-  $('clockTicks').innerHTML = out;
-})();
-let clockRaf = null, clockTimer = null;
-export function updateStationClock() {
-  const now = new Date();
-  const h = now.getHours() % 12, m = now.getMinutes();
-  const raw = now.getSeconds() + now.getMilliseconds() / 1000;
-  const sec = reducedMotion.matches ? now.getSeconds() : Math.min(60, (raw / 58.5) * 60);
-  $('clockHour').setAttribute('transform', `rotate(${(h * 30 + m * 0.5).toFixed(1)} 24 24)`);
-  $('clockMin').setAttribute('transform', `rotate(${(m * 6).toFixed(1)} 24 24)`);
-  $('clockSec').setAttribute('transform', `rotate(${(sec * 6).toFixed(1)} 24 24)`);
+  return `<svg viewBox="0 0 7 7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="${pixels}"/></svg><span class="sr-only">${esc(plateCode(name))}</span>`;
 }
-export function stopStationClock() {
-  if (clockRaf) { cancelAnimationFrame(clockRaf); clockRaf = null; }
-  if (clockTimer) { clearInterval(clockTimer); clockTimer = null; }
-}
-export function startStationClock() {
-  stopStationClock();
-  updateStationClock();
-  if (document.hidden || state.view !== 'roster') return;
-  if (reducedMotion.matches) { clockTimer = setInterval(updateStationClock, 1000); return; }
-  const tick = () => { updateStationClock(); clockRaf = requestAnimationFrame(tick); };
-  clockRaf = requestAnimationFrame(tick);
-}
-document.addEventListener('visibilitychange', () => (document.hidden ? stopStationClock() : startStationClock()));
-reducedMotion.addEventListener('change', startStationClock);
 
 // ---------- Agent state ----------
 export function agentState(a) {
   if (a.waiting > 0) return { key: 'needs', label: 'Needs you', plate: 'is-needs' };
-  if (a.running > 0) return { key: 'working', label: a.running > 1 ? `Working ×${a.running}` : 'Working', plate: 'is-working' };
+  return operationalState(a);
+}
+
+function operationalState(a) {
   if (a.circuit_tripped) return { key: 'failed', label: 'Tripped', plate: '' };
-  if (a.paused) return { key: 'paused', label: 'Paused', plate: 'is-paused' };
+  if (a.routines?.some((r) => r.circuit_tripped)) return { key: 'failed', label: 'Routine tripped', plate: '' };
   if (a.last_status === 'failed' || a.last_status === 'timed_out') return { key: 'failed', label: 'Failed', plate: '' };
+  if (a.running > 0) return { key: 'working', label: a.running > 1 ? `Working ×${a.running}` : 'Working', plate: 'is-working' };
+  if (a.paused) return { key: 'paused', label: 'Schedules paused', plate: 'is-paused' };
   if (!a.last_status) return { key: 'new', label: 'New', plate: '' };
   return { key: 'ok', label: 'Idle', plate: '' };
 }
@@ -56,35 +61,45 @@ export function stateCell(s, flipped) {
   return `<span class="status-cell st-${s.key}${flipped ? ' is-flipped' : ''}"><span class="sem"></span>${esc(s.label)}</span>`;
 }
 
+export function agentStatus(a, flipped = false) {
+  const primary = agentState(a);
+  const states = [stateCell(primary, flipped)];
+  if (primary.key === 'needs') {
+    const other = operationalState(a);
+    if (other.key === 'failed') states.push(stateCell(other));
+  }
+  if (a.running && primary.key !== 'working') {
+    states.push(stateCell({ key: 'working', label: `${a.running} working` }));
+  }
+  return states.join('');
+}
+
+export function routineState(a, r) {
+  if (r.circuit_tripped) return { key: 'failed', label: 'Tripped' };
+  if (a.circuit_tripped) return { key: 'failed', label: 'Agent tripped' };
+  if (r.paused) return { key: 'paused', label: 'Paused' };
+  if (a.paused) return { key: 'paused', label: 'Schedules paused' };
+  return r.schedule ? { key: 'ok', label: 'Scheduled' } : { key: 'new', label: 'Manual' };
+}
+
+function nextTime(iso) {
+  return isToday(iso) ? fmtClock(iso) : `${new Date(iso).toLocaleDateString([], { weekday: 'short' })} ${fmtClock(iso)}`;
+}
+
 export function nextLine(a) {
   const routines = a.routines || [];
-  if (a.kind === 'ops') {
-    if (a.next_run_at) {
-      const iso = a.next_run_at;
-      return { main: isToday(iso) ? fmtClock(iso) : `${new Date(iso).toLocaleDateString([], { weekday: 'short' })} ${fmtClock(iso)}`, sub: 'ops · Telegram', quiet: false };
-    }
-    return { main: 'On call', sub: 'here and Telegram', quiet: true };
-  }
-  if (a.paused && routines.some((r) => r.schedule)) {
-    return { main: 'Paused', sub: `${routines.length} ${plural(routines.length, 'routine', 'routines')}`, quiet: true, showSub: true };
-  }
   if (a.next_run_at) {
-    const iso = a.next_run_at;
-    return {
-      main: isToday(iso) ? fmtClock(iso) : `${new Date(iso).toLocaleDateString([], { weekday: 'short' })} ${fmtClock(iso)}`,
-      sub: `${routines.length} ${plural(routines.length, 'routine', 'routines')}`,
-      quiet: false,
-    };
+    const names = routines.filter((r) => r.next_run_at === a.next_run_at).map((r) => r.name);
+    return { main: nextTime(a.next_run_at), sub: names.join(', ') };
   }
-  if (routines.length) {
-    return { main: 'On request', sub: `${routines.length} ${plural(routines.length, 'routine', 'routines')}`, quiet: true, showSub: true };
-  }
-  return { main: 'On request', sub: a.repo_path ? 'dispatch' : 'no routines', quiet: true };
+  if (a.paused || a.circuit_tripped) return { main: 'Paused' };
+  if (routines.some((r) => r.schedule)) return { main: 'No active schedule' };
+  return { main: a.kind === 'ops' ? 'On call' : 'On request', quiet: true };
 }
 
 export function rosterOrder(a) {
   const s = agentState(a).key;
-  return { needs: 0, working: 1, failed: 2, ok: 3, paused: 4, new: 5 }[s] ?? 6;
+  return { needs: 0, working: 2, failed: 1, ok: 3, paused: 4, new: 5 }[s] ?? 6;
 }
 
 export function updateTopbarCounts() {
@@ -94,13 +109,28 @@ export function updateTopbarCounts() {
   $('crumbCount').setAttribute('title', `${n} ${plural(n, 'agent', 'agents')}`);
   const alertEl = $('crumbAlert');
   if (p > 0) {
-    alertEl.textContent = `${p} ${plural(p, 'call', 'calls')}`;
+    alertEl.textContent = `${p} ${plural(p, 'decision', 'decisions')}`;
     alertEl.setAttribute('aria-label', `${p} ${plural(p, 'decision', 'decisions')} waiting`);
     alertEl.classList.remove('hidden');
   } else {
     alertEl.classList.add('hidden');
   }
 }
+
+function matchesStatus(agent, status) {
+  if (status === 'all') return true;
+  if (status === 'working') return agent.running > 0;
+  const { key } = agentState(agent);
+  return key === 'needs' || key === 'failed';
+}
+
+$('statusFilters').addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  state.rosterStatus = button.dataset.status;
+  state.rosterIdx = -1;
+  renderRoster();
+});
 
 export function visibleRosterAgents() {
   const q = state.rosterQuery.trim().toLowerCase();
@@ -112,23 +142,52 @@ export function visibleRosterAgents() {
       return String(y.last_activity_at || '').localeCompare(String(x.last_activity_at || ''));
     })
     .filter((a) => {
+      if (!matchesStatus(a, state.rosterStatus)) return false;
       if (!q) return true;
       const hay = `${a.name} ${a.description || ''} ${a.repo_path || ''} ${a.last_line?.text || ''}`.toLowerCase();
-      return hay.includes(q);
+      return hay.includes(q) || a.routines?.some((r) => `${r.name} ${r.description || ''}`.toLowerCase().includes(q));
     });
 }
+
+function routineRow(a, r) {
+  const status = routineState(a, r);
+  return `<div class="activity-row routine-row">
+    <a class="routine-link" href="#/agents/${enc(a.name)}/routines/${enc(r.name)}" aria-label="${esc(a.name)} routine ${esc(r.name)}">
+      <span class="routine-name">${esc(r.name)}</span>
+      ${stateCell(status)}
+      <span class="routine-purpose" title="${esc(r.description)}">${esc(r.description)}</span>
+      <span class="routine-time">${r.next_run_at ? esc(nextTime(r.next_run_at)) : ''}</span>
+    </a>
+    <button type="button" class="activity-lane" data-lane="${esc(a.name)}" data-routine="${esc(r.name)}" aria-haspopup="dialog"></button>
+  </div>`;
+}
+
+$('showRoutines').checked = localStorage.getItem('fleet.showRoutines') !== '0';
+$('showRoutines').addEventListener('change', () => {
+  localStorage.setItem('fleet.showRoutines', $('showRoutines').checked ? '1' : '0');
+  renderRoster();
+});
 
 // ---------- Roster ----------
 export function renderRoster() {
   const wrap = $('rosterWrap');
   rebuildPlateMap();
   updateTopbarCounts();
-  $('rosterSearch').classList.toggle('hidden', state.agents.length < 3 && !state.rosterQuery);
+  const hasRoutines = state.agents.some((a) => a.routines?.length);
+  $('routineToggle').classList.toggle('hidden', !hasRoutines);
+  $('rosterSearch').classList.toggle('hidden', !hasRoutines && state.agents.length < 3 && !state.rosterQuery);
+
+  $('statusFilters').hidden = !state.agents.length;
+  for (const button of $('statusFilters').children) {
+    const status = button.dataset.status;
+    button.setAttribute('aria-pressed', String(state.rosterStatus === status));
+    button.querySelector('span').textContent = status === 'all' ? state.agents.length
+      : state.agents.filter((a) => matchesStatus(a, status)).length;
+  }
 
   if (!state.agents.length) {
     wrap.innerHTML = `
       <div class="roster"><div class="empty-box">
-        ${lineSignalSvg('dark')}
         <h2>No agents yet</h2>
         <p>Create a workspace agent for a repository, a catch-all home workspace, or ops for Telegram. Create one here, or from the terminal:</p>
         <span class="cmd-chip">fleet agent init my-app --repo ~/src/my-app</span>
@@ -141,7 +200,7 @@ export function renderRoster() {
     wrap.innerHTML = `
       <div class="roster"><div class="empty-box">
         <h2>No matching agents</h2>
-        <p>Nothing matched “${esc(state.rosterQuery)}”. Clear the filter to see all ${state.agents.length} agents.</p>
+        <p>No agents match these filters. Select All and clear the search to see every agent.</p>
       </div></div>`;
     return;
   }
@@ -161,35 +220,41 @@ export function renderRoster() {
     const hasRepo = Boolean(a.repo_path);
     const routinesCount = (a.routines || []).length;
     const latest = ask
-      ? `<span class="line"><strong>Waiting for your call above</strong></span><span class="cell-sub">asked ${esc(relTime(ask.created_at))}</span>`
+      ? `<span class="line"><strong>Awaiting your answer</strong></span><span class="cell-sub">asked ${esc(relTime(ask.created_at))}</span>`
       : a.last_line
         ? `<span class="line">${a.last_line.from === 'you' ? '<span class="from-you">You: </span>' : ''}${esc(a.last_line.text)}</span><span class="cell-sub">${esc(relTime(a.last_line.at))}</span>`
         : `<span class="line none">${hasRepo ? 'No handoffs yet' : 'Nothing said yet'}</span>`;
-    const wsPath = shortPath(a.repo_path);
-    const sub = hasRepo
-      ? (routinesCount ? `${wsPath} · ${routinesCount} ${plural(routinesCount, 'routine', 'routines')}` : wsPath)
-      : (a.description || (isOps ? 'Fleet operations coordinator' : 'Workspace agent'));
-    const showSub = !next.quiet || next.showSub;
+    const sub = isOps ? 'Fleet coordinator' : hasRepo ? shortPath(a.repo_path) : (a.description || 'Workspace');
+    const split = routinesCount && $('showRoutines').checked;
+    const count = routinesCount ? `${routinesCount} ${plural(routinesCount, 'routine', 'routines')}` : '';
     return `
+      <div class="activity-row">
       <a class="agent-row${s.key === 'needs' ? ' is-needs' : ''}${arriving ? ' is-arriving' : ''}${idx === state.rosterIdx ? ' is-kbd' : ''}" href="#/agents/${enc(a.name)}" data-agent="${esc(a.name)}">
-        <span class="plate ${s.plate}" aria-hidden="true">${esc(plateCode(a.name))}</span>
-        <span class="agent-id"><strong>${esc(a.name)}</strong><span class="cell-sub" title="${esc(hasRepo ? a.repo_path : sub)}">${esc(sub)}</span></span>
+        <span class="plate ${s.plate}" aria-hidden="true">${agentGlyph(a.name)}</span>
+        <span class="agent-id"><strong>${esc(a.name)}</strong>${count ? `<span class="routine-count">${count}</span>` : ''}<span class="cell-sub" title="${esc(hasRepo ? a.repo_path : sub)}">${esc(sub)}</span></span>
         <span class="agent-latest">${latest}</span>
-        <span class="agent-next${next.quiet ? ' is-quiet' : ''}">${esc(next.main)}${showSub ? `<span class="cell-sub">${esc(next.sub)}</span>` : ''}</span>
-        <span class="agent-state">${stateCell(s, flipped)}</span>
-      </a>`;
+        <span class="agent-next${next.quiet ? ' is-quiet' : ''}">${esc(next.main)}${next.sub ? `<span class="cell-sub" title="${esc(next.sub)}">${esc(next.sub)}</span>` : ''}</span>
+        <span class="agent-state">${agentStatus(a, flipped)}</span>
+      </a>
+      <button type="button" class="activity-lane" data-lane="${esc(a.name)}" aria-haspopup="dialog"></button>
+      </div>
+      ${split ? a.routines.map((r) => routineRow(a, r)).join('') : ''}`;
   }).join('');
   state.primed = true;
 
   wrap.innerHTML = `
     <div class="roster" aria-label="Agents">
-      <div class="roster-head" aria-hidden="true"><span>Line</span><span>Agent</span><span>Latest</span><span>Next</span><span>State</span></div>
+      <div class="activity-row" aria-hidden="true">
+        <div class="roster-head"><span>Agent</span><span>Status</span><span>Latest activity</span><span>Next routine</span></div>
+        <div class="axis"><div id="timeAxis"></div><span id="cursorTime"></span></div>
+      </div>
       ${rows}
     </div>
     <div class="board-end">
-      <span class="board-end-left">End of board · ${agents.length} ${plural(agents.length, 'agent', 'agents')}</span>
-      <span>J/K step · / filter · N new · ? keys</span>
+      <span class="board-end-left">${agents.length} ${plural(agents.length, 'agent', 'agents')}</span>
+      <span>J/K navigate · / search · N new agent</span>
     </div>`;
+  paintActivity();
 }
 
 $('rosterSearch').addEventListener('input', (e) => {
@@ -205,7 +270,8 @@ export function gateHtml(m, { showAgent }) {
   return `
     <div class="gate-item" data-gate="${esc(m.id)}">
       <div class="gate-head">
-        ${showAgent ? `<span class="plate is-needs" aria-hidden="true">${esc(plateCode(agent))}</span><a href="#/agents/${enc(agent)}">${esc(agent)}</a>` : '<strong>Waiting for your call</strong>'}
+        ${showAgent ? `<span class="plate is-needs" aria-hidden="true">${agentGlyph(agent)}</span><a href="#/agents/${enc(agent)}">${esc(agent)}</a>` : '<strong>Decision needed</strong>'}
+        ${showAgent && m.session_id ? `<span class="question-source" data-question-session="${esc(m.session_id)}"></span>` : ''}
         <span class="gate-when">asked ${esc(relTime(m.created_at))}</span>
       </div>
       <div class="gate-body">${renderMarkdown(m.body)}</div>
@@ -246,6 +312,7 @@ export function renderGates() {
   const stack = $('gateStack');
   preserveFocus(() => {
     stack.innerHTML = state.pending.map((m) => gateHtml(m, { showAgent: true })).join('');
+    labelQuestions();
     wireGates(stack);
   });
 }
@@ -271,7 +338,7 @@ export async function answerQuestion(id, answer) {
 
 export function boardAnnouncement() {
   const p = state.pending.length;
-  if (p) return { tone: 'needs', text: `${p} ${plural(p, 'agent is', 'agents are')} holding for your call`, detail: '' };
+  if (p) return { tone: 'needs', text: `${p} ${plural(p, 'decision', 'decisions')} waiting for you`, detail: '' };
   const h = state.health;
   if (h?.ops_watchdog?.consecutive_alerts > 0) {
     return {
@@ -287,12 +354,15 @@ export function boardAnnouncement() {
       detail: h.telegram.last_error || '',
     };
   }
-  const broken = state.agents.filter((a) => a.circuit_tripped || a.last_status === 'failed' || a.last_status === 'timed_out');
+  const broken = state.agents.filter((a) => agentState(a).key === 'failed');
   if (broken.length) {
     const a = broken[0];
+    const tripped = a.routines?.find((r) => r.circuit_tripped);
+    const issue = a.circuit_tripped ? `${a.name} schedules tripped`
+      : tripped ? `${a.name} · ${tripped.name} tripped` : `${a.name} failed its last session`;
     return {
       tone: 'failed',
-      text: broken.length === 1 ? `${a.name} failed its last session` : `${broken.length} agents failed their last session`,
+      text: broken.length === 1 ? issue : `${broken.length} agents need attention`,
       detail: a.last_activity_at ? fmtWhen(a.last_activity_at) : '',
     };
   }
@@ -337,9 +407,11 @@ export function updateTabSignals() {
   const key = p ? 'needs' : working ? 'working' : 'rest';
   if (key === state.faviconKey) return;
   state.faviconKey = key;
-  const svg = key === 'needs'
-    ? `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='#D62828'/><rect x='11' y='11' width='10' height='10' fill='#FFFFFF'/></svg>`
-    : `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='#141517'/><rect x='7' y='7' width='9' height='9' fill='#D62828'/>${key === 'working' ? "<rect x='7' y='22' width='18' height='3' fill='#1D4ED8'/>" : ''}</svg>`;
+  const fill = { needs: '#FFD52A', working: '#154DDA', rest: '#181915' }[key];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+    <rect width="32" height="32" rx="6" fill="${fill}"/>
+    <path transform="translate(2 2)" fill="${key === 'needs' ? '#181915' : '#FFFFFF'}" d="${document.querySelector('.brand-mark path').getAttribute('d')}"/>
+  </svg>`;
   $('favicon').href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
@@ -355,6 +427,7 @@ export async function refreshRoster() {
   $('versionLabel').textContent = `v${health.version}`;
   rebuildPlateMap();
   updateTopbarCounts();
+  updateIndex();
   if (state.view === 'roster') {
     renderRoster();
     renderGates();
@@ -370,25 +443,32 @@ export function toggleNewAgent(show) {
   const open = show ?? form.classList.contains('hidden');
   if (open && state.view !== 'roster') location.hash = '#/';
   form.classList.toggle('hidden', !open);
-  if (open) (state.newKind === 'workspace' ? $('nrName') : $('naName')).focus();
+  if (open) $('naName').focus();
 }
 $('btnNewAgent').addEventListener('click', () => toggleNewAgent());
 $('btnNewAgentTop').addEventListener('click', () => toggleNewAgent(true));
 $('btnCancelAgent').addEventListener('click', () => toggleNewAgent(false));
-for (const b of document.querySelectorAll('#newKind [data-new-kind]')) {
-  b.addEventListener('click', () => {
-    state.newKind = b.dataset.newKind;
-    for (const x of document.querySelectorAll('#newKind [data-new-kind]')) {
-      x.setAttribute('aria-pressed', String(x === b));
-    }
-    $('newRoutineFields').classList.toggle('hidden', state.newKind !== 'routine');
-    $('newRepoFields').classList.toggle('hidden', state.newKind !== 'workspace');
-    $('newKindHint').textContent = state.newKind === 'workspace'
-      ? 'A workspace agent handles interactive dispatch (send/ask/design) and can run any number of scheduled routines sharing its memory.'
-      : 'Add scheduled routines from Details; until then it works whenever you message it.';
-    $('naErr').textContent = '';
-  });
+const templateHints = {
+  workspace: 'Give a project its own agent. Set a repository path for Send, Ask and Design handoffs.',
+  home: 'A personal workspace for notes, research and tasks across projects.',
+  ops: 'Coordinate the whole fleet from the dashboard and Telegram. Ops can dispatch work and manage other agents’ routines.',
+};
+function selectTemplate(template) {
+  state.agentTemplate = template;
+  for (const button of $('newKind').querySelectorAll('[data-template]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.template === template));
+  }
+  $('naName').placeholder = template === 'workspace' ? 'my-app' : template;
+  $('naPathField').classList.toggle('hidden', template === 'ops');
+  $('naDeliveryField').classList.toggle('hidden', template !== 'workspace');
+  $('newKindHint').textContent = templateHints[template];
+  $('naErr').textContent = '';
 }
+$('newKind').addEventListener('click', (event) => {
+  if (event.target.dataset.template) selectTemplate(event.target.dataset.template);
+});
+selectTemplate(state.agentTemplate);
+
 $('newAgentForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const err = $('naErr');
@@ -399,25 +479,16 @@ $('newAgentForm').addEventListener('submit', async (e) => {
   const orig = btn.textContent;
   btn.textContent = 'Creating…';
   try {
-    let name;
-    if (state.newKind === 'workspace') {
-      name = $('nrName').value.trim();
-      const repo = $('nrPath').value.trim();
-      if (!name || !repo) { err.textContent = 'A workspace agent needs a name and a path.'; return; }
-      await postJson('/api/agents', {
-        name,
-        template: 'workspace',
-        harness: $('nrHarness').value || null,
-        repo,
-        workspace: 'auto',
-        delivery: $('nrDelivery').value,
-      });
-    } else {
-      name = $('naName').value.trim();
-      if (!name) { err.textContent = 'Give the agent a name.'; return; }
-      await postJson('/api/agents', { name, template: $('naTemplate').value, harness: $('naHarness').value, repo: $('naRepo').value.trim() || null });
-    }
-    ['naName', 'naRepo', 'nrName', 'nrPath'].forEach((id) => { $(id).value = ''; });
+    const name = $('naName').value.trim();
+    if (!name) { err.textContent = 'Give the agent a name.'; return; }
+    const template = state.agentTemplate;
+    const repo = template === 'ops' ? null : $('naRepo').value.trim() || null;
+    await postJson('/api/agents', {
+      name, template, repo, harness: $('naHarness').value || null,
+      delivery: template === 'workspace' ? $('naDelivery').value : undefined,
+    });
+    $('newAgentForm').reset();
+    selectTemplate('workspace');
     toggleNewAgent(false);
     await refreshRoster();
     showToast(`Created ${name}`);

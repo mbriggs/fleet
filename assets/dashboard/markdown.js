@@ -1,16 +1,5 @@
 import { esc, fmtWhen, copyText } from './state.js';
 
-export function lineSignalSvg(aspect) {
-  const top = aspect === 'stop' ? '#D62828' : '#2E3036';
-  const low = aspect === 'clear' ? '#22C55E' : '#2E3036';
-  return `<svg class="line-signal" viewBox="0 0 30 58" aria-hidden="true">
-    <rect x="2" y="1" width="26" height="42" fill="#141517" />
-    <circle cx="15" cy="13" r="6.5" fill="${top}"${aspect === 'stop' ? ' class="lamp-lit"' : ''} />
-    <circle cx="15" cy="31" r="6.5" fill="${low}"${aspect === 'clear' ? ' class="lamp-lit"' : ''} />
-    <rect x="13.5" y="43" width="3" height="15" fill="#141517" />
-  </svg>`;
-}
-
 export function harnessLogoSvg(harness) {
   const h = String(harness || '').toLowerCase();
   if (h === 'claude') return `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.8l1.2 7.2 5.4-4.9-3.1 6.6 7.3-.4-6.3 3.7 6.3 3.7-7.3-.4 3.1 6.6-5.4-4.9-1.2 7.2-1.2-7.2-5.4 4.9 3.1-6.6-7.3.4 6.3-3.7-6.3-3.7 7.3.4-3.1-6.6 5.4 4.9z"/></svg>`;
@@ -205,7 +194,7 @@ export function renderMetricCardHtml(chart) {
   const breached = chart.target != null && Number.isFinite(chart.target)
     ? (isCeilingMetric ? latest.value > chart.target : latest.value < chart.target)
     : false;
-  const endColor = breached ? '#D62828' : '#141517';
+  const endColor = breached ? '#BF3018' : '#181915';
 
   let target = '';
   if (chart.target != null && Number.isFinite(chart.target)) {
@@ -235,7 +224,7 @@ export function renderMetricCardHtml(chart) {
       <svg class="spark-svg" viewBox="0 0 360 84" role="img" aria-label="${esc(chart.title)} trend">
         <line x1="${x0}" y1="14" x2="${x1}" y2="14" stroke="#E5E5DF" /><line x1="${x0}" y1="43" x2="${x1}" y2="43" stroke="#E5E5DF" /><line x1="${x0}" y1="72" x2="${x1}" y2="72" stroke="#E5E5DF" />
         ${target}
-        <polyline class="spark-line" style="--line-len:${Math.max(12, Math.ceil(len + 4))}" fill="none" stroke="#141517" stroke-width="1.8" points="${poly}" />
+        <polyline class="spark-line" style="--line-len:${Math.max(12, Math.ceil(len + 4))}" fill="none" stroke="#181915" stroke-width="1.8" points="${poly}" />
         <rect class="spark-end" x="${(last.x - 3.2).toFixed(1)}" y="${(last.y - 3.2).toFixed(1)}" width="6.4" height="6.4" fill="${endColor}" />
         ${hitDots}
       </svg>

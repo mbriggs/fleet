@@ -44,6 +44,7 @@ pub async fn dashboard_asset(Path(path): Path<String>) -> Response {
         Some("css") => "text/css; charset=utf-8",
         Some("html") => "text/html; charset=utf-8",
         Some("svg") => "image/svg+xml",
+        Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     };
     let mut resp = (StatusCode::OK, file.contents()).into_response();

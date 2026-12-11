@@ -8,7 +8,7 @@ import { api, postJson } from '../api.js';
 import {
   harnessLogoSvg, renderMarkdown, renderMetricCardHtml, wireCopyAndCharts, highlightJson,
 } from '../markdown.js';
-import { agentState, stateCell, refreshRoster } from './roster.js';
+import { agentStatus, routineState, stateCell, refreshRoster } from './roster.js';
 import { toolPrimaryArg, refreshAgent, renderConversation } from './conversation.js';
 import { scheduleRefresh } from '../app.js';
 
@@ -17,6 +17,8 @@ export function syncSidePanelModalAttrs() {
   const sp = $('sidePanel');
   const open = Boolean(state.panel);
   const isOverlay = open && window.matchMedia('(max-width: 1100px)').matches;
+  const title = state.panel === 'memory' ? 'Memory' : 'Details';
+  $('sidePanelTitle').textContent = isOverlay ? `${state.agentName} · ${title}` : title;
   $('panelBackdrop').classList.toggle('hidden', !isOverlay);
   if (isOverlay) {
     sp.setAttribute('role', 'dialog');
@@ -56,8 +58,6 @@ export function setPanel(panel, { fromRoute = false, force = false, opener = nul
   $('agentLayout').classList.toggle('has-wide-panel', open && state.panelWide);
   $('btnDetails').setAttribute('aria-pressed', String(state.panel === 'details'));
   $('btnMemory').setAttribute('aria-pressed', String(state.panel === 'memory'));
-  $('sidePanelTitle').textContent = state.panel === 'memory' ? 'Memory' : 'Details';
-  $('btnWidenPanel').classList.toggle('hidden', !open || window.matchMedia('(max-width: 1100px)').matches);
   $('btnWidenPanel').textContent = state.panelWide ? 'Standard' : 'Wider';
   syncSidePanelModalAttrs();
   if (!fromRoute && state.agentName) {
@@ -86,7 +86,6 @@ export function renderDetailsPanel() {
   const a = d.agent;
   const isOps = a.kind === 'ops';
   const hasRepo = Boolean(a.repo_path);
-  const s = agentState(a);
   const sessions = d.sessions || [];
   const routines = a.routines || [];
   const spend = sessions.reduce((n, r) => n + (r.cost_usd || 0), 0);
@@ -97,7 +96,7 @@ export function renderDetailsPanel() {
     : 'Workspace, dispatch & routines';
 
   const kv = [];
-  kv.push(['State', stateCell(s, false)]);
+  kv.push(['State', agentStatus(a)]);
   kv.push(['Kind', esc(kindLabel)]);
   if (a.harness) kv.push(['Harness', `<span class="harness-logo">${harnessLogoSvg(a.harness)}</span> ${esc(a.harness)}${a.model ? ` <span class="mono muted">${esc(a.model)}</span>` : ''}`]);
   if (a.repo_path) kv.push(['Path', `<span class="mono">${esc(a.repo_path)}</span>`]);
@@ -108,24 +107,18 @@ export function renderDetailsPanel() {
 
   const actions = [];
   if (!isOps && !hasRepo) actions.push(`<button class="btn btn-primary btn-sm" type="button" id="btnRunNow">Start a session now</button>`);
-  actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnPause">${a.paused || a.circuit_tripped ? 'Resume' : 'Pause'}</button>`);
+  actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnPause">${a.paused || a.circuit_tripped ? 'Resume schedules' : 'Pause schedules'}</button>`);
   if (d.calibration) actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnCalibrate">Apply calibrated guardrails</button>`);
   actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnEditDefinition">Edit definition</button>`);
   if (!isOps) actions.push(`<button class="btn btn-subtle btn-sm is-destructive" type="button" id="btnRemoveRepo">Remove workspace</button>`);
 
   const routineRows = routines.map((r) => {
-    const rState = r.circuit_tripped
-      ? { key: 'failed', label: 'Tripped' }
-      : (r.paused || a.paused)
-        ? { key: 'paused', label: 'Paused' }
-        : r.schedule
-          ? { key: 'ok', label: 'Active' }
-          : { key: 'new', label: 'Manual' };
+    const rState = routineState(a, r);
     const sched = r.schedule
       ? `<span class="mono">${esc(r.schedule)}</span>${r.next_run_at ? ` · next <span class="mono">${esc(fmtWhen(r.next_run_at))}</span>` : ''}`
       : '<span class="muted">manual</span>';
     return `
-      <div class="routine-item" data-routine="${esc(r.name)}">
+      <div class="routine-item" tabindex="-1" data-routine="${esc(r.name)}">
         <div class="routine-head">
           <div class="routine-id">
             <strong>${esc(r.name)}</strong>
@@ -201,8 +194,9 @@ export function renderDetailsPanel() {
         <button class="btn btn-subtle btn-sm" type="button" id="btnAddRoutine">${state.routineAdding ? 'Close' : '+ Add routine'}</button>
       </div>
       <div class="panel-body">
+        <p class="routine-context">Routines share ${esc(a.name)}’s memory and conversation. Each has its own instructions.</p>
         ${addRoutineForm}
-        ${routines.length ? `<div class="routine-list">${routineRows}</div>` : (!state.routineAdding ? '<div class="mem-empty">No routines yet. Add a recurring check or scheduled prompt that shares this agent’s memory.</div>' : '')}
+        ${routines.length ? `<div class="routine-list">${routineRows}</div>` : (!state.routineAdding ? '<div class="mem-empty">No routines yet. Add a task to run manually or on a schedule.</div>' : '')}
         <div id="routineEditorWrap"></div>
       </div>
     </section>
@@ -225,7 +219,7 @@ export function renderDetailsPanel() {
     const resume = a.paused || a.circuit_tripped;
     try {
       await postJson(`/api/agents/${enc(a.name)}/${resume ? 'unpause' : 'pause'}`, {});
-      showToast(resume ? `${a.name} resumed` : `${a.name} paused`);
+      showToast(`${a.name} schedules ${resume ? 'resumed' : 'paused'}`);
       scheduleRefresh(0);
     } catch (err) { showToast(err.message, true); }
   });
