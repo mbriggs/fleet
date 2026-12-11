@@ -1,5 +1,5 @@
 import {
-  state, memState, $, enc, esc, shortId, plural, fmtClockSec, fmtWhen, fmtDur,
+  state, memState, reducedMotion, $, enc, esc, shortId, plural, fmtClockSec, fmtWhen, fmtDur,
   fmtTokens, fmtCost, guardrailText, copyText, hasDirtyDef, hasDirtyRoutine,
   hasAnyUnsavedEdits, clearAllDirtyEdits, showToast, preserveFocus, wireTwoStep,
   currentAgent, todayLogPath, memFileLabel,
@@ -49,11 +49,17 @@ export function setPanel(panel, { fromRoute = false, force = false, opener = nul
     return;
   }
   if (opener) state.panelOpener = opener;
-  const wasOpen = Boolean(state.panel);
+  const previous = state.panel;
+  const wasOpen = Boolean(previous);
+  const side = $('sidePanel');
+  if (wasOpen && !next && !reducedMotion.matches) {
+    side.style.setProperty('--closing-width', `${side.offsetWidth}px`);
+  }
   state.panel = next;
   if (!next) state.panelWide = false;
   const open = Boolean(state.panel);
-  $('sidePanel').classList.toggle('hidden', !open);
+  side.inert = !open;
+  side.classList.toggle('hidden', !open);
   $('agentLayout').classList.toggle('has-panel', open);
   $('agentLayout').classList.toggle('has-wide-panel', open && state.panelWide);
   $('btnDetails').setAttribute('aria-pressed', String(state.panel === 'details'));
@@ -66,6 +72,9 @@ export function setPanel(panel, { fromRoute = false, force = false, opener = nul
   }
   if (state.panel === 'details') renderDetailsPanel();
   if (state.panel === 'memory') loadMemoryPanel();
+  if (open && wasOpen && next !== previous && !reducedMotion.matches) {
+    $('panelBody').animate([{ opacity: 0.45 }, { opacity: 1 }], { duration: 130, easing: 'ease-in-out' });
+  }
   if (open && window.matchMedia('(max-width: 1100px)').matches) $('btnClosePanel').focus();
   if (!open && wasOpen && state.panelOpener) { state.panelOpener.focus(); state.panelOpener = null; }
 }
