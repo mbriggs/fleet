@@ -7,10 +7,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use fleet_api::{DoctorCheckItem, DoctorResponse, HealthResponse};
+use fleet_core::agent::{AgentTemplate, HarnessKind, build_template_agent};
 use fleet_core::config::{FleetPaths, format_url_host};
+use fleet_core::ids::{AgentId, RoutineId};
+use fleet_core::routine::{RoutineTemplate, build_template_routine};
 use fleet_store::atomic_fs::{FileVisibility, atomic_write_sync};
 use fleet_store::secrets::sanitize_search_path;
-use fleet_store::{SecretsStore, load_config_sync, save_config_sync};
+use fleet_store::{AgentStore, SecretsStore, load_config_sync, save_config_sync};
 use serde::Serialize;
 use tokio::process::Command;
 use uuid::Uuid;
@@ -101,19 +104,74 @@ pub async fn run_install(paths: &FleetPaths, service_mode: ServiceMode) -> Resul
     paths.ensure_dirs()?;
     let bin_dest = install_binary(&home)?;
     let (cfg, captured_path) = update_installed_config(paths)?;
-    sync_keychain_best_effort(paths, &captured_path).await?;
+    let effective_paths = paths.clone().with_config(&cfg)?;
+    effective_paths.ensure_dirs()?;
+    if seed_default_ops_if_empty(&effective_paths.agents_dir, cfg.default_harness).await? {
+        println!(
+            "Seeded agent:     ops (with patrol routine) in {}",
+            effective_paths.agents_dir.display()
+        );
+    }
+    sync_keychain_best_effort(&effective_paths, &captured_path).await?;
     install_skills_into_home(&home)?;
 
     if service_mode == ServiceMode::LoadLaunchAgent && cfg!(target_os = "macos") {
-        bootstrap_launch_agent(&home, &bin_dest, paths, &captured_path).await?;
+        bootstrap_launch_agent(&home, &bin_dest, &effective_paths, &captured_path).await?;
     }
 
     println!(
         "Dashboard URL:    http://{}:{}",
         format_url_host(&cfg.bind_host),
-        paths.effective_port(&cfg)
+        effective_paths.effective_port(&cfg)
     );
     Ok(())
+}
+
+/// Seed the built-in `ops` coordinator and its scheduled `patrol` routine when `agents_dir`
+/// has no existing agents (ignoring dotfiles such as `.DS_Store`).
+///
+/// Never overwrites or resurrects `ops` once any other agent exists in `agents_dir`.
+async fn seed_default_ops_if_empty(
+    agents_dir: &Path,
+    default_harness: HarnessKind,
+) -> Result<bool> {
+    if has_visible_entries(agents_dir)? {
+        return Ok(false);
+    }
+    let store = AgentStore::new(agents_dir.to_path_buf());
+    let ops_id = AgentId::new("ops")?;
+    let patrol_id = RoutineId::new("patrol")?;
+    let ops = build_template_agent(
+        ops_id.clone(),
+        AgentTemplate::Ops,
+        default_harness,
+        None,
+        None,
+        agents_dir,
+    );
+    store.create(&ops).await?;
+    let patrol = build_template_routine(
+        patrol_id,
+        RoutineTemplate::Patrol,
+        None,
+        None,
+        &store.routines_dir_for(&ops_id),
+    );
+    store.create_routine(&ops_id, &patrol).await?;
+    Ok(true)
+}
+
+fn has_visible_entries(dir: &Path) -> Result<bool> {
+    if !dir.exists() {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().starts_with('.') {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn install_binary(home: &Path) -> Result<PathBuf> {
@@ -605,5 +663,55 @@ mod tests {
 
         remove_binary_and_data(&fake_home, &paths, PurgeMode::PurgeAll).unwrap();
         assert!(!fleet_home.exists());
+    }
+
+    #[tokio::test]
+    async fn seed_default_ops_if_empty_seeds_once_and_never_resurrects_deleted_ops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents_dir = tmp.path().join("agents");
+        fs::create_dir_all(&agents_dir).unwrap();
+        // macOS Finder dotfiles must not prevent fresh-install seeding.
+        fs::write(agents_dir.join(".DS_Store"), b"").unwrap();
+
+        assert!(
+            seed_default_ops_if_empty(&agents_dir, HarnessKind::Claude)
+                .await
+                .unwrap()
+        );
+        let store = AgentStore::new(agents_dir.clone());
+        let ops = store.get(&AgentId::new("ops").unwrap()).await.unwrap();
+        assert_eq!(ops.meta.kind(), fleet_core::agent::AgentKind::Ops);
+        assert_eq!(ops.meta.harness, HarnessKind::Claude);
+        assert_eq!(ops.routines.len(), 1);
+        assert_eq!(ops.routines[0].meta.name.as_str(), "patrol");
+        assert_eq!(
+            ops.routines[0].meta.schedule.as_deref(),
+            Some("0 */4 * * *")
+        );
+
+        // Re-running is a no-op.
+        assert!(
+            !seed_default_ops_if_empty(&agents_dir, HarnessKind::Codex)
+                .await
+                .unwrap()
+        );
+
+        // Deleting ops when another agent exists does NOT resurrect ops on upgrade.
+        store.delete(&AgentId::new("ops").unwrap()).await.unwrap();
+        let ws = build_template_agent(
+            AgentId::new("gs").unwrap(),
+            AgentTemplate::Workspace,
+            HarnessKind::Claude,
+            None,
+            None,
+            &agents_dir,
+        );
+        store.create(&ws).await.unwrap();
+        assert!(
+            !seed_default_ops_if_empty(&agents_dir, HarnessKind::Claude)
+                .await
+                .unwrap()
+        );
+        assert!(store.get(&AgentId::new("ops").unwrap()).await.is_err());
     }
 }
