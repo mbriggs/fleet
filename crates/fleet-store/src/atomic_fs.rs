@@ -69,6 +69,16 @@ pub fn ensure_no_symlink_components(root: &Path, rel: &Path) -> Result<PathBuf> 
 /// Open a regular file without following symlinks and read at most `max_bytes` as UTF-8.
 /// Returns `Ok(None)` when the path does not exist.
 pub fn read_file_no_symlink(path: &Path, max_bytes: usize) -> Result<Option<String>> {
+    let Some(buf) = read_bytes_no_symlink(path, max_bytes)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(buf).map_err(|_| {
+        FleetError::InvalidInput(format!("file {} is not valid UTF-8", path.display()))
+    })?;
+    Ok(Some(text))
+}
+
+pub(crate) fn read_bytes_no_symlink(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -120,10 +130,7 @@ pub fn read_file_no_symlink(path: &Path, max_bytes: usize) -> Result<Option<Stri
         )));
     }
 
-    let text = String::from_utf8(buf).map_err(|_| {
-        FleetError::InvalidInput(format!("file {} is not valid UTF-8", path.display()))
-    })?;
-    Ok(Some(text))
+    Ok(Some(buf))
 }
 
 fn prepare_temp_file(

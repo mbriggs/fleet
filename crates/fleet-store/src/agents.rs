@@ -11,6 +11,10 @@ use crate::atomic_fs::{
     FileVisibility, atomic_write_noclobber_sync, atomic_write_sync, read_file_no_symlink,
 };
 
+const AVATAR_FILE: &str = "fleet-avatar.png";
+const AVATAR_SIDE: u32 = 160;
+pub const AVATAR_BYTES: usize = (AVATAR_SIDE * AVATAR_SIDE * 4) as usize;
+
 const MAX_AGENT_FILE_BYTES: usize = 256 * 1024;
 
 /// Single daemon-side owner for `agents/<name>/agent.md` and `agents/<name>/routines/<routine>.md`.
@@ -68,6 +72,48 @@ impl AgentStore {
         tokio::task::spawn_blocking(move || load_one_sync(&dir, &id_owned))
             .await
             .map_err(|e| FleetError::Internal(format!("blocking agent get failed: {e}")))?
+    }
+
+    pub async fn avatar(&self, id: &AgentId) -> Result<Vec<u8>> {
+        let root = self.dir.clone();
+        let id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            let path = avatar_path(&root, &id)?;
+            crate::atomic_fs::read_bytes_no_symlink(&path, AVATAR_BYTES * 2)?
+                .ok_or_else(|| FleetError::not_found("avatar", id.as_str()))
+        })
+        .await
+        .map_err(|e| FleetError::Internal(format!("reading agent image: {e}")))?
+    }
+
+    /// Accept only a fixed-size RGBA raster. The daemon encodes a fresh PNG
+    /// without parsing user-supplied image containers or retaining metadata.
+    pub async fn set_avatar(&self, id: &AgentId, pixels: Option<Vec<u8>>) -> Result<()> {
+        let _guard = self.write_lock.lock().await;
+        let root = self.dir.clone();
+        let id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            let path = avatar_path(&root, &id)?;
+            let Some(pixels) = pixels else {
+                return remove_regular_file_sync(&path, "avatar", id.as_str());
+            };
+            if pixels.len() != AVATAR_BYTES {
+                return Err(FleetError::InvalidInput(format!(
+                    "expected {AVATAR_SIDE}×{AVATAR_SIDE} RGBA pixels"
+                )));
+            }
+            let mut data = Vec::new();
+            let mut encoder = png::Encoder::new(&mut data, AVATAR_SIDE, AVATAR_SIDE);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .and_then(|mut writer| writer.write_image_data(&pixels))
+                .map_err(|e| FleetError::Internal(format!("encoding agent image: {e}")))?;
+            atomic_write_sync(&path, &data, FileVisibility::OwnerOnly)
+        })
+        .await
+        .map_err(|e| FleetError::Internal(format!("saving agent image: {e}")))?
     }
 
     /// Read raw Markdown source of an agent definition.
@@ -295,12 +341,42 @@ fn ensure_no_case_collision_sync(
     Ok(())
 }
 
+fn avatar_path(root: &Path, id: &AgentId) -> Result<PathBuf> {
+    let dir = crate::atomic_fs::ensure_no_symlink_components(root, Path::new(id.as_str()))?;
+    if !std::fs::symlink_metadata(dir.join("agent.md")).is_ok_and(|m| m.is_file()) {
+        return Err(FleetError::not_found("agent", id.as_str()));
+    }
+    let path = dir.join(AVATAR_FILE);
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file()) {
+        return Err(FleetError::Forbidden(
+            "expected a regular agent image file".into(),
+        ));
+    }
+    Ok(path)
+}
+
+fn avatar_version(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path.with_file_name(AVATAR_FILE)).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some(
+        meta.modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos()
+            .to_string(),
+    )
+}
+
 fn load_one_sync(dir: &Path, id: &AgentId) -> Result<AgentDef> {
     let path = dir.join(id.as_str()).join("agent.md");
     let Some(raw) = read_file_no_symlink(&path, MAX_AGENT_FILE_BYTES)? else {
         return Err(FleetError::not_found("agent", id.as_str()));
     };
     let mut def = parse_agent_markdown(&raw, &path)?;
+    def.avatar_version = avatar_version(&path);
     def.routines = load_routines_sync(&dir.join(id.as_str()).join("routines"))?;
     Ok(def)
 }
@@ -335,6 +411,7 @@ fn try_load_agent_file(path: &Path, routines_dir: &Path) -> Option<AgentDef> {
     match read_file_no_symlink(path, MAX_AGENT_FILE_BYTES).and_then(|opt| match opt {
         Some(raw) => {
             let mut def = parse_agent_markdown(&raw, path)?;
+            def.avatar_version = avatar_version(path);
             def.routines = load_routines_sync(routines_dir)?;
             Ok(def)
         }
@@ -402,6 +479,10 @@ fn remove_agent_dir_sync(agent_dir: &Path, id: &AgentId) -> Result<()> {
     }
     if !meta.file_type().is_dir() {
         return Err(FleetError::not_found("agent", id.as_str()));
+    }
+    let avatar = agent_dir.join(AVATAR_FILE);
+    if std::fs::symlink_metadata(&avatar).is_ok_and(|m| m.is_file()) {
+        remove_regular_file_sync(&avatar, "avatar", id.as_str())?;
     }
     let agent_md = agent_dir.join("agent.md");
     if std::fs::symlink_metadata(&agent_md).is_ok() {
@@ -477,6 +558,82 @@ mod tests {
         std::fs::create_dir_all(&broken_dir).unwrap();
         std::fs::write(broken_dir.join("agent.md"), "not valid frontmatter").unwrap();
         assert!(matches!(store.get(&id).await, Err(FleetError::Config(_))));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agent_image_does_not_follow_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = AgentStore::new(tmp.path().to_path_buf());
+        let id = AgentId::new("demo").unwrap();
+        let dir = tmp.path().join("demo");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("agent.md"), "untouched").unwrap();
+        std::os::unix::fs::symlink("agent.md", dir.join(AVATAR_FILE)).unwrap();
+        assert!(matches!(
+            store.avatar(&id).await,
+            Err(FleetError::Forbidden(_))
+        ));
+        assert!(matches!(
+            store.set_avatar(&id, Some(vec![0; AVATAR_BYTES])).await,
+            Err(FleetError::Forbidden(_))
+        ));
+        assert!(matches!(
+            store.set_avatar(&id, None).await,
+            Err(FleetError::Forbidden(_))
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("agent.md")).unwrap(),
+            "untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_images_persist_separately_and_follow_agent_deletion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = AgentStore::new(tmp.path().to_path_buf());
+        let id = AgentId::new("demo").unwrap();
+        let draft = build_template_agent(
+            id.clone(),
+            AgentTemplate::Workspace,
+            HarnessKind::Script,
+            None,
+            None,
+            tmp.path(),
+        );
+        let pixels = vec![128; AVATAR_BYTES];
+        assert!(matches!(
+            store.set_avatar(&id, Some(pixels.clone())).await,
+            Err(FleetError::NotFound { .. })
+        ));
+        store.create(&draft).await.unwrap();
+        let source = store.read_source(&id).await.unwrap();
+        assert!(matches!(
+            store.set_avatar(&id, Some(vec![0])).await,
+            Err(FleetError::InvalidInput(_))
+        ));
+        assert!(store.get(&id).await.unwrap().avatar_version.is_none());
+        store.set_avatar(&id, Some(pixels.clone())).await.unwrap();
+        let reopened = AgentStore::new(tmp.path().to_path_buf());
+        let version = reopened.get(&id).await.unwrap().avatar_version;
+        assert!(version.is_some());
+        assert_eq!(reopened.list().await.unwrap()[0].avatar_version, version);
+        assert_eq!(source, reopened.read_source(&id).await.unwrap());
+        let png = reopened.avatar(&id).await.unwrap();
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut decoded = vec![0; AVATAR_BYTES];
+        decoder.next_frame(&mut decoded).unwrap();
+        assert_eq!(pixels, decoded);
+        reopened.set_avatar(&id, None).await.unwrap();
+        assert!(matches!(
+            reopened.avatar(&id).await,
+            Err(FleetError::NotFound { .. })
+        ));
+        reopened.set_avatar(&id, Some(pixels)).await.unwrap();
+        reopened.delete(&id).await.unwrap();
+        assert!(!tmp.path().join("demo").exists());
     }
 
     #[tokio::test]

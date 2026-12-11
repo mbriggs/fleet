@@ -334,6 +334,43 @@ async fn calibrate_agent_mode(
     Ok(Json(svc.calibrate_agent(caller, &id, mode).await?))
 }
 
+pub async fn api_get_avatar(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path(name): Path<String>,
+) -> ApiResult<Response> {
+    let data = svc.agent_avatar(&caller, &AgentId::new(name)?).await?;
+    Ok((
+        [
+            (CONTENT_TYPE, "image/png"),
+            (CACHE_CONTROL, "private, max-age=3600"),
+        ],
+        data,
+    )
+        .into_response())
+}
+
+pub async fn api_put_avatar(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path(name): Path<String>,
+    pixels: axum::body::Bytes,
+) -> ApiResult<Json<()>> {
+    svc.set_agent_avatar(&caller, &AgentId::new(name)?, Some(pixels.to_vec()))
+        .await?;
+    Ok(Json(()))
+}
+
+pub async fn api_delete_avatar(
+    State(svc): State<Arc<FleetService>>,
+    Extension(caller): Extension<Caller>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<()>> {
+    svc.set_agent_avatar(&caller, &AgentId::new(name)?, None)
+        .await?;
+    Ok(Json(()))
+}
+
 pub async fn api_get_agent_source(
     State(svc): State<Arc<FleetService>>,
     Extension(caller): Extension<Caller>,
@@ -901,6 +938,7 @@ fn to_routine_summary_dto(r: fleet_runtime::RoutineSummary) -> RoutineSummaryDto
 
 fn to_agent_summary_dto(s: fleet_runtime::AgentSummary) -> AgentSummaryDto {
     AgentSummaryDto {
+        avatar_version: s.agent.avatar_version,
         name: s.agent.meta.name,
         kind: s.kind,
         description: s.agent.meta.description,

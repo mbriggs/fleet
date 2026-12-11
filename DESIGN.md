@@ -83,7 +83,7 @@ Fine rules divide a single flat score. Shadows separate floating menus, panels a
 
 ## Shapes
 
-Mirror a hash of the agent name across a 7×7 pixel grid. Repeat the same symbol in the roster, question and conversation. Keep clips and the yellow question sheet square at the corners.
+Use a saved square image when available. Otherwise mirror a hash of the agent name across a 7×7 pixel grid. Repeat the same symbol in the roster, question and conversation. Keep clips and the yellow question sheet square at the corners.
 
 ## Components
 

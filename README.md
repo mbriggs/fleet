@@ -57,6 +57,8 @@ Each workspace gets one logical agent with one roster row, one unified conversat
 - Workspace agents (template `workspace`, the default) own one repository each.
 - `home` (template `home`) is an optional catch-all workspace for personal notes, research, and tasks that do not belong to a single project repository.
 
+To customize an agent’s image, click its icon in the conversation header or choose **Details → Edit image**. Choose a PNG, JPEG, WebP or GIF up to 10 MB. Zoom and drag to frame it, then select **Save image**. Fleet stores a single 160 × 160 PNG beside `agent.md` as `fleet-avatar.png`. **Use pixel icon** followed by **Save image** removes the custom file. If you track agent definitions in Git, include the PNG to share it or ignore it to keep it local.
+
 Agents live at `$FLEET_AGENTS_DIR/<name>/agent.md` with their routines at `$FLEET_AGENTS_DIR/<name>/routines/<routine>.md`. To track your agent definitions in git, set `agents_dir` in `$FLEET_HOME/config.toml` to a repository directory. Operational settings (`harness`, `repo`, `workspace`, `secrets`, `env`, `post_check`, `guardrails`, `extra_args`) stay on the parent agent; routines declare only schedule, prompt, `pre_check`, and light overrides (`delivery`, `permissions`, `model`, `effort`, `overlap`, `missed_schedule`, `notify`).
 
 ```markdown

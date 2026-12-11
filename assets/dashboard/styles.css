@@ -117,10 +117,10 @@ input, select, textarea, button { font-family: inherit; font-size: 13px; caret-c
   100% { transform: translateY(0); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .brand.is-greeting path { animation: fleet-shift 360ms cubic-bezier(.37, 0, .63, 1); }
-  .agent-row .plate.is-greeting svg { animation: agent-nod 300ms cubic-bezier(.37, 0, .63, 1); }
-  .brand-mark path:nth-child(2) { animation-delay: 30ms; }
-  .brand-mark path:nth-child(3) { animation-delay: 60ms; }
+  .brand.is-greeting path { animation: fleet-shift 288ms cubic-bezier(.37, 0, .63, 1); }
+  .agent-row .plate.is-greeting :is(svg, img) { animation: agent-nod 240ms cubic-bezier(.37, 0, .63, 1); }
+  .brand-mark path:nth-child(2) { animation-delay: 24ms; }
+  .brand-mark path:nth-child(3) { animation-delay: 48ms; }
 }
 .brand-version { color: var(--bar-muted); font: 11px var(--mono); letter-spacing: normal; }
 .crumb, .bar-icon-btn, .bar-action, .crumb-alert {
@@ -175,7 +175,8 @@ input, select, textarea, button { font-family: inherit; font-size: 13px; caret-c
 .directory a[data-state="needs"]::before { background: #FFD52A; }
 .directory a[data-state="working"]::before { background: #88ACFF; }
 .directory a[data-state="failed"]::before { background: #FF929D; }
-.directory a span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.directory .agent-image { width: 21px; height: 21px; }
+.directory a span:not(.sr-only) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 @media (max-width: 1100px) {
   .crumb svg, .brand-version { display: none; }
@@ -856,21 +857,46 @@ details.tool > summary:hover, details.tool-cluster > summary:hover { background:
 .composer-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
 .composer-hint { font-family: var(--mono); font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 
+/* Custom images keep the same footprint as each pixel symbol. */
+.plate .agent-image { width: 100%; height: 100%; }
+.plate .agent-image + svg { display: none; }
+.agent-image { object-fit: cover; border-radius: var(--radius); }
+#agentPlate { padding: 0; border: 0; background: transparent; cursor: pointer; }
+#agentPlate:hover { outline: 1px solid var(--input-rule); outline-offset: 3px; }
+#avatarDialog { padding: 0; width: min(380px, 94vw); max-height: 92dvh; border: 0; border-radius: var(--radius); background: var(--paper); color: var(--ink); }
+#avatarDialog::backdrop { background: #18191580; }
+#avatarTitle { margin: 0; padding: 15px 20px; color: var(--paper); background: var(--ink); font-size: 16px; font-weight: 630; overflow-wrap: anywhere; }
+.avatar-editor { padding: 20px; display: grid; justify-items: center; gap: 14px; font-size: 13px; }
+.avatar-editor p { color: var(--ink-2); text-align: center; max-width: 36ch; margin: 0; }
+.avatar-editor .action-row { justify-content: center; }
+#avatarPreview { width: 160px; height: 160px; background: var(--stone); outline: 1px solid var(--rule); }
+#avatarCurrent:not([hidden]) { display: flex; width: 100%; height: 100%; }
+#avatarDialog [hidden] { display: none; }
+#avatarCurrent svg { width: 98px; height: 98px; }
+#avatarCrop { cursor: grab; touch-action: none; }
+#avatarCrop:active { cursor: grabbing; }
+#cropTools:not([hidden]) { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: center; }
+#avatarZoom { width: 100%; accent-color: var(--ink); }
+#cropHint { grid-column: 1 / -1; }
+#avatarError { color: var(--signal-red); }
+#avatarError:empty { display: none; }
+#avatarDialog > .action-row { padding: 12px 20px; border-top: 1px solid var(--rule); justify-content: flex-end; }
+
 /* Side panel */
 @media (prefers-reduced-motion: no-preference) {
   .side-panel, .panel-backdrop, .directory {
-    transition: opacity 160ms ease-in-out, translate 160ms ease-in-out;
+    transition: opacity 128ms ease-in-out, translate 128ms ease-in-out;
   }
   @supports (transition-behavior: allow-discrete) {
     .side-panel, .panel-backdrop, .directory {
-      transition: opacity 160ms ease-in-out, translate 160ms ease-in-out,
-                  display 160ms allow-discrete, overlay 160ms allow-discrete;
+      transition: opacity 128ms ease-in-out, translate 128ms ease-in-out,
+                  display 128ms allow-discrete, overlay 128ms allow-discrete;
     }
   }
   .side-panel.hidden, .panel-backdrop.hidden, .directory:not(:popover-open) {
     opacity: 0;
     pointer-events: none;
-    transition-duration: 120ms;
+    transition-duration: 96ms;
   }
   .side-panel.hidden { translate: 6px 0; }
   .directory:not(:popover-open) { translate: 0 -4px; }

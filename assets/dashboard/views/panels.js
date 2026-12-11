@@ -8,6 +8,7 @@ import { api, postJson } from '../api.js';
 import {
   harnessLogoSvg, renderMarkdown, renderMetricCardHtml, wireCopyAndCharts, highlightJson,
 } from '../markdown.js';
+import { openAvatarEditor } from './avatar.js';
 import { agentStatus, routineState, stateCell, refreshRoster } from './roster.js';
 import { toolPrimaryArg, refreshAgent, renderConversation } from './conversation.js';
 import { scheduleRefresh } from '../app.js';
@@ -73,7 +74,7 @@ export function setPanel(panel, { fromRoute = false, force = false, opener = nul
   if (state.panel === 'details') renderDetailsPanel();
   if (state.panel === 'memory') loadMemoryPanel();
   if (open && wasOpen && next !== previous && !reducedMotion.matches) {
-    $('panelBody').animate([{ opacity: 0.45 }, { opacity: 1 }], { duration: 130, easing: 'ease-in-out' });
+    $('panelBody').animate([{ opacity: 0.45 }, { opacity: 1 }], { duration: 104, easing: 'ease-in-out' });
   }
   if (open && window.matchMedia('(max-width: 1100px)').matches) $('btnClosePanel').focus();
   if (!open && wasOpen && state.panelOpener) { state.panelOpener.focus(); state.panelOpener = null; }
@@ -189,7 +190,7 @@ export function renderDetailsPanel() {
 
   body.innerHTML = `
     <section class="panel">
-      <div class="panel-head"><h2>About ${esc(a.name)}</h2></div>
+      <div class="panel-head"><h2>About ${esc(a.name)}</h2><button class="btn btn-subtle btn-sm" type="button" id="btnAvatar" aria-haspopup="dialog">Edit image</button></div>
       <div class="panel-body">
         ${a.description ? `<p style="margin:0 0 10px;font-size:13px">${esc(a.description)}</p>` : ''}
         <dl class="kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>
@@ -216,6 +217,7 @@ export function renderDetailsPanel() {
         ${sessions.length ? `<div class="history-wrap"><table class="history" id="sessionsList"><thead><tr><th>Session</th><th>Status</th><th class="num">Time</th><th class="num">Cost</th><th class="num"><span class="sr-only">Log</span></th></tr></thead><tbody>${historyRows}</tbody></table></div>` : '<div class="mem-empty">No sessions yet.</div>'}
       </div>
     </section>`;
+  $('btnAvatar').addEventListener('click', openAvatarEditor);
 
   $('btnRunNow')?.addEventListener('click', async () => {
     try {

@@ -36,7 +36,7 @@ export function renderAgentHead() {
   const isOps = a.kind === 'ops';
   const hasRepo = Boolean(a.repo_path);
   const routines = a.routines || [];
-  $('agentPlate').innerHTML = agentGlyph(a.name);
+  $('agentPlate').innerHTML = agentGlyph(a.name, a.avatar_version ?? null);
   $('agentPlate').className = `plate plate-lg ${s.plate}`;
   $('agentName').textContent = a.name;
   const next = nextLine(a);
