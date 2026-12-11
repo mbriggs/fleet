@@ -258,7 +258,7 @@ test('the wordmark stays legible while the three logo bars move and settle', asy
   await brand.hover();
   await expect(word).toHaveCSS('color', 'rgb(255, 255, 255)');
   expect(await bars.evaluateAll((paths) => paths.map((p) => getComputedStyle(p).animationDelay)))
-    .toEqual(['0s', '0.045s', '0.09s']);
+    .toEqual(['0s', '0.03s', '0.06s']);
   await brand.evaluate((el) => {
     for (const animation of el.getAnimations({ subtree: true })) animation.pause();
   });

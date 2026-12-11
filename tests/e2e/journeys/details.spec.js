@@ -104,3 +104,22 @@ test('resizing an open panel keeps the agent visible and hides desktop width con
   await expect(page.locator('#sidePanelTitle')).toHaveText('Details');
   await expect(page.locator('#btnWidenPanel')).toBeVisible();
 });
+
+test('reduced motion keeps panel and menu changes immediate', async ({ page, fleet }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openAgent(page, fleet, 'ops');
+  const changes = await page.evaluate(() => {
+    const panel = document.getElementById('sidePanel');
+    const menu = document.getElementById('directory');
+    const body = document.getElementById('panelBody');
+    const counts = [];
+    for (const selector of ['#btnDetails', '#btnMemory', '#btnClosePanel', '.directory-toggle']) {
+      document.querySelector(selector).click();
+      counts.push(panel.getAnimations().length + body.getAnimations().length + menu.getAnimations().length);
+    }
+    return counts;
+  });
+  expect(changes).toEqual([0, 0, 0, 0]);
+  await expect(page.locator('#sidePanel')).toBeHidden();
+  await expect(page.locator('#directory')).toBeVisible();
+});

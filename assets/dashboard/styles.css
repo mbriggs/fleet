@@ -117,10 +117,10 @@ input, select, textarea, button { font-family: inherit; font-size: 13px; caret-c
   100% { transform: translateY(0); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .brand.is-greeting path { animation: fleet-shift 540ms cubic-bezier(.37, 0, .63, 1); }
-  .agent-row .plate.is-greeting svg { animation: agent-nod 460ms cubic-bezier(.37, 0, .63, 1); }
-  .brand-mark path:nth-child(2) { animation-delay: 45ms; }
-  .brand-mark path:nth-child(3) { animation-delay: 90ms; }
+  .brand.is-greeting path { animation: fleet-shift 360ms cubic-bezier(.37, 0, .63, 1); }
+  .agent-row .plate.is-greeting svg { animation: agent-nod 300ms cubic-bezier(.37, 0, .63, 1); }
+  .brand-mark path:nth-child(2) { animation-delay: 30ms; }
+  .brand-mark path:nth-child(3) { animation-delay: 60ms; }
 }
 .brand-version { color: var(--bar-muted); font: 11px var(--mono); letter-spacing: normal; }
 .crumb, .bar-icon-btn, .bar-action, .crumb-alert {
@@ -857,6 +857,38 @@ details.tool > summary:hover, details.tool-cluster > summary:hover { background:
 .composer-hint { font-family: var(--mono); font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 
 /* Side panel */
+@media (prefers-reduced-motion: no-preference) {
+  .side-panel, .panel-backdrop, .directory {
+    transition: opacity 160ms ease-in-out, translate 160ms ease-in-out;
+  }
+  @supports (transition-behavior: allow-discrete) {
+    .side-panel, .panel-backdrop, .directory {
+      transition: opacity 160ms ease-in-out, translate 160ms ease-in-out,
+                  display 160ms allow-discrete, overlay 160ms allow-discrete;
+    }
+  }
+  .side-panel.hidden, .panel-backdrop.hidden, .directory:not(:popover-open) {
+    opacity: 0;
+    pointer-events: none;
+    transition-duration: 120ms;
+  }
+  .side-panel.hidden { translate: 6px 0; }
+  .directory:not(:popover-open) { translate: 0 -4px; }
+  @starting-style {
+    .side-panel, .panel-backdrop, .directory:popover-open { opacity: 0; }
+    .side-panel { translate: 6px 0; }
+    .directory:popover-open { translate: 0 -4px; }
+  }
+  /* Keep the closing panel out of the conversation's grid as it fades. */
+  @media (min-width: 1101px) {
+    .side-panel.hidden {
+      position: fixed;
+      inset: var(--bar-h) 0 0 auto;
+      width: var(--closing-width, 460px);
+    }
+  }
+}
+
 .panel-backdrop {
   position: fixed;
   inset: 0;
