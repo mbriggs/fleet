@@ -29,7 +29,7 @@ disable-model-invocation: true
 
 - `fleet open` opens the authenticated web dashboard (sets the `HttpOnly` session cookie).
 - `fleet agent list|init|show|calibrate|delete`
-- `fleet routine list [agent]` / `fleet routine init|show|edit|delete <agent>:<routine>`
+- `fleet routine list [agent | --all]` / `fleet routine init|show|edit|delete <agent>:<routine>`
 - `fleet run <agent[:routine]> [--wait]`
 - `fleet pause <agent[:routine]>` / `fleet unpause <agent[:routine]>` (pausing an agent pauses all of its routines)
 - `fleet send <agent> "<text>" [--mode send|ask|design] [--wait]` (alias for `fleet message`)

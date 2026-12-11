@@ -234,9 +234,12 @@ pub enum AgentCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum RoutineCmd {
-    /// List routines (omit agent inside a session to list your own; operator omits to list all).
+    /// List routines (omit agent inside a session to list your own; pass `--all` to list every agent's routines).
     List {
         agent: Option<String>,
+        /// List routines across all agents even inside an active agent session.
+        #[arg(long, conflicts_with = "agent")]
+        all: bool,
         #[arg(long)]
         json: bool,
     },

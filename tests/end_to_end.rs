@@ -597,12 +597,14 @@ async fn cli_execute_round_trips_commands_over_admin_socket() {
         Commands::Routine {
             cmd: fleet_cli::args::RoutineCmd::List {
                 agent: Some("cli-demo".to_owned()),
+                all: false,
                 json: true,
             },
         },
         Commands::Routine {
             cmd: fleet_cli::args::RoutineCmd::List {
                 agent: None,
+                all: true,
                 json: false,
             },
         },
@@ -1744,6 +1746,22 @@ async fn ops_session_and_cli_self_observability_end_to_end() {
         .await
         .unwrap();
 
+    daemon
+        .service
+        .create_routine(
+            &Caller::Operator,
+            &worker_id,
+            fleet_runtime::CreateRoutineInput {
+                name: fleet_core::ids::RoutineId::new("check").unwrap(),
+                template: fleet_core::routine::RoutineTemplate::Default,
+                schedule: Some("0 */4 * * *".to_owned()),
+                description: None,
+                instructions: Some("echo check\n".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+
     // Regular workspace agent MUST be forbidden from fleet-wide status/doctor endpoints.
     let worker_md = format!(
         r#"---
@@ -1819,6 +1837,7 @@ capabilities:
 ---
 set -eu
 "{bin}" status --json >/dev/null
+"{bin}" routine list --all --json | grep -q '"agent_id": "worker"'
 doctor_out=$("{bin}" doctor --json || true)
 printf '%s' "$doctor_out" | tr -d '\n ' | grep -q '"name":"daemon","ok":true'
 printf '%s' "$doctor_out" | tr -d '\n ' | grep -q '"name":"daemon:PATH"'
