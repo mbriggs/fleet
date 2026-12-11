@@ -339,10 +339,14 @@ fn build_clean_subprocess(
 ) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear().kill_on_drop(true).current_dir(workdir);
-    for key in ["HOME", "USER", "LANG", "TERM", "TMPDIR"] {
+    for key in ["HOME", "LANG", "TERM", "TMPDIR"] {
         if let Ok(val) = std::env::var(key) {
             cmd.env(key, val);
         }
+    }
+    if let Some(user) = crate::process::current_os_username() {
+        cmd.env("USER", &user);
+        cmd.env("LOGNAME", &user);
     }
     let raw_path = daemon_path
         .map(str::to_owned)

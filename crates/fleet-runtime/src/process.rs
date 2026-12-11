@@ -74,6 +74,23 @@ pub struct ShellCheckOutcome {
 /// Callback invoked synchronously right after `cmd.spawn()` with `(pgid, start_epoch)`.
 pub type PgidCallback = Box<dyn FnOnce(i32, Option<i64>) + Send>;
 
+/// Resolve the current OS username for child environments (`USER` / `LOGNAME`).
+/// Falls back to `getpwuid(geteuid())` when `USER` is absent (e.g. under `launchd`).
+pub(crate) fn current_os_username() -> Option<String> {
+    if let Ok(user) = std::env::var("USER")
+        && !user.trim().is_empty()
+    {
+        return Some(user);
+    }
+    #[cfg(unix)]
+    if let Ok(Some(user)) = nix::unistd::User::from_uid(nix::unistd::geteuid())
+        && !user.name.is_empty()
+    {
+        return Some(user.name);
+    }
+    None
+}
+
 /// Spawn `spec` in its own process group (`setpgid`) with a clean allowlisted environment,
 /// stream bounded stdout/stderr to `log_path` and `line_tx`, optionally forward interactive
 /// stdin lines from `stdin_rx`, and cleanly reap the entire process group (including

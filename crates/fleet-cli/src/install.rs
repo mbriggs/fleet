@@ -74,6 +74,10 @@ pub fn render_launch_agent_plist(
 ) -> Result<String> {
     let mut env = BTreeMap::new();
     env.insert("HOME", home.display().to_string());
+    if let Some(user) = current_os_username() {
+        env.insert("USER", user.clone());
+        env.insert("LOGNAME", user);
+    }
     if let Some(xdg) = xdg_config_home {
         env.insert("XDG_CONFIG_HOME", xdg.to_owned());
     }
@@ -97,6 +101,21 @@ pub fn render_launch_agent_plist(
     let mut buf = Vec::new();
     plist::to_writer_xml(&mut buf, &doc).context("serializing LaunchAgent plist")?;
     String::from_utf8(buf).context("LaunchAgent plist XML was not valid UTF-8")
+}
+
+fn current_os_username() -> Option<String> {
+    if let Ok(user) = std::env::var("USER")
+        && !user.trim().is_empty()
+    {
+        return Some(user);
+    }
+    #[cfg(unix)]
+    if let Ok(Some(user)) = nix::unistd::User::from_uid(nix::unistd::geteuid())
+        && !user.name.is_empty()
+    {
+        return Some(user.name);
+    }
+    None
 }
 
 pub async fn run_install(paths: &FleetPaths, service_mode: ServiceMode) -> Result<()> {
@@ -580,6 +599,15 @@ mod tests {
         assert_eq!(
             env.get("XDG_CONFIG_HOME").and_then(plist::Value::as_string),
             Some("/Users/test/.config")
+        );
+        assert!(
+            env.get("USER")
+                .and_then(plist::Value::as_string)
+                .is_some_and(|u| !u.is_empty())
+        );
+        assert_eq!(
+            env.get("LOGNAME").and_then(plist::Value::as_string),
+            env.get("USER").and_then(plist::Value::as_string)
         );
 
         paths.web_port_from_env = true;

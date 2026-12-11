@@ -1561,14 +1561,9 @@ impl FleetService {
             env.remove(key);
         }
 
-        // Apply authoritative base OS paths AFTER lease/agent env so neither `worktree.env`
-        // nor agent frontmatter can hijack `PATH`, `HOME`, or `XDG_CONFIG_HOME`.
-        if let Some(home) = dirs::home_dir() {
-            env.insert("HOME".to_owned(), home.display().to_string());
-        }
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            env.insert("XDG_CONFIG_HOME".to_owned(), xdg);
-        }
+        // Apply authoritative base OS paths and user identity AFTER lease/agent env so neither
+        // `worktree.env` nor agent frontmatter can hijack `PATH`, `HOME`, `USER`, or `LOGNAME`.
+        apply_base_os_env(&mut env);
         if let Some(p) = &cfg.daemon_path {
             let safe = sanitize_search_path(p);
             env.insert(
@@ -1603,6 +1598,23 @@ impl FleetService {
         }
         env.insert("FLEET_RUN_TOKEN".to_owned(), run_token.to_owned());
         Ok(env)
+    }
+}
+
+fn apply_base_os_env(env: &mut BTreeMap<String, String>) {
+    if let Some(home) = dirs::home_dir() {
+        env.insert("HOME".to_owned(), home.display().to_string());
+    }
+    if let Some(user) = crate::process::current_os_username() {
+        env.insert("USER".to_owned(), user.clone());
+        env.insert("LOGNAME".to_owned(), user);
+    }
+    for key in ["XDG_CONFIG_HOME", "TMPDIR", "LANG"] {
+        if let Ok(val) = std::env::var(key)
+            && !val.is_empty()
+        {
+            env.insert(key.to_owned(), val);
+        }
     }
 }
 
@@ -1854,5 +1866,26 @@ mod tests {
             .0,
             SessionStatus::Failed
         );
+    }
+
+    #[test]
+    fn apply_base_os_env_sets_authoritative_user_and_overwrites_spoofed_identity() {
+        let mut env = BTreeMap::new();
+        env.insert("USER".to_owned(), "spoofed".to_owned());
+        env.insert("LOGNAME".to_owned(), "spoofed".to_owned());
+        env.insert("HOME".to_owned(), "/tmp/spoofed".to_owned());
+
+        apply_base_os_env(&mut env);
+
+        let expected_user = crate::process::current_os_username().expect("os username");
+        assert_eq!(
+            env.get("USER").map(String::as_str),
+            Some(expected_user.as_str())
+        );
+        assert_eq!(
+            env.get("LOGNAME").map(String::as_str),
+            Some(expected_user.as_str())
+        );
+        assert_ne!(env.get("HOME").map(String::as_str), Some("/tmp/spoofed"));
     }
 }
