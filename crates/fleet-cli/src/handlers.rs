@@ -471,8 +471,15 @@ async fn agent_delete(client: &UdsClient, name: &str) -> Result<()> {
 
 pub async fn handle_routine(client: &UdsClient, cmd: RoutineCmd) -> Result<()> {
     match cmd {
-        RoutineCmd::List { agent, json } => {
-            routine_list(client, agent, OutputFormat::from_json_flag(json)).await
+        RoutineCmd::List { agent, all, json } => {
+            let scope = if all {
+                RoutineListScope::All
+            } else if let Some(a) = agent {
+                RoutineListScope::Agent(a)
+            } else {
+                RoutineListScope::Default
+            };
+            routine_list(client, scope, OutputFormat::from_json_flag(json)).await
         }
         RoutineCmd::Init {
             target,
@@ -654,16 +661,33 @@ fn print_routine_row(agent_id: &AgentId, r: &RoutineSummaryDto) {
     );
 }
 
-async fn routine_list(client: &UdsClient, agent: Option<String>, fmt: OutputFormat) -> Result<()> {
-    let effective_agent = agent.or_else(|| {
-        std::env::var("FLEET_AGENT_ID")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-    });
-    if let Some(a) = effective_agent {
+enum RoutineListScope {
+    All,
+    Agent(String),
+    Default,
+}
+
+async fn routine_list(
+    client: &UdsClient,
+    scope: RoutineListScope,
+    fmt: OutputFormat,
+) -> Result<()> {
+    let env_agent = std::env::var("FLEET_AGENT_ID").ok();
+    if let Some(a) = resolve_routine_list_agent(scope, env_agent.as_deref()) {
         return routine_list_for_agent(client, &a, fmt).await;
     }
     routine_list_all_agents(client, fmt).await
+}
+
+fn resolve_routine_list_agent(scope: RoutineListScope, env_agent: Option<&str>) -> Option<String> {
+    match scope {
+        RoutineListScope::All => None,
+        RoutineListScope::Agent(a) => Some(a),
+        RoutineListScope::Default => env_agent
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    }
 }
 
 async fn routine_list_for_agent(client: &UdsClient, agent: &str, fmt: OutputFormat) -> Result<()> {
@@ -1817,5 +1841,25 @@ mod tests {
         assert!(parse_since_param("1µ").is_err());
         assert!(parse_since_param("18446744073709551615s").is_err());
         assert!(parse_since_param("9999999999999999d").is_err());
+    }
+
+    #[test]
+    fn resolve_routine_list_agent_respects_all_override_and_session_env() {
+        assert_eq!(
+            resolve_routine_list_agent(RoutineListScope::Default, Some("ops")),
+            Some("ops".to_owned())
+        );
+        assert_eq!(
+            resolve_routine_list_agent(RoutineListScope::All, Some("ops")),
+            None
+        );
+        assert_eq!(
+            resolve_routine_list_agent(RoutineListScope::Agent("gs".to_owned()), Some("ops")),
+            Some("gs".to_owned())
+        );
+        assert_eq!(
+            resolve_routine_list_agent(RoutineListScope::Default, None),
+            None
+        );
     }
 }

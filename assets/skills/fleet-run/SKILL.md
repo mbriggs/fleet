@@ -18,7 +18,7 @@ When `FLEET_RUN_ID` is set, the CLI automatically connects to `agent.sock` using
 ## Manage routines and schedules
 
 - Inside a workspace agent session, you can manage your own routines by routine name alone (`ops` targets any agent with `<agent>:<routine>`):
-  - `fleet routine list [agent]`
+  - `fleet routine list [agent | --all]`
   - `fleet routine init <routine|agent:routine> [--template ...] [--schedule "<cron>"] [--instructions "<text>"]`
   - `fleet routine show <routine|agent:routine>`
   - `fleet routine edit <routine|agent:routine> --stdin`

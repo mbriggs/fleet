@@ -202,7 +202,7 @@ fn apply_routine_template(meta: &mut RoutineMeta, template: RoutineTemplate) -> 
             "Inspect newly opened GitHub issues in this repository.\n\n\
              - For clear, decision-free fixes, implement in the isolated lane and open a PR.\n\
              - Call `fleet ask` before changing public APIs or making product tradeoffs.\n\
-             - Record triaged issue IDs in `fleet memory append --agent`."
+             - Record triaged issue IDs with `fleet memory append \"<note>\" --agent`."
         }
         RoutineTemplate::PerfMonitor => {
             if meta.description.is_empty() {
@@ -260,15 +260,15 @@ fn apply_routine_template(meta: &mut RoutineMeta, template: RoutineTemplate) -> 
             meta.notify = Some(NotifyPolicy::Quiet);
             "Check fleet health across all agents, routines, and daemon subsystems.\n\n\
              1. Inspect `fleet status --json`, `fleet doctor --json`,\n\
-                `fleet notifications --since 24h --json`, `fleet sessions --json`, and\n\
-                `fleet questions --pending --json`.\n\
+                `fleet routine list --all --json`, `fleet notifications --since 24h --json`,\n\
+                `fleet sessions --json`, and `fleet questions --pending --json`.\n\
              2. Check `fleet notifications` first so you see what the daemon already reported\n\
                 deterministically—do not repeat raw alerts; add root cause, cross-agent correlation,\n\
                 or follow-up if an outbound delivery failed (`delivery_status: failed`).\n\
              3. Take safe, reversible automatic actions when clearly warranted and tell the operator:\n\
                 - Pause a flapping or repeatedly broken routine (`fleet pause <agent:routine>`).\n\
                 - Schedule one delayed retry for an obvious transient error (`fleet schedule add`),\n\
-                  recording it in `fleet memory append --agent` so you never retry-loop.\n\
+                  recording it with `fleet memory append \"<note>\" --agent` so you never retry-loop.\n\
              4. Always use `fleet ask` before unpausing circuit-tripped routines, changing guardrails,\n\
                 editing routine instructions, or cancelling live sessions.\n\
              5. Stay quiet when everything is healthy; call `fleet notify` only for actionable\n\
