@@ -54,11 +54,14 @@ test.describe('Live updates', () => {
   });
 
   test('a request that fails shows an error with a way to retry, and retrying recovers', async ({ page, fleet }) => {
-    let failures = 1;
-    await page.route('**/api/agents/perf-check', (route) => (failures-- > 0 ? route.abort('failed') : route.continue()));
+    // The live connection can refresh the same agent during navigation.
+    // Keep the endpoint down until the retry control is available.
+    const endpoint = '**/api/agents/perf-check';
+    await page.route(endpoint, (route) => route.abort('failed'));
     await page.goto(`${fleet.baseURL}/#/agents/perf-check`);
     const err = page.locator('#convInner [role="alert"]');
     await expect(err).toContainText('Could not load perf-check');
+    await page.unroute(endpoint);
     await err.getByRole('button', { name: 'Try again' }).click();
     await expect(page.locator('.conv-empty')).toContainText('No conversation yet');
     await expect(page.locator('#agentStatus .status-cell')).toHaveText('New');

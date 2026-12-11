@@ -43,6 +43,26 @@ export function showPanelDirtyGuard(onDiscard) {
   body.prepend(banner);
 }
 
+// Only follow the bottom during a resize if the reader was already there.
+function layoutPanel() {
+  const layout = $('agentLayout');
+  const chat = $('conversation');
+  const open = Boolean(state.panel);
+  const follow = chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 2;
+  layout.classList.toggle('has-panel', open);
+  layout.classList.toggle('has-wide-panel', open && state.panelWide);
+  $('btnWidenPanel').textContent = state.panelWide ? 'Standard' : 'Wider';
+  if (!follow || state.focusRun) return;
+  const pin = () => { chat.scrollTop = chat.scrollHeight; };
+  pin();
+  const resize = layout.getAnimations().find((a) => a.transitionProperty === 'grid-template-columns');
+  if (!resize) return;
+  const observer = new ResizeObserver(pin);
+  observer.observe(chat);
+  const stop = () => observer.disconnect();
+  resize.finished.then(() => { stop(); pin(); }, stop);
+}
+
 export function setPanel(panel, { fromRoute = false, force = false, opener = null } = {}) {
   const next = panel || null;
   if (!force && next !== state.panel && hasAnyUnsavedEdits()) {
@@ -61,11 +81,9 @@ export function setPanel(panel, { fromRoute = false, force = false, opener = nul
   const open = Boolean(state.panel);
   side.inert = !open;
   side.classList.toggle('hidden', !open);
-  $('agentLayout').classList.toggle('has-panel', open);
-  $('agentLayout').classList.toggle('has-wide-panel', open && state.panelWide);
+  layoutPanel();
   $('btnDetails').setAttribute('aria-pressed', String(state.panel === 'details'));
   $('btnMemory').setAttribute('aria-pressed', String(state.panel === 'memory'));
-  $('btnWidenPanel').textContent = state.panelWide ? 'Standard' : 'Wider';
   syncSidePanelModalAttrs();
   if (!fromRoute && state.agentName) {
     const target = `#/agents/${enc(state.agentName)}${state.panel ? `/${state.panel}` : ''}`;
@@ -85,8 +103,7 @@ $('btnClosePanel').addEventListener('click', () => setPanel(null));
 $('panelBackdrop').addEventListener('click', () => setPanel(null));
 $('btnWidenPanel').addEventListener('click', () => {
   state.panelWide = !state.panelWide;
-  $('agentLayout').classList.toggle('has-wide-panel', state.panelWide);
-  $('btnWidenPanel').textContent = state.panelWide ? 'Standard' : 'Wider';
+  layoutPanel();
 });
 
 export function renderDetailsPanel() {
@@ -373,8 +390,7 @@ export async function openDefinitionEditor() {
     state.defPath = src.path;
     if (!window.matchMedia('(max-width: 1100px)').matches) {
       state.panelWide = true;
-      $('agentLayout').classList.add('has-wide-panel');
-      $('btnWidenPanel').textContent = 'Standard';
+      layoutPanel();
     }
     wrap.innerHTML = `
       <div class="field" style="margin-top:12px">
@@ -437,8 +453,7 @@ export async function openRoutineEditor(rName) {
     state.routinePath = src.path;
     if (!window.matchMedia('(max-width: 1100px)').matches) {
       state.panelWide = true;
-      $('agentLayout').classList.add('has-wide-panel');
-      $('btnWidenPanel').textContent = 'Standard';
+      layoutPanel();
     }
     wrap.innerHTML = `
       <div class="field" style="margin-top:12px">
