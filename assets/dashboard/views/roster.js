@@ -16,7 +16,7 @@ export function updateIndex() {
     const current = state.view === 'agent' && a.name === state.agentName;
     const status = agentState(a);
     return `<a href="#/agents/${enc(a.name)}" data-state="${status.key}" ${current ? 'aria-current="page"' : ''}
-      title="${esc(a.name)} · ${esc(status.label)}"><span>${esc(a.name)}</span><span class="sr-only">${esc(status.label)}</span></a>`;
+      title="${esc(a.name)} · ${esc(status.label)}">${avatarImage(a.name, a.avatar_version)}<span>${esc(a.name)}</span><span class="sr-only">${esc(status.label)}</span></a>`;
   }).join('');
   document.querySelector('.directory-toggle').hidden = !agents.length;
   if (lastIndexMarkup === links) return;
@@ -26,9 +26,18 @@ export function updateIndex() {
   if (focused) Array.from(index.children).find((a) => a.href === focused)?.focus({ preventScroll: true });
 }
 
+function avatarImage(name, version) {
+  return version ? `<img class="agent-image" alt="" src="/api/agents/${enc(name)}/avatar?v=${enc(version)}">` : '';
+}
+
+// A missing or damaged image should never hide the agent's original symbol.
+document.addEventListener('error', (event) => {
+  if (event.target instanceof HTMLImageElement && event.target.classList.contains('agent-image')) event.target.remove();
+}, true);
+
 // Mirror a hash of the name so the same agent always has the same glyph,
 // even as agents join, leave or reorder in the roster.
-export function agentGlyph(name) {
+export function agentGlyph(name, version = state.agents.find((a) => a.name === name)?.avatar_version) {
   let hash = 2166136261;
   for (const c of name) hash = Math.imul(hash ^ c.codePointAt(0), 16777619);
   let pixels = '';
@@ -38,7 +47,7 @@ export function agentGlyph(name) {
       if ((hash >>> bit) & 1) pixels += `M${x} ${y}h1v1h-1z`;
     }
   }
-  return `<svg viewBox="0 0 7 7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="${pixels}"/></svg><span class="sr-only">${esc(plateCode(name))}</span>`;
+  return `${avatarImage(name, version)}<svg viewBox="0 0 7 7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d="${pixels}"/></svg><span class="sr-only">${esc(plateCode(name))}</span>`;
 }
 
 // ---------- Agent state ----------
@@ -230,7 +239,7 @@ export function renderRoster() {
     return `
       <div class="activity-row">
       <a class="agent-row${s.key === 'needs' ? ' is-needs' : ''}${arriving ? ' is-arriving' : ''}${idx === state.rosterIdx ? ' is-kbd' : ''}" href="#/agents/${enc(a.name)}" data-agent="${esc(a.name)}">
-        <span class="plate ${s.plate}" aria-hidden="true">${agentGlyph(a.name)}</span>
+        <span class="plate ${s.plate}" aria-hidden="true">${agentGlyph(a.name, a.avatar_version)}</span>
         <span class="agent-id"><strong>${esc(a.name)}</strong>${count ? `<span class="routine-count">${count}</span>` : ''}<span class="cell-sub" title="${esc(hasRepo ? a.repo_path : sub)}">${esc(sub)}</span></span>
         <span class="agent-latest">${latest}</span>
         <span class="agent-next${next.quiet ? ' is-quiet' : ''}">${esc(next.main)}${next.sub ? `<span class="cell-sub" title="${esc(next.sub)}">${esc(next.sub)}</span>` : ''}</span>

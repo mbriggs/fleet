@@ -84,6 +84,15 @@ fn operator_api_routes(service: Arc<FleetService>) -> Router {
             post(handlers::api_calibrate_agent_apply),
         )
         .route(
+            "/api/agents/{name}/avatar",
+            get(handlers::api_get_avatar)
+                .put(handlers::api_put_avatar)
+                .delete(handlers::api_delete_avatar)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    fleet_store::agents::AVATAR_BYTES,
+                )),
+        )
+        .route(
             "/api/agents/{name}/source",
             get(handlers::api_get_agent_source).put(handlers::api_put_agent_source),
         )

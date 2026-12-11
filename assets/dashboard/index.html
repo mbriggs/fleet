@@ -48,6 +48,31 @@
     </div>
   </header>
 
+  <dialog id="avatarDialog" aria-labelledby="avatarTitle">
+    <h2 id="avatarTitle"></h2>
+    <div class="avatar-editor">
+      <div id="avatarPreview">
+        <span id="avatarCurrent" class="plate" aria-hidden="true"></span>
+        <canvas id="avatarCrop" width="160" height="160" hidden tabindex="0" aria-label="Image crop" aria-describedby="cropHint"></canvas>
+      </div>
+      <div id="cropTools" hidden>
+        <label for="avatarZoom">Zoom</label>
+        <input id="avatarZoom" type="range" min="1" max="4" step="0.05" value="1" />
+        <p id="cropHint">Drag the image or use arrow keys to position it.</p>
+      </div>
+      <input id="avatarFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+      <div class="action-row">
+        <button type="button" class="btn btn-subtle" id="avatarChoose">Choose image</button>
+        <button type="button" class="btn btn-subtle" id="avatarReset">Use pixel icon</button>
+      </div>
+      <p>PNG, JPEG, WebP or GIF up to 10 MB. Only the square preview is saved with this agent.</p>
+      <div id="avatarError" role="alert"></div>
+    </div>
+    <div class="action-row">
+      <button type="button" class="btn btn-subtle" id="avatarCancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="avatarSave" disabled>Save image</button>
+    </div>
+  </dialog>
   <dialog id="activityDialog" aria-labelledby="activityTitle">
     <form method="dialog"><h2 id="activityTitle"></h2><button type="submit" class="btn btn-subtle">Close</button></form>
     <div id="activityList"></div>
@@ -154,7 +179,7 @@
           <div class="agent-head">
             <div class="agent-head-inner">
               <div class="agent-head-id">
-                <span class="plate plate-lg" id="agentPlate" aria-hidden="true"></span>
+                <button type="button" class="plate plate-lg" id="agentPlate" aria-label="Edit agent image" title="Edit agent image" aria-haspopup="dialog"></button>
                 <div style="min-width:0">
                   <h1 id="agentName"><span class="sr-only">Agent</span></h1>
                   <div class="agent-status-line" id="agentStatus"></div>

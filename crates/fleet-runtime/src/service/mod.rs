@@ -445,6 +445,25 @@ impl FleetService {
         Ok(created)
     }
 
+    pub async fn agent_avatar(&self, caller: &Caller, id: &AgentId) -> Result<Vec<u8>> {
+        caller.require_operator()?;
+        self.agents.avatar(id).await
+    }
+
+    pub async fn set_agent_avatar(
+        &self,
+        caller: &Caller,
+        id: &AgentId,
+        pixels: Option<Vec<u8>>,
+    ) -> Result<()> {
+        caller.require_operator()?;
+        self.agents.set_avatar(id, pixels).await?;
+        self.emit(DomainEvent::Changed {
+            scope: ChangeScope::Agents,
+        });
+        Ok(())
+    }
+
     pub async fn get_agent_source(
         &self,
         caller: &Caller,

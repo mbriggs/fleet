@@ -498,6 +498,9 @@ pub struct AgentDef {
     pub meta: AgentMeta,
     pub instructions: String,
     pub source_path: PathBuf,
+    /// Cache key for the optional image beside agent.md, never part of the prompt.
+    #[serde(skip)]
+    pub avatar_version: Option<String>,
     #[serde(default)]
     pub routines: Vec<RoutineDef>,
 }
@@ -716,6 +719,7 @@ pub fn parse_agent_markdown(raw: &str, source_path: &Path) -> Result<AgentDef> {
         meta,
         instructions,
         source_path: source_path.to_path_buf(),
+        avatar_version: None,
         routines: Vec::new(),
     })
 }
@@ -846,6 +850,7 @@ pub fn build_template_agent(
         meta,
         instructions: instructions.to_owned(),
         source_path,
+        avatar_version: None,
         routines: Vec::new(),
     }
 }

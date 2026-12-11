@@ -90,6 +90,8 @@ pub struct RoutineSummaryDto {
 /// Summary card for the agent roster (`GET /api/agents`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSummaryDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_version: Option<String>,
     pub name: AgentId,
     pub kind: AgentKind,
     pub description: String,

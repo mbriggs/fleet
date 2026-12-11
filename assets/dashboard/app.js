@@ -79,6 +79,7 @@ export async function applyRoute() {
     clearAllDirtyEdits();
   }
   lastAppliedHash = location.hash;
+  $('avatarDialog').close();
   const r = parseHash();
   if (r.view === 'agent') {
     await openAgent(r.name, r.panel);
@@ -137,7 +138,7 @@ export function trapModalTab(container, e) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if ($('activityDialog').open || $('directory').matches(':popover-open')) return;
+  if ($('avatarDialog').open || $('activityDialog').open || $('directory').matches(':popover-open')) return;
   // Cmd/Ctrl+S saves active Definition, Routine, or Memory editor
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     if ($('routineEditor')) { e.preventDefault(); saveRoutineEditor(); return; }
