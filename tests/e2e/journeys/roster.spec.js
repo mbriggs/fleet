@@ -248,3 +248,20 @@ test('an agent can need an answer, have a tripped routine and still be working',
     await expect(ops).toBeVisible();
   }
 });
+
+test('the wordmark stays legible while the three logo bars move and settle', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const brand = page.locator('.brand');
+  const word = brand.locator('.wordmark');
+  const bars = brand.locator('path');
+  const before = await word.boundingBox();
+  await brand.hover();
+  await expect(word).toHaveCSS('color', 'rgb(255, 255, 255)');
+  expect(await bars.evaluateAll((paths) => paths.map((p) => getComputedStyle(p).animationDelay)))
+    .toEqual(['0s', '0.045s', '0.09s']);
+  await brand.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+  expect(await word.boundingBox()).toEqual(before);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(bars.first()).toHaveCSS('animation-name', 'none');
+  await expect(word).toHaveCSS('color', 'rgb(255, 255, 255)');
+});

@@ -410,7 +410,7 @@ export function updateTabSignals() {
   const fill = { needs: '#FFD52A', working: '#154DDA', rest: '#181915' }[key];
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
     <rect width="32" height="32" rx="6" fill="${fill}"/>
-    <path transform="translate(2 2)" fill="${key === 'needs' ? '#181915' : '#FFFFFF'}" d="${document.querySelector('.brand-mark path').getAttribute('d')}"/>
+    <path transform="translate(2 2)" fill="${key === 'needs' ? '#181915' : '#FFFFFF'}" d="${Array.from(document.querySelectorAll('.brand-mark path'), (path) => path.getAttribute('d')).join(' ')}"/>
   </svg>`;
   $('favicon').href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
