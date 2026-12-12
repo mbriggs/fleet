@@ -1239,8 +1239,139 @@ async fn telegram_mock_server_handles_slash_and_inline_question_callback() {
 
     let guard = state.lock().unwrap();
     assert_eq!(guard.sent_messages.len(), 1);
+    assert_eq!(guard.sent_messages[0]["parse_mode"], "HTML");
+    assert_eq!(
+        guard.sent_messages[0]["text"],
+        "<b>Question (q-mock-1):</b>\nShip release?"
+    );
     assert_eq!(guard.answered_callbacks.len(), 1);
     assert_eq!(guard.answered_callbacks[0]["callback_query_id"], "cb-77");
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn telegram_sends_formatted_html_and_falls_back_only_on_entity_parse_errors() {
+    use std::sync::{Arc, Mutex};
+
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use fleet_telegram::TelegramClient;
+
+    #[derive(Default)]
+    struct MockState {
+        requests: Vec<serde_json::Value>,
+        reject_next_html_with: Option<(i64, String)>,
+    }
+
+    let state = Arc::new(Mutex::new(MockState::default()));
+    let st_send = Arc::clone(&state);
+
+    let app = Router::new().route(
+        "/botTEST_TOKEN/sendMessage",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let st = Arc::clone(&st_send);
+            async move {
+                let mut guard = st.lock().unwrap();
+                guard.requests.push(body.clone());
+                if body.get("parse_mode").is_some()
+                    && let Some((code, desc)) = guard.reject_next_html_with.take()
+                {
+                    return Json(serde_json::json!({
+                        "ok": false,
+                        "error_code": code,
+                        "description": desc
+                    }));
+                }
+                let next_id = 600 + guard.requests.len();
+                Json(serde_json::json!({
+                    "ok": true,
+                    "result": { "message_id": next_id }
+                }))
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = TelegramClient::new("TEST_TOKEN", 4242, Some(base.as_str())).unwrap();
+
+    // 1. Rich ops-style Markdown renders to valid Telegram HTML without illegal bold/code nesting.
+    let report = "\
+Two are running right now: `infra-review` (started 18:02Z) and `issues` (started 18:10Z).
+
+**Production (`infra`, last run 18:02Z):** no problems.
+- All 35 prod alarms are OK.
+- **#530:** artwork files have no copy outside us-east-1.
+- **Access gap:** the `gs-agent-diagnostics` role can't read S3 inventory.";
+
+    let msg_id = client.send_message(report).await.unwrap();
+    assert_eq!(msg_id, "601");
+
+    {
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.requests.len(), 1);
+        assert_eq!(guard.requests[0]["parse_mode"], "HTML");
+        let sent = guard.requests[0]["text"].as_str().unwrap();
+        assert!(
+            sent.contains(
+                "<b>Production (</b><code>infra</code><b>, last run 18:02Z):</b> no problems."
+            ),
+            "expected valid split bold/code tags, got:\n{sent}"
+        );
+        assert!(sent.contains("• All 35 prod alarms are OK."));
+        assert!(sent.contains("• <b>#530:</b> artwork files have no copy outside us-east-1."));
+        assert!(sent.contains("<code>gs-agent-diagnostics</code>"));
+        assert!(!sent.contains("**"));
+        assert!(!sent.contains('`'));
+    }
+
+    // 2. Entity-parse rejection triggers one plain-text fallback retry without parse_mode.
+    state.lock().unwrap().reject_next_html_with = Some((
+        400,
+        "Bad Request: can't parse entities: unsupported start tag".to_owned(),
+    ));
+    let fallback_id = client
+        .send_message("**Fallback:** use `<agent>` & retry")
+        .await
+        .unwrap();
+    assert_eq!(fallback_id, "603");
+    {
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.requests.len(), 3);
+        assert_eq!(guard.requests[1]["parse_mode"], "HTML");
+        assert!(guard.requests[2].get("parse_mode").is_none());
+        assert_eq!(guard.requests[2]["text"], "Fallback: use <agent> & retry");
+    }
+
+    // 3. Non-parse API error (403 Forbidden) surfaces immediately without retrying.
+    state.lock().unwrap().reject_next_html_with =
+        Some((403, "Forbidden: bot was blocked by the user".to_owned()));
+    let err = client.send_message("hello").await.unwrap_err();
+    assert!(err.to_string().contains("bot was blocked"));
+    assert_eq!(state.lock().unwrap().requests.len(), 4);
+
+    // 4. send_notification preserves block Markdown after an agent prefix.
+    let gs = fleet_core::ids::AgentId::new("gs").unwrap();
+    let notif_id = client
+        .send_notification(Some(&gs), "# Weekly Report\n- All `prod` checks green")
+        .await
+        .unwrap();
+    assert_eq!(notif_id, "605");
+    {
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.requests.len(), 5);
+        assert_eq!(guard.requests[4]["parse_mode"], "HTML");
+        assert_eq!(
+            guard.requests[4]["text"],
+            "<b>[gs]</b>\n<b>Weekly Report</b>\n• All <code>prod</code> checks green"
+        );
+    }
 
     server.abort();
 }
