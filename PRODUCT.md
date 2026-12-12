@@ -42,7 +42,7 @@ Unlike harness-specific schedulers or cloud CI dashboards, `fleet` is a local, h
 ## Capabilities and Constraints
 
 - **API:** the dashboard reads `/api/agents`, `/api/agents/{name}`, `/api/agents/{name}/conversation`, `/api/memory` + `/api/memory/charts` + `/api/memory/file` + `/api/memory/search`, and posts `/api/agents/{name}/messages`, `/api/agents/{name}/run|pause|unpause|calibrate`, `/api/sessions/{id}/cancel|resume|rate`, `/api/questions/{id}/answer`, and `/api/schedules`, with live updates over WebSocket `/api/live` (legacy SSE `/api/events` returns `410 Gone`).
-- **Zero frontend build tooling:** static HTML/CSS/ES modules ship inside `assets/dashboard/` (embedded via `fleet-assets`), compiled into the single Rust binary with `cargo build`.
+- **Zero frontend build tooling:** static HTML/CSS/ES modules ship inside `assets/dashboard/` (embedded via `assets`), compiled into the single Go binary with `go build`.
 - **Single-user localhost tool:** no multi-tenant login walls, marketing copy, or fabricated commercial claims; authenticated locally via `fleet open` (`/auth` cookie exchange with Host/Origin checks).
 - **Real data only:** empty states must teach the real CLI/UI workflow when no sessions/metrics/agents exist yet; no fake production metrics baked into the shipping UI.
 

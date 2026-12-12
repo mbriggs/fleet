@@ -1,0 +1,224 @@
+package daemon
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/mbriggs/fleet/internal/fleet"
+)
+
+const (
+	schedulerTickInterval = 5 * time.Second
+	watchdogInterval      = 60 * time.Second
+	lanePruneInterval     = 15 * time.Minute
+)
+
+// RunSchedulerLoop runs cron routines, one-shot schedules, the ops watchdog, and merged-lane pruning
+// until the daemon shutdown context is cancelled.
+func (d *Daemon) RunSchedulerLoop() {
+	bootTime := time.Now().UTC()
+	lastWatchdog := time.Now()
+	lastPrune := time.Now()
+
+	ticker := time.NewTicker(schedulerTickInterval)
+	defer ticker.Stop()
+
+	for {
+		d.runSchedulerIteration(bootTime, &lastWatchdog, &lastPrune)
+		select {
+		case <-d.shutdownCtx.Done():
+			slog.Info("scheduler shutting down")
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *Daemon) runSchedulerIteration(bootTime time.Time, lastWatchdog, lastPrune *time.Time) {
+	ctx := d.shutdownCtx
+	if err := d.tickOnce(ctx, bootTime, time.Now().UTC()); err != nil {
+		slog.Warn("scheduler tick error", "error", err)
+		d.ReportSchedulerTickError(err.Error())
+	} else {
+		d.ReportSchedulerTickOK()
+	}
+
+	if time.Since(*lastWatchdog) >= watchdogInterval {
+		if _, err := d.EvaluateOpsWatchdogAt(ctx, time.Now().UTC()); err != nil {
+			slog.Warn("ops watchdog evaluation failed", "error", err)
+		}
+		*lastWatchdog = time.Now()
+	}
+
+	if time.Since(*lastPrune) >= lanePruneInterval {
+		d.pruneKnownLaneRepos(ctx)
+		*lastPrune = time.Now()
+	}
+}
+
+func (d *Daemon) tickOnce(ctx context.Context, bootTime, now time.Time) error {
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	if err := d.fireDueOneShots(ctx, now); err != nil {
+		slog.Warn("one-shot scheduling pass failed", "error", err)
+		recordErr(err)
+	}
+
+	agents, err := d.agents.List()
+	if err != nil {
+		return err
+	}
+	for _, agent := range agents {
+		if len(agent.Routines) == 0 {
+			continue
+		}
+		agentRT, err := d.db.GetRuntime(ctx, agent.Meta.Name, nil)
+		if err != nil {
+			slog.Warn("failed to load agent runtime", "agent", agent.Meta.Name, "error", err)
+			recordErr(err)
+			continue
+		}
+		if !agentRT.ScheduleState.AllowsScheduledRun() {
+			continue
+		}
+		for _, routine := range agent.Routines {
+			if err := d.evaluateCronRoutine(ctx, agent, routine, bootTime, now); err != nil {
+				slog.Warn("failed evaluating cron schedule for routine",
+					"agent", agent.Meta.Name, "routine", routine.Meta.Name, "error", err)
+				recordErr(err)
+			}
+		}
+	}
+	return firstErr
+}
+
+func (d *Daemon) fireDueOneShots(ctx context.Context, now time.Time) error {
+	due, err := d.db.ListDueOneShots(ctx, fleet.NewTimestamp(now))
+	if err != nil {
+		return err
+	}
+	for _, os := range due {
+		agentRT, err := d.db.GetRuntime(ctx, os.AgentID, nil)
+		if err != nil {
+			slog.Error("failed to load runtime for one-shot", "one_shot", os.ID, "agent", os.AgentID, "error", err)
+			continue
+		}
+		routineAllows := true
+		if os.RoutineID != nil {
+			rRT, err := d.db.GetRuntime(ctx, os.AgentID, os.RoutineID)
+			if err != nil {
+				slog.Error("failed to load routine runtime for one-shot", "one_shot", os.ID, "agent", os.AgentID, "routine", *os.RoutineID, "error", err)
+				continue
+			}
+			routineAllows = rRT.ScheduleState.AllowsScheduledRun()
+		}
+		if !agentRT.ScheduleState.AllowsScheduledRun() || !routineAllows {
+			slog.Debug("deferring due one-shot while target is paused or circuit-tripped", "one_shot", os.ID, "agent", os.AgentID)
+			continue
+		}
+
+		_, err = d.triggerOneShot(ctx, os.ID, os.AgentID, os.RoutineID, os.PromptOverride)
+		switch {
+		case err == nil:
+		case fleet.IsKind(err, fleet.ErrNotFound):
+			slog.Warn("cancelling one-shot for missing target", "one_shot", os.ID, "agent", os.AgentID)
+			_, _ = d.db.CancelOneShot(ctx, os.ID)
+		case fleet.IsKind(err, fleet.ErrConflict):
+			slog.Debug("one-shot deferred or already claimed", "one_shot", os.ID, "agent", os.AgentID, "reason", err.Error())
+		default:
+			slog.Error("failed to fire one-shot", "one_shot", os.ID, "agent", os.AgentID, "error", err)
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) evaluateCronRoutine(ctx context.Context, agent fleet.AgentDef, routine fleet.RoutineDef, bootTime, now time.Time) error {
+	if routine.Meta.Schedule == nil {
+		return nil
+	}
+	rid := routine.Meta.Name
+	rt, err := d.db.GetRuntime(ctx, agent.Meta.Name, &rid)
+	if err != nil {
+		return err
+	}
+	if !rt.ScheduleState.AllowsScheduledRun() {
+		return nil
+	}
+	ref := bootTime
+	if rt.LastScheduledAt != nil {
+		ref = rt.LastScheduledAt.Time
+	}
+	nextFire, err := fleet.NextCronAfter(*routine.Meta.Schedule, ref)
+	if err != nil || nextFire == nil {
+		return nil
+	}
+	if nextFire.After(now) {
+		return nil
+	}
+	if now.Sub(*nextFire) > 60*time.Second && routine.Meta.MissedSchedule == fleet.MissedSkip {
+		_ = d.db.SetLastScheduledAt(ctx, agent.Meta.Name, &rid, fleet.NewTimestamp(now))
+		return nil
+	}
+
+	_, err = d.TriggerRoutine(ctx, fleet.OperatorCaller(), agent.Meta.Name, rid, fleet.TriggerSchedule, nil)
+	switch {
+	case err == nil:
+		_ = d.db.SetLastScheduledAt(ctx, agent.Meta.Name, &rid, fleet.NewTimestamp(now))
+	case fleet.IsKind(err, fleet.ErrConflict):
+		slog.Debug("scheduled routine skipped", "agent", agent.Meta.Name, "routine", rid, "reason", err.Error())
+		_ = d.db.SetLastScheduledAt(ctx, agent.Meta.Name, &rid, fleet.NewTimestamp(now))
+	default:
+		slog.Warn("failed scheduled routine trigger", "agent", agent.Meta.Name, "routine", rid, "error", err)
+	}
+	return nil
+}
+
+func (d *Daemon) pruneKnownLaneRepos(ctx context.Context) {
+	agents, err := d.agents.List()
+	if err != nil {
+		return
+	}
+	cfg := d.Config()
+	repoSet := map[string]struct{}{}
+	for _, a := range agents {
+		if a.Meta.Workspace == fleet.WorkspaceReadonly || a.Meta.Repo == nil {
+			continue
+		}
+		needsLane := a.Meta.Delivery != fleet.DeliveryReport
+		if !needsLane {
+			for _, r := range a.Routines {
+				del := a.Meta.Delivery
+				if r.Meta.Delivery != nil {
+					del = *r.Meta.Delivery
+				}
+				if del != fleet.DeliveryReport {
+					needsLane = true
+					break
+				}
+			}
+		}
+		if !needsLane {
+			continue
+		}
+		if expanded, err := fleet.ExpandTilde(*a.Meta.Repo); err == nil {
+			repoSet[expanded] = struct{}{}
+		}
+	}
+	repos := make([]string, 0, len(repoSet))
+	for r := range repoSet {
+		repos = append(repos, r)
+	}
+	slices.Sort(repos)
+	for _, repo := range repos {
+		if err := d.workspaces.PruneMergedLanes(ctx, repo, cfg.DaemonPath); err != nil {
+			slog.Warn("prune_merged_lanes failed", "repo", repo, "error", err)
+		}
+	}
+}

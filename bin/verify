@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stamped landing check for fleet.
-# Refuses uncommitted changes, runs fmt + clippy + biome + shellcheck + cargo-machete +
-# cargo-deny + nextest/test + CRAP + Playwright e2e, and stamps HEAD^{tree} into
+# Refuses uncommitted changes, runs gofmt + go vet + biome + shellcheck +
+# go test -race + go build + Playwright e2e, and stamps HEAD^{tree} into
 # $primary/tmp/verify/<run>/verified only when every check passes.
 set -eu
 
@@ -34,47 +34,33 @@ require_tool() {
   fi
 }
 
+require_tool go "install Go from https://go.dev or: brew install go"
 require_tool biome "install with: brew install biome"
 require_tool shellcheck "install with: brew install shellcheck"
-require_tool cargo-machete "install with: cargo install --locked cargo-machete"
-require_tool cargo-deny "install with: brew install cargo-deny"
 
 common=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)" && pwd -P)
 primary=$(dirname "$common")
 tree=$(git rev-parse 'HEAD^{tree}')
 
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-biome lint --error-on-warnings
-shellcheck bin/crap bin/dev bin/pr-wait bin/verify .claude/hooks/*.sh
-cargo machete
-if [ "${FLEET_OFFLINE:-0}" = "1" ]; then
-  cargo deny --workspace --locked --offline check --hide-inclusion-graph
-else
-  cargo deny --workspace --locked check --hide-inclusion-graph
-fi
-
-if command -v cargo-nextest >/dev/null 2>&1; then
-  cargo nextest run --locked --workspace
-else
-  cargo test --locked --workspace
-fi
-cargo test --locked --doc --workspace
-cargo build --locked
-
-if [ "${FLEET_SKIP_CRAP:-0}" = "1" ]; then
-  echo "bin/verify: WARNING — skipping CRAP gate (FLEET_SKIP_CRAP=1)" >&2
-elif command -v cargo-llvm-cov >/dev/null 2>&1 && command -v cargo-crap >/dev/null 2>&1; then
-  "$top/bin/crap"
-else
-  echo "bin/verify: cargo-llvm-cov and cargo-crap are required for the CRAP gate (install them or set FLEET_SKIP_CRAP=1)" >&2
+unformatted=$(gofmt -l assets cmd internal)
+if [ -n "$unformatted" ]; then
+  echo "bin/verify: unformatted Go files (run \`make fmt\`):" >&2
+  printf '%s\n' "$unformatted" >&2
   exit 1
 fi
+
+go vet ./...
+biome lint --error-on-warnings
+shellcheck bin/dev bin/pr-wait bin/verify bin/worktree.lane .claude/hooks/*.sh
+go test -race -count=1 ./...
+
+mkdir -p "$top/target"
+go build -trimpath -o "$top/target/fleet" ./cmd/fleet
 
 if [ ! -d "$top/tests/e2e/node_modules" ] || [ "$top/tests/e2e/package-lock.json" -nt "$top/tests/e2e/node_modules" ]; then
   (cd "$top/tests/e2e" && npm ci --prefer-offline --no-audit --no-fund)
 fi
-(cd "$top/tests/e2e" && FLEET_BIN="$top/target/debug/fleet" npx playwright test)
+(cd "$top/tests/e2e" && FLEET_BIN="$top/target/fleet" npx playwright test)
 
 stamp_dir="$primary/tmp/verify/$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$stamp_dir"

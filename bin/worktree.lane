@@ -1,11 +1,14 @@
+# shellcheck shell=sh
+# shellcheck disable=SC2034,SC2154
 # bin/worktree.lane: what a lane isolates in fleet.
 # Sourced by bin/worktree (POSIX sh).
 
 LANE_MAX=8
-LANDING=pr
+LANDING='pr'
 MERGE=yes
 INSTALL='make install'
 VERIFY=bin/verify
+# shellcheck disable=SC2016
 STAMPS='$primary/tmp/verify/*/verified'
 LANE_KEYS='FLEET_HOME FLEET_AGENTS_DIR FLEET_ADMIN_SOCKET FLEET_AGENT_SOCKET FLEET_PORT'
 SKILL=.claude/skills/worktree/SKILL.md
@@ -34,11 +37,11 @@ seed_lane_fleet_home() {
   [ ! -f "$fh/.lane-seeded" ] || return 0
 
   # SQLite WAL-safe backup into a scratch file, renamed last.
-  # Only seed matching schema version (3 or 4) and sanitize live session PGIDs so booting a lane
+  # Only seed supported schema versions (3-6) and sanitize live session PGIDs so booting a lane
   # never signals or interferes with the primary daemon's running agent processes.
   if [ -f "$src/fleet.db" ]; then
     db_ver=$(/usr/bin/sqlite3 "$src/fleet.db" "PRAGMA user_version;" 2>/dev/null || echo 0)
-    if [ "$db_ver" = "3" ] || [ "$db_ver" = "4" ]; then
+    if [ "$db_ver" = "3" ] || [ "$db_ver" = "4" ] || [ "$db_ver" = "5" ] || [ "$db_ver" = "6" ]; then
       rm -f "$fh/fleet.db.copying"
       /usr/bin/sqlite3 "$src/fleet.db" ".backup '$fh/fleet.db.copying'"
       /usr/bin/sqlite3 "$fh/fleet.db.copying" "UPDATE sessions SET status = 'interrupted', pgid = NULL, pgid_started_at = NULL WHERE status IN ('queued', 'preparing', 'running', 'parking', 'finalizing'); UPDATE questions SET status = 'expired' WHERE status = 'pending' AND session_id IN (SELECT id FROM sessions WHERE status = 'interrupted');"
@@ -54,22 +57,21 @@ seed_lane_fleet_home() {
     cp -R "$src/runs/." "$fh/runs/"
   fi
 
-  # Copy agents, disabling any recurring schedule so a lane daemon never fires cron runs.
+  # Copy directory-layout agents (including routines and avatars) and disable any recurring
+  # schedules so a lane daemon never fires cron runs.
   if [ -d "$src/agents" ]; then
-    for af in "$src/agents"/*.md; do
-      [ -f "$af" ] || continue
-      dest="$fh/agents/$(basename "$af")"
-      cp "$af" "$dest"
-      /usr/bin/perl -0777 -i -pe '
-        if (/\A(---\n.*?\n---\n)/s) {
-          my $fm = $1;
-          if ($fm =~ /^schedule:\s*(?!null\b|~|\s*$)\S/m) {
-            $fm =~ s/^enabled:\s*true\b/enabled: false/m;
-            s/\A---\n.*?\n---\n/$fm/s;
-          }
+    cp -R "$src/agents/." "$fh/agents/"
+    # shellcheck disable=SC2016
+    find "$fh/agents" -type f -name '*.md' -exec /usr/bin/perl -0777 -i -pe '
+      if (/\A(---\n.*?\n---\n)/s) {
+        my $fm = $1;
+        if ($fm =~ /^schedule:\s*(?!null\b|~|\s*$)\S/m) {
+          $fm =~ s/^schedule:\s*.*$/schedule: null/m;
+          $fm =~ s/^enabled:\s*true\b/enabled: false/m;
+          s/\A---\n.*?\n---\n/$fm/s;
         }
-      ' "$dest"
-    done
+      }
+    ' {} +
   fi
 
   # Write a sanitized config.toml: drop agents_dir/web_port (env overrides handle them),
@@ -198,8 +200,9 @@ lane_reset_db() {
   worktree_read "$top" || die "this lane's worktree.env is invalid (above)"
   index_ok "${WORKTREE_LANE:-}" || die "invalid WORKTREE_LANE"
   expected_fh="$(lane_dir "$WORKTREE_LANE")/fleet"
-  [ -n "${FLEET_HOME:-}" ] && [ "$FLEET_HOME" = "$expected_fh" ] && lane_check FLEET_HOME "$FLEET_HOME" \
-    || die "refusing to reset unexpected FLEET_HOME '${FLEET_HOME:-}'"
+  if ! { [ -n "${FLEET_HOME:-}" ] && [ "$FLEET_HOME" = "$expected_fh" ] && lane_check FLEET_HOME "$FLEET_HOME"; }; then
+    die "refusing to reset unexpected FLEET_HOME '${FLEET_HOME:-}'"
+  fi
   lane_stop "$WORKTREE_LANE"
   rm -rf "$FLEET_HOME"
   seed_lane_fleet_home "$FLEET_HOME"
