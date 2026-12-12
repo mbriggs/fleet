@@ -1,6 +1,6 @@
 ---
 name: fleet
-description: "Manage harness-agnostic local agents and workspace routines with fleet: create or edit agent and routine files, run calibration baselines, set guardrails/schedules, inspect sessions/metrics/memory, or run a retrospective."
+description: "Manage Fleet agents and routines, set schedules and guardrails, inspect sessions, metrics and memory, or run a retrospective."
 disable-model-invocation: true
 ---
 
@@ -9,6 +9,10 @@ disable-model-invocation: true
 `fleet` runs harness-agnostic agents across `claude`, `codex`, `agy`, and `script` through a local user daemon. Every workspace gets one logical agent (`ops` for top-level fleet coordination, one workspace agent per repository, plus an optional `home` workspace for notes and research). Agents live at `$FLEET_AGENTS_DIR/<name>/agent.md` with named routines at `$FLEET_AGENTS_DIR/<name>/routines/<routine>.md`.
 
 ## Author a workspace agent and its routines
+
+Before creating a routine or changing its judgment calls, read the project instructions. For an existing agent, check its routines and `fleet memory show --agent <agent>`. Interview the user only about missing decisions that would change a run. Offer a concrete borderline case and a recommended default. Ask separately what merits tracking, what warrants an interruption and what Fleet may do on its own. Where relevant, weigh cost and upkeep against the risk of leaving things alone.
+
+Once the agent exists, save project-wide trade-offs and accepted risks with their revisit conditions in `fleet memory append "NOTE" --agent <agent>`. Put routine-specific decisions in the routine, including when to consult those notes. Schedule-only edits keep the existing decisions.
 
 1. Create a workspace agent, `home` base, or top-level `ops` coordinator:
    - `fleet agent init <name> --harness claude --repo ~/src/<name>`
