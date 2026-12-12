@@ -1,6 +1,8 @@
 //! Isolated Telegram Bot API client (`reqwest` + `rustls`).
 //! Compiles in parallel with `fleet-store`, `fleet-harness`, `fleet-runtime`, `fleet-web`, and `fleet-cli`.
 
+pub mod format;
+
 use std::time::Duration;
 
 use fleet_core::error::{FleetError, Result};
@@ -12,6 +14,7 @@ const MAX_TELEGRAM_LEN: usize = 3_900;
 const MAX_OUTBOUND_CHUNKS: usize = 5;
 const MAX_CALLBACK_TEXT_CHARS: usize = 200;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const PARSE_MODE_HTML: &str = "HTML";
 
 /// Authenticated Telegram Bot API client locked strictly to one numeric user/DM chat ID.
 #[derive(Clone)]
@@ -167,17 +170,17 @@ impl TelegramClient {
     }
 
     pub async fn send_message(&self, text: &str) -> Result<String> {
-        let chunks = split_chunks(text, MAX_TELEGRAM_LEN, MAX_OUTBOUND_CHUNKS);
-        let mut last_id = String::new();
-        for chunk in chunks {
-            let payload = SendMessagePayload {
-                chat_id: self.allowed_user_id,
-                text: chunk,
-                reply_markup: None,
-            };
-            last_id = self.post_send_message(&payload).await?;
-        }
-        Ok(last_id)
+        let html = format::markdown_to_telegram_html(text);
+        self.send_html(&html, None).await
+    }
+
+    pub async fn send_notification(
+        &self,
+        agent_id: Option<&AgentId>,
+        body: &str,
+    ) -> Result<String> {
+        let html = format::format_notification_html(agent_id, body);
+        self.send_html(&html, None).await
     }
 
     pub async fn send_question(
@@ -187,10 +190,9 @@ impl TelegramClient {
         body: &str,
         options: &[String],
     ) -> Result<String> {
-        let prefix = agent_id.map(|a| format!("[{a}] ")).unwrap_or_default();
-        let text = format!("{prefix}Question ({}):\n{body}", question_id.short());
+        let html = format::format_question_html(agent_id, &question_id.short(), body);
 
-        let mut reply_markup = if options.is_empty() {
+        let reply_markup = if options.is_empty() {
             None
         } else {
             let rows: Vec<Vec<InlineKeyboardButton>> = options
@@ -208,13 +210,22 @@ impl TelegramClient {
             })
         };
 
-        let chunks = split_chunks(&text, MAX_TELEGRAM_LEN, MAX_OUTBOUND_CHUNKS);
+        self.send_html(&html, reply_markup).await
+    }
+
+    async fn send_html(
+        &self,
+        html: &str,
+        mut reply_markup: Option<InlineKeyboardMarkup>,
+    ) -> Result<String> {
+        let chunks = format::split_telegram_html(html, MAX_TELEGRAM_LEN, MAX_OUTBOUND_CHUNKS);
         let last_idx = chunks.len().saturating_sub(1);
         let mut last_id = String::new();
         for (idx, chunk) in chunks.into_iter().enumerate() {
             let payload = SendMessagePayload {
                 chat_id: self.allowed_user_id,
                 text: chunk,
+                parse_mode: Some(PARSE_MODE_HTML),
                 reply_markup: if idx == last_idx {
                     reply_markup.take()
                 } else {
@@ -366,6 +377,31 @@ impl TelegramClient {
     }
 
     async fn post_send_message(&self, payload: &SendMessagePayload) -> Result<String> {
+        match self.post_send_message_once(payload).await {
+            Ok(msg_id) => Ok(msg_id),
+            Err(SendMessageError::EntityParse(desc)) if payload.parse_mode.is_some() => {
+                tracing::warn!(
+                    error = %desc,
+                    "telegram rejected HTML entities; retrying chunk as plain text"
+                );
+                let fallback = SendMessagePayload {
+                    chat_id: payload.chat_id,
+                    text: format::strip_telegram_html(&payload.text),
+                    parse_mode: None,
+                    reply_markup: payload.reply_markup.clone(),
+                };
+                self.post_send_message_once(&fallback)
+                    .await
+                    .map_err(SendMessageError::into_fleet_error)
+            }
+            Err(err) => Err(err.into_fleet_error()),
+        }
+    }
+
+    async fn post_send_message_once(
+        &self,
+        payload: &SendMessagePayload,
+    ) -> std::result::Result<String, SendMessageError> {
         let resp = self
             .http
             .post(self.endpoint("sendMessage"))
@@ -373,17 +409,22 @@ impl TelegramClient {
             .send()
             .await
             .map_err(|e| {
-                FleetError::Internal(
+                SendMessageError::Other(FleetError::Internal(
                     self.redact(&format!("telegram sendMessage failed: {}", e.without_url())),
-                )
+                ))
             })?;
-        let parsed: TgApiResponse<TgSentMessage> =
-            self.decode_bounded_json(resp, "sendMessage").await?;
+        let parsed: TgApiResponse<TgSentMessage> = self
+            .decode_bounded_json(resp, "sendMessage")
+            .await
+            .map_err(SendMessageError::Other)?;
         if !parsed.ok {
             let desc = self.redact(parsed.description.as_deref().unwrap_or("unknown"));
-            return Err(FleetError::Internal(format!(
+            if is_entity_parse_error(parsed.error_code, &desc) {
+                return Err(SendMessageError::EntityParse(desc));
+            }
+            return Err(SendMessageError::Other(FleetError::Internal(format!(
                 "telegram sendMessage error: {desc}"
-            )));
+            ))));
         }
         Ok(parsed
             .result
@@ -439,34 +480,25 @@ fn parse_ask_callback(data: &str) -> Option<(QuestionId, usize)> {
     Some((qid, idx))
 }
 
-fn split_chunks(text: &str, max_chars: usize, max_chunks: usize) -> Vec<String> {
-    if text.chars().count() <= max_chars {
-        return vec![text.to_owned()];
-    }
-    let mut chunks = Vec::new();
-    let mut current = String::new();
-    let mut count = 0usize;
-    let mut truncated = false;
-    for ch in text.chars() {
-        if count >= max_chars {
-            if chunks.len() + 1 >= max_chunks {
-                truncated = true;
-                break;
+enum SendMessageError {
+    EntityParse(String),
+    Other(FleetError),
+}
+
+impl SendMessageError {
+    fn into_fleet_error(self) -> FleetError {
+        match self {
+            Self::EntityParse(desc) => {
+                FleetError::Internal(format!("telegram sendMessage error: {desc}"))
             }
-            chunks.push(std::mem::take(&mut current));
-            count = 0;
+            Self::Other(err) => err,
         }
-        current.push(ch);
-        count += 1;
     }
-    if truncated {
-        let mut last = clip_chars(&current, max_chars.saturating_sub(16));
-        last.push_str("\n…[truncated]");
-        chunks.push(last);
-    } else if !current.is_empty() {
-        chunks.push(current);
-    }
-    chunks
+}
+
+fn is_entity_parse_error(error_code: Option<i64>, description: &str) -> bool {
+    error_code.is_none_or(|code| code == 400)
+        && description.to_ascii_lowercase().contains("parse entities")
 }
 
 #[derive(Debug, Serialize)]
@@ -474,15 +506,17 @@ struct SendMessagePayload {
     chat_id: i64,
     text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    parse_mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     reply_markup: Option<InlineKeyboardMarkup>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct InlineKeyboardMarkup {
     inline_keyboard: Vec<Vec<InlineKeyboardButton>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct InlineKeyboardButton {
     text: String,
     callback_data: String,
@@ -492,6 +526,8 @@ struct InlineKeyboardButton {
 struct TgApiResponse<T> {
     ok: bool,
     result: Option<T>,
+    #[serde(default)]
+    error_code: Option<i64>,
     description: Option<String>,
 }
 
@@ -824,19 +860,5 @@ mod tests {
         ]);
         assert!(batch.updates.is_empty());
         assert_eq!(batch.next_offset, Some(102));
-    }
-
-    #[test]
-    fn split_chunks_handles_short_multi_chunk_and_truncation() {
-        assert_eq!(split_chunks("hello", 10, 3), vec!["hello".to_owned()]);
-        assert_eq!(
-            split_chunks("abcdefghij", 4, 4),
-            vec!["abcd".to_owned(), "efgh".to_owned(), "ij".to_owned()]
-        );
-        let long = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        let truncated = split_chunks(long, 20, 2);
-        assert_eq!(truncated.len(), 2);
-        assert_eq!(truncated[0], "abcdefghijklmnopqrst");
-        assert!(truncated[1].ends_with("\n…[truncated]"));
     }
 }

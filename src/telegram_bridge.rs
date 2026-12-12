@@ -41,11 +41,7 @@ impl OutboundChannel for TelegramOutbound {
         body: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send + 'a>> {
         Box::pin(async move {
-            let text = match agent_id {
-                Some(a) => format!("[{a}] {body}"),
-                None => body.to_owned(),
-            };
-            let msg_id = self.client.send_message(&text).await?;
+            let msg_id = self.client.send_notification(agent_id, body).await?;
             Ok((!msg_id.is_empty()).then_some(msg_id))
         })
     }
