@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-export const FLEET_BIN = process.env.FLEET_BIN || path.join(repoRoot, 'target/debug/fleet');
+export const FLEET_BIN = process.env.FLEET_BIN || path.join(repoRoot, 'target/fleet');
 
 const TERMINAL = ['completed', 'failed', 'timed_out', 'skipped', 'cancelled', 'interrupted', 'parked'];
 
@@ -146,7 +146,7 @@ function freePort() {
 
 async function startDaemon(reuse) {
   if (!existsSync(FLEET_BIN)) {
-    throw new Error(`fleet binary not found at ${FLEET_BIN}; run \`cargo build\` (or \`make e2e\`) first`);
+    throw new Error(`fleet binary not found at ${FLEET_BIN}; run \`make build\` (or \`make e2e\`) first`);
   }
   const home = reuse?.home || await mkdtemp(path.join(tmpdir(), 'fleet-e2e-'));
   const agentsDir = path.join(home, 'agents');

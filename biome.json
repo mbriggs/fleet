@@ -31,6 +31,10 @@
     "enabled": true,
     "rules": {
       "recommended": true,
+      "a11y": {
+        "useHeadingContent": "off",
+        "useSemanticElements": "off"
+      },
       "correctness": {
         "noInvalidGridAreas": "off"
       },

@@ -13,14 +13,15 @@ cd "$top"
 . "$top/bin/worktree-env.sh"
 worktree_load "$top"
 
-cargo build
+mkdir -p "$top/target"
+go build -o "$top/target/fleet" ./cmd/fleet
 
 if [ -f "$top/.git" ]; then
   pid_dir=$(dirname "$FLEET_HOME")/pids
   mkdir -p "$pid_dir"
   pid_file=$pid_dir/daemon.pid
   echo "starting lane $WORKTREE_LANE fleet daemon at http://127.0.0.1:$FLEET_PORT ($FLEET_HOME)"
-  "$top/target/debug/fleet" daemon "$@" &
+  "$top/target/fleet" daemon "$@" &
   child=$!
   echo "$child" > "$pid_file"
   trap 'kill -TERM "$child" 2>/dev/null || true' HUP INT TERM
@@ -30,4 +31,4 @@ if [ -f "$top/.git" ]; then
   exit "$rc"
 fi
 
-exec "$top/target/debug/fleet" daemon "$@"
+exec "$top/target/fleet" daemon "$@"
