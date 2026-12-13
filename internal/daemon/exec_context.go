@@ -283,7 +283,7 @@ func (d *Daemon) buildSessionEnv(
 	if cfg.DaemonPath != nil && strings.TrimSpace(*cfg.DaemonPath) != "" {
 		rawPath = *cfg.DaemonPath
 	}
-	safePath := store.SanitizeSearchPath(rawPath)
+	safePath := store.NormalizeDaemonSearchPath(rawPath)
 	if safePath == "" {
 		safePath = "/usr/bin:/bin"
 	}
@@ -308,7 +308,7 @@ func applyBaseOSEnv(env map[string]string) {
 		env["USER"] = u
 		env["LOGNAME"] = u
 	}
-	for _, key := range []string{"XDG_CONFIG_HOME", "TMPDIR", "LANG"} {
+	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "MISE_DATA_DIR", "MISE_CONFIG_DIR", "MISE_CACHE_DIR", "TMPDIR", "LANG"} {
 		if val := os.Getenv(key); val != "" {
 			env[key] = val
 		}
