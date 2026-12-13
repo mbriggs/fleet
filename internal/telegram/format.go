@@ -18,6 +18,7 @@ import (
 const (
 	truncationSuffix      = "\n…[truncated]"
 	truncationSuffixUTF16 = 13
+	inlineNotifyMaxUTF16  = 100
 )
 
 var telegramMarkdown = goldmark.New(
@@ -44,7 +45,7 @@ func MarkdownToTelegramHTML(markdown string) string {
 }
 
 // FormatNotificationHTML renders an agent-prefixed notification as Telegram HTML without letting
-// the prefix interfere with block-level Markdown at the start of body.
+// the prefix interfere with block-level Markdown or crowd multiline/long messages.
 func FormatNotificationHTML(agentID *fleet.AgentID, body string) string {
 	bodyHTML := MarkdownToTelegramHTML(body)
 	if agentID == nil {
@@ -54,7 +55,9 @@ func FormatNotificationHTML(agentID *fleet.AgentID, body string) string {
 	if bodyHTML == "" {
 		return prefix
 	}
-	if startsWithBlockElement(body, bodyHTML) {
+	if startsWithBlockElement(body, bodyHTML) ||
+		strings.ContainsRune(bodyHTML, '\n') ||
+		totalVisibleUTF16(tokenizeTelegramHTML(bodyHTML)) > inlineNotifyMaxUTF16 {
 		return prefix + "\n" + bodyHTML
 	}
 	return prefix + " " + bodyHTML

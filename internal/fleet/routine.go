@@ -234,8 +234,9 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 			"     recording it with `fleet memory append \"<note>\" --agent` so you never retry-loop.\n" +
 			"4. Always use `fleet ask` before unpausing circuit-tripped routines, changing guardrails,\n" +
 			"   editing routine instructions, or cancelling live sessions.\n" +
-			"5. Stay quiet when everything is healthy; call `fleet notify` only for actionable\n" +
-			"   findings or actions you took, and note open issues in memory to avoid repeat pings."
+			"5. Stay quiet when everything is healthy; call `fleet notify --stdin <<'EOF'` only for\n" +
+			"   actionable findings or actions you took (lead with a bold headline, then short `-`\n" +
+			"   bullets for cause, impact, and next steps), and note open issues in memory to avoid repeat pings."
 	default:
 		if meta.Description == "" {
 			meta.Description = "Recurring workspace routine"

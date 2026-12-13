@@ -9,9 +9,19 @@ When `FLEET_RUN_ID` is set, the CLI automatically connects to `agent.sock` using
 
 ## Communicate with the user
 
-- **Stay quiet on healthy no-ops.** Do not call `fleet notify` just to report "nothing found" or "everything passed"; the dashboard already logs the session.
-- **Notify only on actionable results.** Run `fleet notify "<concise summary>"` for PRs opened, perf regressions, or actionable findings.
-- **Ask when a decision is needed.** Run `fleet ask "<question>" --option "<A>" --option "<B>"`.
+- **Stay quiet on healthy no-ops.** Call `fleet notify` only for PRs opened, perf regressions, or actionable findings; the dashboard already logs routine runs.
+- **Format notifications for quick scanning in Telegram and the dashboard.** Both render Markdown. For a single-line ping, pass a single-quoted positional argument (`fleet notify 'Opened PR #42 for login retry.'`). For multi-part updates, pass Markdown via `--stdin` with a single-quoted heredoc so backticks, `$vars`, and line breaks stay intact:
+  ```sh
+  fleet notify --stdin <<'EOF'
+  **gs:infra failed before starting**
+
+  - **Cause:** daemon `PATH` omits `~/.local/share/mise/shims`, so `pnpm` is missing.
+  - **Impact:** all `gs` lane runs will fail until fixed.
+  - **Next step:** add mise shims to `daemon_path` and restart the daemon.
+  EOF
+  ```
+  Lead with a bold one-line headline, follow with a blank line and short `-` bullets with bold lead-ins, and wrap commands and paths in backticks.
+- **Ask when a decision is needed.** Run `fleet ask '<question>' --option '<A>' --option '<B>'`, or replace `<question>` with `--stdin` (`fleet ask --stdin --option '<A>' --option '<B>' <<'EOF'`) for multi-line context.
   - If the user answers within the inline window, the command prints the answer and exits `0`; continue working.
   - If the command prints `PARKED` (exit `75`), **stop immediately and end your turn without making further edits.** The daemon resumes this session with the user's answer once they reply.
 

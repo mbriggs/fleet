@@ -138,8 +138,8 @@ In Telegram, inline buttons and message replies answer parked `fleet ask` prompt
 
 Every new session receives a briefing assembled from shared memory, that agent's own notes, its routine list (plus a fleet overview for `ops`), sibling sessions running in parallel, and that agent's last 20 conversation messages. Inside a running session, `fleet` exposes scoped verbs for that session:
 
-- `fleet ask "<question>" --option A --option B` requests a decision from the operator.
-- `fleet notify "<message>"` sends a fire-and-forget update to the dashboard and Telegram.
+- `fleet ask "<question>" --option A --option B` (or `--stdin`) requests a decision from the operator.
+- `fleet notify "<message>"` (or `--stdin <<'EOF'`) sends a fire-and-forget Markdown update to the dashboard and Telegram.
 - `fleet routine list|init|show|edit|delete` and `fleet run|pause|unpause <agent:routine>` let a workspace agent manage its own routines (and `ops` manage routines across any agent) within the parent agent's permission bounds.
 - `fleet memory list|show|append|search` reads and writes Markdown notes under `$FLEET_HOME/memory/` with SQLite FTS5 search.
 - `fleet metric record <name> <value> --unit <unit>` records numeric time-series points that render as charts in the dashboard.

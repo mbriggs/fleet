@@ -13,10 +13,125 @@ import (
 	"github.com/mbriggs/fleet/internal/workspace"
 )
 
+const maxNotificationOutputChars = 900
+
+func formatNotificationTarget(aid fleet.AgentID, routineID *fleet.RoutineID) string {
+	if routineID != nil {
+		return fmt.Sprintf("%s:%s", aid, *routineID)
+	}
+	return string(aid)
+}
+
+func failureStatusVerb(status fleet.SessionStatus) string {
+	switch status {
+	case fleet.StatusTimedOut:
+		return "timed out"
+	case fleet.StatusInterrupted:
+		return "interrupted"
+	case fleet.StatusCancelled:
+		return "cancelled"
+	default:
+		return "failed"
+	}
+}
+
+func splitErrorSummaryAndOutput(detail string) (summary, rawOutput string) {
+	trimmed := strings.TrimSpace(detail)
+	if trimmed == "" {
+		return "unknown failure", ""
+	}
+	if exitIdx := strings.Index(trimmed, "failed (exit "); exitIdx >= 0 {
+		if closeOffset := strings.Index(trimmed[exitIdx:], "):"); closeOffset >= 0 {
+			splitAt := exitIdx + closeOffset + 1 // keep closing ')'
+			head := strings.TrimSpace(trimmed[:splitAt])
+			tail := strings.TrimSpace(trimmed[splitAt+1:])
+			if tail != "" {
+				return head, fleet.ClipChars(tail, maxNotificationOutputChars)
+			}
+			return head, ""
+		}
+	}
+	firstLine, rest, hasRest := strings.Cut(trimmed, "\n")
+	if !hasRest {
+		return trimmed, ""
+	}
+	firstTrimmed := strings.TrimSpace(firstLine)
+	restTrimmed := strings.TrimSpace(rest)
+	if restTrimmed == "" {
+		return firstTrimmed, ""
+	}
+	if len(firstTrimmed) <= 140 {
+		return firstTrimmed, fleet.ClipChars(restTrimmed, maxNotificationOutputChars)
+	}
+	return "", fleet.ClipChars(trimmed, maxNotificationOutputChars)
+}
+
+func formatCodeFence(text string) string {
+	fence := "```"
+	for strings.Contains(text, fence) {
+		fence += "`"
+	}
+	return fence + "\n" + text + "\n" + fence
+}
+
+func formatFailureNotification(target string, status fleet.SessionStatus, errMsg *string) string {
+	detail := ""
+	if errMsg != nil {
+		detail = *errMsg
+	}
+	summary, rawOutput := splitErrorSummaryAndOutput(detail)
+	var b strings.Builder
+	fmt.Fprintf(&b, "**%s %s**", target, failureStatusVerb(status))
+	if summary != "" {
+		b.WriteString("\n\n")
+		b.WriteString(summary)
+	}
+	if rawOutput != "" {
+		b.WriteString("\n\n")
+		b.WriteString(formatCodeFence(rawOutput))
+	}
+	return b.String()
+}
+
+func formatCompletionNotification(target string, status fleet.SessionStatus, summary, errMsg *string) string {
+	if status.IsFailure() || status == fleet.StatusCancelled {
+		return formatFailureNotification(target, status, errMsg)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "**%s %s**", target, status)
+	if summary != nil {
+		if body := strings.TrimSpace(*summary); body != "" {
+			b.WriteString("\n\n")
+			b.WriteString(body)
+		}
+	}
+	return b.String()
+}
+
+func formatCircuitTrippedNotification(target, kind string, consecutiveFailures uint32, errMsg *string) string {
+	detail := ""
+	if errMsg != nil {
+		detail = *errMsg
+	}
+	summary, rawOutput := splitErrorSummaryAndOutput(detail)
+	var b strings.Builder
+	fmt.Fprintf(&b, "**%s paused (circuit breaker)**\n\n%s auto-paused after %d consecutive failures.", target, kind, consecutiveFailures)
+	if summary != "" {
+		b.WriteString("\n\nLatest error: ")
+		b.WriteString(summary)
+	}
+	if rawOutput != "" {
+		b.WriteString("\n\n")
+		b.WriteString(formatCodeFence(rawOutput))
+	}
+	return b.String()
+}
+
 func (d *Daemon) dispatchCompletionNotification(
 	ctx context.Context,
 	sid fleet.SessionID,
 	aid fleet.AgentID,
+	routineID *fleet.RoutineID,
 	policy fleet.NotifyPolicy,
 	status fleet.SessionStatus,
 	summary *string,
@@ -24,20 +139,13 @@ func (d *Daemon) dispatchCompletionNotification(
 ) {
 	sidCopy := sid
 	aidCopy := aid
+	target := formatNotificationTarget(aid, routineID)
 	switch {
 	case policy == fleet.NotifyAlways && status != fleet.StatusParked:
-		body := ""
-		if summary != nil {
-			body = *summary
-		}
-		text := strings.TrimSpace(fmt.Sprintf("Finished with status `%s`.\n%s", status, body))
+		text := formatCompletionNotification(target, status, summary, errMsg)
 		_, _ = d.sendNotificationInternal(ctx, &sidCopy, &aidCopy, fleet.NotifySourceDaemon, text)
 	case policy == fleet.NotifyQuiet && status.IsFailure():
-		detail := "unknown failure"
-		if errMsg != nil {
-			detail = *errMsg
-		}
-		text := fmt.Sprintf("Session failed (%s): %s", status, detail)
+		text := formatFailureNotification(target, status, errMsg)
 		_, _ = d.sendNotificationInternal(ctx, &sidCopy, &aidCopy, fleet.NotifySourceDaemon, text)
 	}
 }
@@ -221,8 +329,8 @@ func buildBaseRuntimeContext(agentID fleet.AgentID, snap fleet.ExecutionSnapshot
 			"Your own notes live in `memory/agents/%s.md`.\n"+
 			"Always store durable facts, cursors, and decisions via `fleet memory append \"<note>\" [--agent|--long-term|--daily]` rather than harness-native memory.\n\n"+
 			"Available `fleet` CLI commands (automatically scoped to this session):\n"+
-			"- `fleet ask \"<question>\" [--option A --option B]` — ask the human when judgment is required; if it prints PARKED (exit 75), end your turn immediately.\n"+
-			"- `fleet notify \"<message>\"` — send an async update on actionable findings.\n"+
+			"- `fleet ask '<question>' [--option A --option B]` (or `fleet ask --stdin ... <<'EOF'`) — ask the human when judgment is required; if it prints PARKED (exit 75), end your turn immediately.\n"+
+			"- `fleet notify '<message>'` (or `fleet notify --stdin <<'EOF'`) — send an async update on actionable findings. Notifications render Markdown in Telegram and the dashboard: for multi-part updates, pass Markdown via `--stdin <<'EOF'` with a bold 1-line headline, a blank line, short `-` bullets with bold lead-ins, and backticks for commands and paths.\n"+
 			"- `fleet memory show|append|search ...` — read, append, or search Markdown memory.\n"+
 			"- `fleet routine list|init|show|edit|delete ...` — manage routine definitions.\n"+
 			"- `fleet run|pause|unpause <agent>[:<routine>]` — trigger, pause, or resume routines.\n"+
