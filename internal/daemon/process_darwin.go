@@ -22,7 +22,7 @@ func processBSDIdentity(pid int32) (startSecs int64, pgid int32, ok bool) {
 	if kp.Proc.P_pid != pid {
 		return 0, 0, false
 	}
-	return int64(kp.Proc.P_starttime.Sec), kp.Eproc.Pgid, true
+	return kp.Proc.P_starttime.Sec, kp.Eproc.Pgid, true
 }
 
 func processStartEpochSecs(pid int32) *int64 {

@@ -141,7 +141,6 @@ func (c *Client) redact(text string) string {
 }
 
 func (c *Client) decodeBoundedJSON(resp *http.Response, label string, dst any) error {
-	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return fleet.InternalErr(c.redact(fmt.Sprintf("reading %s: %v", label, err)), nil)
@@ -165,6 +164,7 @@ func (c *Client) GetMe(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fleet.InternalErr(c.redact(fmt.Sprintf("telegram getMe failed: %v", err)), nil)
 	}
+	defer func() { _ = resp.Body.Close() }()
 	var parsed tgAPIResponse[tgUser]
 	if err := c.decodeBoundedJSON(resp, "getMe", &parsed); err != nil {
 		return "", err
@@ -276,6 +276,7 @@ func (c *Client) PollUpdates(ctx context.Context, offset int64, timeoutSecs int)
 	if err != nil {
 		return PollBatch{}, fleet.InternalErr(c.redact(fmt.Sprintf("telegram getUpdates failed: %v", err)), nil)
 	}
+	defer func() { _ = resp.Body.Close() }()
 	var parsed tgAPIResponse[[]tgUpdate]
 	if err := c.decodeBoundedJSON(resp, "getUpdates", &parsed); err != nil {
 		return PollBatch{}, err
@@ -460,6 +461,7 @@ func (c *Client) postSendMessageOnce(ctx context.Context, payload sendMessagePay
 	if err != nil {
 		return "", fleet.InternalErr(c.redact(fmt.Sprintf("telegram sendMessage failed: %v", err)), nil)
 	}
+	defer func() { _ = resp.Body.Close() }()
 	var parsed tgAPIResponse[tgSentMessage]
 	if err := c.decodeBoundedJSON(resp, "sendMessage", &parsed); err != nil {
 		return "", err

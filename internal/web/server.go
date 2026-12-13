@@ -145,7 +145,8 @@ func BuildAgentSocketHandler(d *daemon.Daemon) http.Handler {
 // BindWebTCP binds the HTTP dashboard TCP listener.
 func BindWebTCP(host string, port uint16) (net.Listener, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
-	ln, err := net.Listen("tcp", addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, fleet.IOErr("binding HTTP dashboard at "+addr, err)
 	}
@@ -185,7 +186,8 @@ func BindUnixSocket(socketPath string) (net.Listener, error) {
 	tmpPath := filepath.Join(parent, fmt.Sprintf(".%s.bind.%d", base, os.Getpid()))
 	_ = os.Remove(tmpPath)
 
-	ln, err := net.Listen("unix", tmpPath)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "unix", tmpPath)
 	if err != nil {
 		return nil, fleet.IOErr("binding Unix socket "+socketPath, err)
 	}
@@ -257,7 +259,7 @@ func ensureSocketDir(path string) error {
 	} else {
 		return fleet.IOErr("stat "+path, err)
 	}
-	if err := os.Chmod(path, 0o700); err != nil {
+	if err := os.Chmod(path, 0o700); err != nil { //nolint:gosec // G302: owner-only 0700 socket directory requires execute bit for traversal
 		return fleet.IOErr("chmod 0700 "+path, err)
 	}
 	return nil

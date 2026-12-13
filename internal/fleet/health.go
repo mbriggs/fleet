@@ -265,6 +265,27 @@ func ParseDurationSecs(raw string) (uint64, error) {
 	return val * mult, nil
 }
 
+const (
+	maxSafeDurationSecs = uint64(math.MaxInt64 / int64(time.Second))
+	maxSafeDurationMins = uint64(math.MaxInt64 / int64(time.Minute))
+)
+
+// SafeSecondsDuration converts an unsigned second count to time.Duration, clamping at math.MaxInt64.
+func SafeSecondsDuration(secs uint64) time.Duration {
+	if secs >= maxSafeDurationSecs {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(int64(secs)) * time.Second
+}
+
+// SafeMinutesDuration converts an unsigned minute count to time.Duration, clamping at math.MaxInt64.
+func SafeMinutesDuration(mins uint64) time.Duration {
+	if mins >= maxSafeDurationMins {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(int64(mins)) * time.Minute
+}
+
 // ParseRelativeOrRFC3339Time parses RFC3339 or "+30m"/"30m" offset from now.
 func ParseRelativeOrRFC3339Time(raw string, now time.Time) (Timestamp, error) {
 	trimmed := strings.TrimSpace(raw)
@@ -273,13 +294,13 @@ func ParseRelativeOrRFC3339Time(raw string, now time.Time) (Timestamp, error) {
 		if err != nil {
 			return Timestamp{}, err
 		}
-		return NewTimestamp(now.UTC().Add(time.Duration(secs) * time.Second)), nil
+		return NewTimestamp(now.UTC().Add(SafeSecondsDuration(secs))), nil
 	}
 	if ts, err := ParseTimestamp(trimmed); err == nil {
 		return ts, nil
 	}
 	if secs, err := ParseDurationSecs(trimmed); err == nil {
-		return NewTimestamp(now.UTC().Add(time.Duration(secs) * time.Second)), nil
+		return NewTimestamp(now.UTC().Add(SafeSecondsDuration(secs))), nil
 	}
 	return Timestamp{}, InvalidInput(fmt.Sprintf("invalid timestamp or offset '%s' (expected RFC3339 or +30m)", raw))
 }

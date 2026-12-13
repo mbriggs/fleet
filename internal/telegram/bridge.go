@@ -180,6 +180,8 @@ func safeTelegramError(err error) string {
 			fleet.ErrForbidden,
 			fleet.ErrInvalidTransition:
 			return fe.Error()
+		default:
+			// Internal and infrastructure errors stay redacted from Telegram replies.
 		}
 	}
 	return "internal daemon error (check fleet logs)"

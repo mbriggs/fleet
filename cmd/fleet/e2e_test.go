@@ -30,7 +30,7 @@ type liveTestHarness struct {
 func startLiveTestHarness(t *testing.T) *liveTestHarness {
 	t.Helper()
 	// Short /tmp path keeps macOS sun_path well under 104 bytes.
-	root, err := os.MkdirTemp("/tmp", "fle2e-*")
+	root, err := os.MkdirTemp("/tmp", "fle2e-*") //nolint:usetesting // short /tmp path required for macOS 104-byte Unix socket sun_path limit
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
 	}

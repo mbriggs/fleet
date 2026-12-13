@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"os/user"
@@ -135,8 +136,11 @@ func (m *Manager) Acquire(ctx context.Context, req AcquireRequest) (*Lease, erro
 		}, nil
 	}
 	repoPath := *req.Repo
-	scriptExists := isRegularFile(filepath.Join(repoPath, "bin", "worktree"))
-	effective := fleet.ResolveWorkspaceMode(req.Policy, req.Delivery, scriptExists)
+	worktreeSupport := fleet.WorktreeUnavailable
+	if isRegularFile(filepath.Join(repoPath, "bin", "worktree")) {
+		worktreeSupport = fleet.WorktreeAvailable
+	}
+	effective := fleet.ResolveWorkspaceMode(req.Policy, req.Delivery, worktreeSupport)
 
 	primary := repoPath
 	switch effective {
@@ -160,7 +164,7 @@ func (m *Manager) Acquire(ctx context.Context, req AcquireRequest) (*Lease, erro
 			release:       release,
 		}, nil
 	case fleet.ResolvedLane:
-		if !scriptExists {
+		if worktreeSupport != fleet.WorktreeAvailable {
 			return nil, fleet.WorkspaceErr(fmt.Sprintf("agent requests workspace=lane but %s/bin/worktree does not exist", repoPath))
 		}
 		laneDir, laneEnv, err := provisionLaneWithWait(ctx, repoPath, req.BranchName, req.DaemonPath, req.LaneWaitTimeout)
@@ -239,8 +243,10 @@ func (m *Manager) Resume(ctx context.Context, req ResumeRequest) (*Lease, error)
 
 // TeardownLaneIfUnchanged removes a lane worktree when it has no dirty files and no commits ahead of main.
 func (m *Manager) TeardownLaneIfUnchanged(ctx context.Context, primaryRepo, laneDir, branchName string, daemonPath *string) (bool, error) {
-	if _, err := os.Stat(laneDir); err != nil {
+	if _, err := os.Stat(laneDir); errors.Is(err, os.ErrNotExist) {
 		return false, nil
+	} else if err != nil {
+		return false, fleet.IOErr("stat "+laneDir, err)
 	}
 	unchanged, err := worktreeIsUnchanged(ctx, primaryRepo, laneDir, daemonPath)
 	if err != nil || !unchanged {
@@ -298,7 +304,11 @@ func verifyWorktreeScript(script string) error {
 		return fleet.Forbidden("refusing to execute world-writable worktree script " + script)
 	}
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		myUID := uint32(os.Geteuid())
+		euid := os.Geteuid()
+		if euid < 0 || uint64(euid) > math.MaxUint32 {
+			return fleet.Forbidden(fmt.Sprintf("invalid effective uid %d", euid))
+		}
+		myUID := uint32(euid)
 		if st.Uid != myUID {
 			return fleet.Forbidden(fmt.Sprintf("refusing to execute worktree script %s owned by uid %d (expected %d)", script, st.Uid, myUID))
 		}
@@ -505,7 +515,7 @@ func worktreeIsUnchanged(ctx context.Context, primaryRepo, laneDir string, daemo
 			"lane", laneDir,
 			"repo", primaryRepo,
 		)
-		return false, nil
+		return false, nil //nolint:nilerr // treat unverified gitdir as changed so teardown never deletes it
 	}
 	clean, err := worktreeStatusClean(ctx, laneDir, daemonPath)
 	if err != nil || !clean {

@@ -421,6 +421,8 @@ func assertBalancedTags(t *testing.T, html string) {
 				t.Fatalf("unmatched close tag in %q", html)
 			}
 			stack = stack[:len(stack)-1]
+		default:
+			// Plain runes and HTML entities do not change tag balance.
 		}
 	}
 	if len(stack) != 0 {

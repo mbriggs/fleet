@@ -28,18 +28,6 @@ type boundListeners struct {
 	web   net.Listener
 }
 
-func (b boundListeners) closeAll() {
-	if b.admin != nil {
-		_ = b.admin.Close()
-	}
-	if b.agent != nil {
-		_ = b.agent.Close()
-	}
-	if b.web != nil {
-		_ = b.web.Close()
-	}
-}
-
 func runDaemonForever(paths fleet.Paths) error {
 	resolvedPaths, cfg, err := loadDaemonConfig(paths)
 	if err != nil {

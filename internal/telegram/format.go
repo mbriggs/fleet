@@ -259,13 +259,10 @@ func sanitizeCodeLang(info string) string {
 	return token
 }
 
-func resolveSafeHref(isEmail bool, dest string) (string, bool) {
+func resolveSafeHref(dest string) (string, bool) {
 	trimmed := strings.TrimSpace(dest)
 	if trimmed == "" {
 		return "", false
-	}
-	if isEmail {
-		return "mailto:" + trimmed, true
 	}
 	lower := strings.ToLower(trimmed)
 	if strings.HasPrefix(lower, "https://") ||
@@ -275,6 +272,17 @@ func resolveSafeHref(isEmail bool, dest string) (string, bool) {
 		return trimmed, true
 	}
 	return "", false
+}
+
+func resolveAutoLinkHref(kind ast.AutoLinkType, dest string) (string, bool) {
+	if kind == ast.AutoLinkEmail {
+		trimmed := strings.TrimSpace(dest)
+		if trimmed == "" {
+			return "", false
+		}
+		return "mailto:" + trimmed, true
+	}
+	return resolveSafeHref(dest)
 }
 
 func isUnsafeScheme(dest string) bool {
@@ -358,137 +366,60 @@ func (r *htmlRenderer) renderChildren(parent ast.Node) {
 }
 
 func (r *htmlRenderer) renderNode(n ast.Node) {
+	if r.renderBlockNode(n) {
+		return
+	}
+	if r.renderInlineNode(n) {
+		return
+	}
+	r.renderChildren(n)
+}
+
+func (r *htmlRenderer) renderBlockNode(n ast.Node) bool {
 	switch node := n.(type) {
 	case *ast.Document:
 		r.renderChildren(node)
-
-	case *ast.Paragraph:
+	case *ast.Paragraph, *ast.TextBlock:
 		r.renderParagraph(node)
-
-	case *ast.TextBlock:
-		r.renderParagraph(node)
-
 	case *ast.Heading:
-		r.emitBlockSep(node.HasBlankPreviousLines())
+		r.emitBlockSepFor(node)
 		r.styleStack = append(r.styleStack, inlineStyle{kind: styleBold})
 		r.renderChildren(node)
 		r.popInlineStyle(styleBold)
 		r.endBlock()
-
 	case *ast.Blockquote:
-		r.prepareNestedBlockSep()
-		r.blockquoteDepth++
-		if r.blockquoteDepth == 1 {
-			r.emitBlockSep(node.HasBlankPreviousLines())
-			r.out.WriteString("<blockquote>")
-			r.needsBlockSep = false
-			r.atItemStart = false
-		}
-		r.renderChildren(node)
-		r.closeAllEmittedInline()
-		r.blockquoteDepth--
-		if r.blockquoteDepth == 0 {
-			r.closeBlockquoteTag()
-			r.needsBlockSep = r.out.Len() > 0
-		}
-
+		r.renderBlockquote(node)
 	case *ast.FencedCodeBlock:
-		r.prepareNestedBlockSep()
-		r.emitBlockSep(node.HasBlankPreviousLines())
-		r.closeAllEmittedInline()
-		lang := sanitizeCodeLang(string(node.Language(r.src)))
-		body := strings.TrimSuffix(collectLines(node, r.src), "\n")
-		if lang != "" {
-			r.out.WriteString(`<pre><code class="language-`)
-			r.out.WriteString(lang)
-			r.out.WriteString(`">`)
-			writeEscapedHTML(&r.out, body)
-			r.out.WriteString("</code></pre>")
-		} else {
-			r.out.WriteString("<pre>")
-			writeEscapedHTML(&r.out, body)
-			r.out.WriteString("</pre>")
-		}
-		r.atItemStart = false
-		r.needsBlockSep = true
-
+		r.renderFencedCodeBlock(node)
 	case *ast.CodeBlock:
-		r.prepareNestedBlockSep()
-		r.emitBlockSep(node.HasBlankPreviousLines())
-		r.closeAllEmittedInline()
-		body := strings.TrimSuffix(collectLines(node, r.src), "\n")
-		r.out.WriteString("<pre>")
-		writeEscapedHTML(&r.out, body)
-		r.out.WriteString("</pre>")
-		r.atItemStart = false
-		r.needsBlockSep = true
-
+		r.renderCodeBlock(node)
 	case *ast.List:
-		if len(r.listStack) > 0 && !r.atItemStart {
-			r.needsBlockSep = true
-		}
-		st := listState{ordered: node.IsOrdered(), nextNum: node.Start}
-		if st.ordered && st.nextNum == 0 {
-			st.nextNum = 1
-		}
-		r.listStack = append(r.listStack, st)
-		r.renderChildren(node)
-		r.listStack = r.listStack[:len(r.listStack)-1]
-		r.endBlock()
-
+		r.renderList(node)
 	case *ast.ListItem:
-		blankBefore := node.HasBlankPreviousLines()
-		if parent, ok := node.Parent().(*ast.List); ok && node.PreviousSibling() == nil {
-			blankBefore = parent.HasBlankPreviousLines()
-		}
-		r.emitBlockSep(blankBefore)
-		depth := len(r.listStack) - 1
-		for i := 0; i < depth; i++ {
-			r.out.WriteString("  ")
-		}
-		r.pendingTaskBulletStart = -1
-		if len(r.listStack) > 0 && r.listStack[len(r.listStack)-1].ordered {
-			cur := r.listStack[len(r.listStack)-1].nextNum
-			r.listStack[len(r.listStack)-1].nextNum++
-			fmt.Fprintf(&r.out, "%d. ", cur)
-		} else {
-			r.pendingTaskBulletStart = r.out.Len()
-			r.out.WriteString("• ")
-		}
-		r.needsBlockSep = false
-		r.atItemStart = true
-		r.renderChildren(node)
-		r.pendingTaskBulletStart = -1
-		r.atItemStart = false
-		r.endBlock()
-
+		r.renderListItem(node)
 	case *ast.ThematicBreak:
 		r.prepareNestedBlockSep()
-		r.emitBlockSep(node.HasBlankPreviousLines())
+		r.emitBlockSepFor(node)
 		r.closeAllEmittedInline()
 		r.out.WriteString("———")
 		r.atItemStart = false
 		r.needsBlockSep = true
-
 	case *extast.Table:
-		r.prepareNestedBlockSep()
-		r.emitBlockSep(node.HasBlankPreviousLines())
-		r.closeAllEmittedInline()
-		rendered := renderTablePre(node, r.src)
-		if rendered != "" {
-			r.out.WriteString(rendered)
-			r.atItemStart = false
-			r.needsBlockSep = true
-		}
-
+		r.renderTable(node)
 	case *ast.HTMLBlock:
-		r.emitBlockSep(node.HasBlankPreviousLines())
-		raw := strings.TrimRight(collectLines(node, r.src), "\n")
-		if raw != "" {
+		r.emitBlockSepFor(node)
+		if raw := strings.TrimRight(collectLines(node, r.src), "\n"); raw != "" {
 			r.emitText(raw)
 			r.endBlock()
 		}
+	default:
+		return false
+	}
+	return true
+}
 
+func (r *htmlRenderer) renderInlineNode(n ast.Node) bool {
+	switch node := n.(type) {
 	case *ast.Emphasis:
 		kind := styleItalic
 		if node.Level >= 2 {
@@ -497,102 +428,217 @@ func (r *htmlRenderer) renderNode(n ast.Node) {
 		r.styleStack = append(r.styleStack, inlineStyle{kind: kind})
 		r.renderChildren(node)
 		r.popInlineStyle(kind)
-
 	case *extast.Strikethrough:
 		r.styleStack = append(r.styleStack, inlineStyle{kind: styleStrike})
 		r.renderChildren(node)
 		r.popInlineStyle(styleStrike)
-
 	case *ast.CodeSpan:
 		r.emitInlineCode(collectInlinePlain(node, r.src))
-
 	case *ast.Link:
-		dest := string(node.Destination)
-		if href, ok := resolveSafeHref(false, dest); ok {
-			r.styleStack = append(r.styleStack, inlineStyle{kind: styleLink, href: href})
-			r.renderChildren(node)
-			r.popInlineStyle(styleLink)
-		} else if trimmed := strings.TrimSpace(dest); trimmed != "" && !isUnsafeScheme(trimmed) {
-			startLen := r.out.Len()
-			r.renderChildren(node)
-			writtenPlain := StripTelegramHTML(r.out.String()[startLen:])
-			if writtenPlain != "" && writtenPlain != trimmed {
-				r.emitText(" (" + trimmed + ")")
-			}
-		} else {
-			r.renderChildren(node)
-		}
-
+		r.renderLink(node)
 	case *ast.AutoLink:
-		url := string(node.URL(r.src))
-		label := string(node.Label(r.src))
-		isEmail := node.AutoLinkType == ast.AutoLinkEmail
-		if href, ok := resolveSafeHref(isEmail, url); ok {
-			r.styleStack = append(r.styleStack, inlineStyle{kind: styleLink, href: href})
-			r.emitText(label)
-			r.popInlineStyle(styleLink)
-		} else {
-			r.emitText(label)
-		}
-
+		r.renderAutoLink(node)
 	case *ast.Image:
-		alt := strings.TrimSpace(collectInlinePlain(node, r.src))
-		href, ok := resolveSafeHref(false, string(node.Destination))
-		if ok && !r.inLink() {
-			label := alt
-			if label == "" {
-				label = href
-			}
-			r.styleStack = append(r.styleStack, inlineStyle{kind: styleLink, href: href})
-			r.emitText(label)
-			r.popInlineStyle(styleLink)
-		} else if alt != "" {
-			r.emitText(alt)
-		}
-
+		r.renderImage(node)
 	case *extast.TaskCheckBox:
-		marker := "☐ "
-		if node.IsChecked {
-			marker = "☑ "
-		}
-		if r.pendingTaskBulletStart >= 0 {
-			cur := r.out.String()
-			if r.pendingTaskBulletStart <= len(cur) && cur[r.pendingTaskBulletStart:] == "• " {
-				prefix := cur[:r.pendingTaskBulletStart]
-				r.out.Reset()
-				r.out.WriteString(prefix)
-				r.out.WriteString(marker)
-			}
-			r.pendingTaskBulletStart = -1
-		}
-
+		r.renderTaskCheckBox(node)
 	case *ast.RawHTML:
-		var buf bytes.Buffer
-		for i := 0; i < node.Segments.Len(); i++ {
-			seg := node.Segments.At(i)
-			buf.Write(seg.Value(r.src))
-		}
-		raw := strings.TrimRight(buf.String(), "\n")
-		if raw != "" {
-			r.emitText(raw)
-		}
-
+		r.renderRawHTML(node)
 	case *ast.Text:
-		val := string(node.Value(r.src))
-		if val != "" {
+		if val := string(node.Value(r.src)); val != "" {
 			r.emitText(val)
 		}
 		if node.HardLineBreak() || node.SoftLineBreak() {
 			r.emitLineBreak()
 		}
-
 	case *ast.String:
 		if len(node.Value) > 0 {
 			r.emitText(string(node.Value))
 		}
-
 	default:
-		r.renderChildren(n)
+		return false
+	}
+	return true
+}
+
+func (r *htmlRenderer) renderBlockquote(node *ast.Blockquote) {
+	r.prepareNestedBlockSep()
+	r.blockquoteDepth++
+	if r.blockquoteDepth == 1 {
+		r.emitBlockSepFor(node)
+		r.out.WriteString("<blockquote>")
+		r.needsBlockSep = false
+		r.atItemStart = false
+	}
+	r.renderChildren(node)
+	r.closeAllEmittedInline()
+	r.blockquoteDepth--
+	if r.blockquoteDepth == 0 {
+		r.closeBlockquoteTag()
+		r.needsBlockSep = r.out.Len() > 0
+	}
+}
+
+func (r *htmlRenderer) renderFencedCodeBlock(node *ast.FencedCodeBlock) {
+	r.prepareNestedBlockSep()
+	r.emitBlockSepFor(node)
+	r.closeAllEmittedInline()
+	lang := sanitizeCodeLang(string(node.Language(r.src)))
+	body := strings.TrimSuffix(collectLines(node, r.src), "\n")
+	if lang != "" {
+		r.out.WriteString(`<pre><code class="language-`)
+		r.out.WriteString(lang)
+		r.out.WriteString(`">`)
+		writeEscapedHTML(&r.out, body)
+		r.out.WriteString("</code></pre>")
+	} else {
+		r.out.WriteString("<pre>")
+		writeEscapedHTML(&r.out, body)
+		r.out.WriteString("</pre>")
+	}
+	r.atItemStart = false
+	r.needsBlockSep = true
+}
+
+func (r *htmlRenderer) renderCodeBlock(node *ast.CodeBlock) {
+	r.prepareNestedBlockSep()
+	r.emitBlockSepFor(node)
+	r.closeAllEmittedInline()
+	body := strings.TrimSuffix(collectLines(node, r.src), "\n")
+	r.out.WriteString("<pre>")
+	writeEscapedHTML(&r.out, body)
+	r.out.WriteString("</pre>")
+	r.atItemStart = false
+	r.needsBlockSep = true
+}
+
+func (r *htmlRenderer) renderList(node *ast.List) {
+	if len(r.listStack) > 0 && !r.atItemStart {
+		r.needsBlockSep = true
+	}
+	st := listState{ordered: node.IsOrdered(), nextNum: node.Start}
+	if st.ordered && st.nextNum == 0 {
+		st.nextNum = 1
+	}
+	r.listStack = append(r.listStack, st)
+	r.renderChildren(node)
+	r.listStack = r.listStack[:len(r.listStack)-1]
+	r.endBlock()
+}
+
+func (r *htmlRenderer) renderListItem(node *ast.ListItem) {
+	sepNode := ast.Node(node)
+	if parent, ok := node.Parent().(*ast.List); ok && node.PreviousSibling() == nil {
+		sepNode = parent
+	}
+	r.emitBlockSepFor(sepNode)
+	depth := len(r.listStack) - 1
+	for i := 0; i < depth; i++ {
+		r.out.WriteString("  ")
+	}
+	r.pendingTaskBulletStart = -1
+	if len(r.listStack) > 0 && r.listStack[len(r.listStack)-1].ordered {
+		cur := r.listStack[len(r.listStack)-1].nextNum
+		r.listStack[len(r.listStack)-1].nextNum++
+		fmt.Fprintf(&r.out, "%d. ", cur)
+	} else {
+		r.pendingTaskBulletStart = r.out.Len()
+		r.out.WriteString("• ")
+	}
+	r.needsBlockSep = false
+	r.atItemStart = true
+	r.renderChildren(node)
+	r.pendingTaskBulletStart = -1
+	r.atItemStart = false
+	r.endBlock()
+}
+
+func (r *htmlRenderer) renderTable(node *extast.Table) {
+	r.prepareNestedBlockSep()
+	r.emitBlockSepFor(node)
+	r.closeAllEmittedInline()
+	if rendered := renderTablePre(node, r.src); rendered != "" {
+		r.out.WriteString(rendered)
+		r.atItemStart = false
+		r.needsBlockSep = true
+	}
+}
+
+func (r *htmlRenderer) renderLink(node *ast.Link) {
+	dest := string(node.Destination)
+	if href, ok := resolveSafeHref(dest); ok {
+		r.styleStack = append(r.styleStack, inlineStyle{kind: styleLink, href: href})
+		r.renderChildren(node)
+		r.popInlineStyle(styleLink)
+		return
+	}
+	if trimmed := strings.TrimSpace(dest); trimmed != "" && !isUnsafeScheme(trimmed) {
+		startLen := r.out.Len()
+		r.renderChildren(node)
+		writtenPlain := StripTelegramHTML(r.out.String()[startLen:])
+		if writtenPlain != "" && writtenPlain != trimmed {
+			r.emitText(" (" + trimmed + ")")
+		}
+		return
+	}
+	r.renderChildren(node)
+}
+
+func (r *htmlRenderer) renderAutoLink(node *ast.AutoLink) {
+	url := string(node.URL(r.src))
+	label := string(node.Label(r.src))
+	if href, ok := resolveAutoLinkHref(node.AutoLinkType, url); ok {
+		r.styleStack = append(r.styleStack, inlineStyle{kind: styleLink, href: href})
+		r.emitText(label)
+		r.popInlineStyle(styleLink)
+		return
+	}
+	r.emitText(label)
+}
+
+func (r *htmlRenderer) renderImage(node *ast.Image) {
+	alt := strings.TrimSpace(collectInlinePlain(node, r.src))
+	href, ok := resolveSafeHref(string(node.Destination))
+	if ok && !r.inLink() {
+		label := alt
+		if label == "" {
+			label = href
+		}
+		r.styleStack = append(r.styleStack, inlineStyle{kind: styleLink, href: href})
+		r.emitText(label)
+		r.popInlineStyle(styleLink)
+		return
+	}
+	if alt != "" {
+		r.emitText(alt)
+	}
+}
+
+func (r *htmlRenderer) renderTaskCheckBox(node *extast.TaskCheckBox) {
+	marker := "☐ "
+	if node.IsChecked {
+		marker = "☑ "
+	}
+	if r.pendingTaskBulletStart >= 0 {
+		cur := r.out.String()
+		if r.pendingTaskBulletStart <= len(cur) && cur[r.pendingTaskBulletStart:] == "• " {
+			prefix := cur[:r.pendingTaskBulletStart]
+			r.out.Reset()
+			r.out.WriteString(prefix)
+			r.out.WriteString(marker)
+		}
+		r.pendingTaskBulletStart = -1
+	}
+}
+
+func (r *htmlRenderer) renderRawHTML(node *ast.RawHTML) {
+	var buf bytes.Buffer
+	for i := 0; i < node.Segments.Len(); i++ {
+		seg := node.Segments.At(i)
+		buf.Write(seg.Value(r.src))
+	}
+	if raw := strings.TrimRight(buf.String(), "\n"); raw != "" {
+		r.emitText(raw)
 	}
 }
 
@@ -600,7 +646,7 @@ func (r *htmlRenderer) renderParagraph(node ast.Node) {
 	if r.atItemStart {
 		r.atItemStart = false
 	} else {
-		r.emitBlockSep(node.HasBlankPreviousLines())
+		r.emitBlockSepFor(node)
 		r.pushListContinuationIndent()
 	}
 	r.renderChildren(node)
@@ -630,14 +676,14 @@ func (r *htmlRenderer) prepareNestedBlockSep() {
 	}
 }
 
-func (r *htmlRenderer) emitBlockSep(hasBlankLine bool) {
+func (r *htmlRenderer) emitBlockSepFor(node ast.Node) {
 	cur := r.out.String()
 	if !r.needsBlockSep || cur == "" || strings.HasSuffix(cur, "<blockquote>") {
 		r.needsBlockSep = false
 		return
 	}
 	r.closeAllEmittedInline()
-	if hasBlankLine {
+	if node.HasBlankPreviousLines() {
 		r.out.WriteString("\n\n")
 	} else {
 		r.out.WriteByte('\n')

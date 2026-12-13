@@ -263,7 +263,11 @@ func newInstallCmd(paths fleet.Paths) *cobra.Command {
 			if err := requireOperatorLocal(); err != nil {
 				return err
 			}
-			return runInstall(cmd.Context(), paths, noService)
+			svcMode := installWithLaunchAgent
+			if noService {
+				svcMode = installSkipLaunchAgent
+			}
+			return runInstall(cmd.Context(), paths, svcMode)
 		},
 	}
 	cmd.Flags().BoolVar(&noService, "no-service", false, "Skip loading the macOS LaunchAgent")
@@ -294,7 +298,11 @@ func newUninstallCmd(paths fleet.Paths) *cobra.Command {
 			if err := requireOperatorLocal(); err != nil {
 				return err
 			}
-			return runUninstall(cmd.Context(), paths, purge)
+			cleanup := uninstallKeepData
+			if purge {
+				cleanup = uninstallPurgeData
+			}
+			return runUninstall(cmd.Context(), paths, cleanup)
 		},
 	}
 	cmd.Flags().BoolVar(&purge, "purge", false, "Delete $FLEET_HOME data directory")
@@ -337,7 +345,11 @@ func newDoctorCmd(paths fleet.Paths) *cobra.Command {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			items, err := runDoctor(ctx, paths, verbose)
+			verbosity := doctorSummary
+			if verbose {
+				verbosity = doctorVerbose
+			}
+			items, err := runDoctor(ctx, paths, verbosity)
 			if err != nil {
 				return err
 			}

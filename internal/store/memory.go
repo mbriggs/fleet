@@ -45,7 +45,7 @@ func (m *MemoryStore) Root() string {
 	return m.root
 }
 
-// ResolveTarget resolves a MemoryTarget into a validated RelMemoryPath.
+// ResolveMemoryTarget resolves a MemoryTarget into a validated RelMemoryPath.
 func ResolveMemoryTarget(target fleet.MemoryTarget, callerAgent *fleet.AgentID) (fleet.RelMemoryPath, error) {
 	switch target.Target {
 	case "long_term":
@@ -354,9 +354,9 @@ func walkMarkdownFiles(root string, visit func(fleet.RelMemoryPath, fs.FileInfo)
 	if _, err := os.Stat(root); err != nil {
 		return
 	}
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil //nolint:nilerr // best-effort walk skips unreadable entries
 		}
 		if p != root && strings.HasPrefix(d.Name(), ".") {
 			if d.IsDir() {
@@ -364,25 +364,16 @@ func walkMarkdownFiles(root string, visit func(fleet.RelMemoryPath, fs.FileInfo)
 			}
 			return nil
 		}
-		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+		if d.IsDir() || d.Type()&os.ModeSymlink != 0 || filepath.Ext(d.Name()) != ".md" {
 			return nil
 		}
-		if filepath.Ext(d.Name()) != ".md" {
-			return nil
+		if info, infoErr := d.Info(); infoErr == nil && info.Mode().IsRegular() {
+			if relOS, relErr := filepath.Rel(root, p); relErr == nil {
+				if rel, parseErr := fleet.ParseRelMemoryPath(filepath.ToSlash(relOS)); parseErr == nil {
+					visit(rel, info)
+				}
+			}
 		}
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			return nil
-		}
-		relOS, err := filepath.Rel(root, p)
-		if err != nil {
-			return nil
-		}
-		rel, err := fleet.ParseRelMemoryPath(filepath.ToSlash(relOS))
-		if err != nil {
-			return nil
-		}
-		visit(rel, info)
 		return nil
 	})
 }

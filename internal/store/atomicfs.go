@@ -33,7 +33,7 @@ func EnsureOwnerDir(path string) error {
 	} else {
 		return fleet.IOErr("stat "+path, err)
 	}
-	if err := os.Chmod(path, 0o700); err != nil {
+	if err := os.Chmod(path, 0o700); err != nil { //nolint:gosec // G302: owner-only 0700 directory requires execute bit for traversal
 		return fleet.IOErr("chmod 0700 "+path, err)
 	}
 	return nil
@@ -111,7 +111,7 @@ func ReadFileNoSymlink(path string, maxBytes int) (string, bool, error) {
 	return string(data), true, nil
 }
 
-func prepareTempFile(path string, data []byte) (string, error) {
+func ensureSafeParentDir(path string) (string, error) {
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return "", fleet.Forbidden("refusing to overwrite symlink " + path)
 	}
@@ -123,14 +123,21 @@ func prepareTempFile(path string, data []byte) (string, error) {
 		if pInfo.Mode()&os.ModeSymlink != 0 {
 			return "", fleet.Forbidden("refusing to write under symlinked parent " + parent)
 		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		if mkErr := os.MkdirAll(parent, 0o700); mkErr != nil {
-			return "", fleet.IOErr("creating "+parent, mkErr)
-		}
-	} else {
+		return parent, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fleet.IOErr("stat "+parent, err)
 	}
+	if mkErr := os.MkdirAll(parent, 0o700); mkErr != nil {
+		return "", fleet.IOErr("creating "+parent, mkErr)
+	}
+	return parent, nil
+}
 
+func prepareTempFile(path string, data []byte) (string, error) {
+	parent, err := ensureSafeParentDir(path)
+	if err != nil {
+		return "", err
+	}
 	base := filepath.Base(path)
 	if base == "" || base == "." || base == "/" {
 		base = "fleet-file"
@@ -144,23 +151,28 @@ func prepareTempFile(path string, data []byte) (string, error) {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := writeAndSyncTemp(tmp, path, data); err != nil {
 		cleanup()
-		return "", fleet.IOErr("chmod 0600 "+path, err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return "", fleet.IOErr("writing temp file for "+path, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		cleanup()
-		return "", fleet.IOErr("syncing temp file for "+path, err)
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", fleet.IOErr("closing temp file for "+path, err)
 	}
 	return tmpPath, nil
+}
+
+func writeAndSyncTemp(tmp *os.File, path string, data []byte) error {
+	if err := tmp.Chmod(0o600); err != nil {
+		return fleet.IOErr("chmod 0600 "+path, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fleet.IOErr("writing temp file for "+path, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fleet.IOErr("syncing temp file for "+path, err)
+	}
+	return nil
 }
 
 // AtomicWrite writes data to a 0600 sibling temp file and atomically renames it into place.

@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+# Run Go CRAP analysis for fleet.
+#
+# Modes:
+#   bin/crap                             # Enforce .crap.toml gate (--fail-above --strict-allow)
+#   bin/crap --coverprofile <path>       # Enforce gate reusing an existing go test coverage profile
+#   bin/crap --report [extra args...]    # Non-blocking report of top offenders
+set -eu
+
+top=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$top"
+
+if [ "${1:-}" = "--report" ]; then
+    shift
+    exec go run ./tools/crap "$@"
+fi
+
+exec go run ./tools/crap --fail-above --strict-allow "$@"

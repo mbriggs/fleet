@@ -229,9 +229,8 @@ func (r *sessionRegistry) isActivePGID(pgid int32) bool {
 }
 
 func (r *sessionRegistry) issueSessionToken(auth fleet.SessionAuth) string {
-	token := "flt_" + uuid.New().String()
-	// Strip dashes to match Rust `flt_<simple_uuid>` format.
-	token = "flt_" + hexUUID()
+	// Strip dashes to match `flt_<simple_uuid>` format.
+	token := "flt_" + hexUUID()
 	r.tokensMu.Lock()
 	r.tokens[token] = auth
 	r.tokensMu.Unlock()

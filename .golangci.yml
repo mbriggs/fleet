@@ -1,0 +1,117 @@
+# Place at the Go module root alongside go.mod.
+# Keep complexity gates in CRAP (go-crap), not cyclop/gocognit/funlen here.
+version: "2"
+
+run:
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - copyloopvar
+    - durationcheck
+    - errcheck
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - forbidigo
+    - forcetypeassert
+    - gosec
+    - govet
+    - ineffassign
+    - makezero
+    - nilerr
+    - nilnesserr
+    - noctx
+    - nolintlint
+    - revive
+    - rowserrcheck
+    - sloglint
+    - sqlclosecheck
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+    - usetesting
+
+  settings:
+    errcheck:
+      check-type-assertions: true
+    exhaustive:
+      default-signifies-exhaustive: true
+    forbidigo:
+      forbid:
+        - pattern: '^panic$'
+          msg: "return an error instead of calling panic in production code"
+        - pattern: '^fmt\.Print(f|ln)?$'
+          msg: "avoid fmt.Print* outside cmd/; use log/slog or return output"
+        - pattern: '^os\.Exit$'
+          msg: "avoid os.Exit outside cmd/; return an error to main"
+    gosec:
+      excludes:
+        - G104 # covered by errcheck
+        - G204 # subprocess invocations are validated explicitly at boundaries
+        - G304 # variable file paths are validated explicitly at boundaries
+        - G702 # tainted command execution (validated explicitly at boundaries)
+        - G703 # tainted path traversal (validated explicitly with O_NOFOLLOW/boundary checks)
+        - G704 # tainted SSRF (validated explicitly at URL allowlist checks)
+        - G705 # tainted XSS (API/CLI/Telegram HTML escaped explicitly)
+        - G706 # tainted log injection (structured slog)
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+    revive:
+      rules:
+        - name: deep-exit
+        - name: early-return
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: flag-parameter
+        - name: indent-error-flow
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: waitgroup-by-value
+    staticcheck:
+      checks:
+        - all
+        - -ST1000 # package doc comments are optional for internal packages
+
+  exclusions:
+    generated: strict
+    rules:
+      # CLI entry points legitimately print to stdout/stderr and call os.Exit.
+      - path: '(^|/)cmd/'
+        linters:
+          - forbidigo
+        text: 'fmt\.Print|os\.Exit'
+      - path: '(^|/)cmd/'
+        linters:
+          - revive
+        text: 'deep-exit'
+      # Tests may assert types directly, print diagnostics, and use relaxed file/HTTP helpers.
+      - path: '_test\.go$'
+        linters:
+          - forbidigo
+          - forcetypeassert
+          - gosec
+          - noctx
+          - unparam
+      # Standalone dev tools under tools/ are CLI scripts.
+      - path: '(^|/)tools/'
+        linters:
+          - forbidigo
+          - gosec
+          - revive
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

@@ -1,8 +1,8 @@
-.PHONY: build fmt fmt-check lint lint-go lint-js lint-sh test check install e2e
+.PHONY: build fmt fmt-check lint lint-go lint-js lint-sh audit test crap crap-report check install e2e
 
 WORKTREE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))bin/worktree
-SHELL_SCRIPTS := bin/dev bin/pr-wait bin/verify bin/worktree.lane .claude/hooks/worktree-bash.sh .claude/hooks/worktree-env.sh .claude/hooks/worktree-sweep.sh
-GO_DIRS := assets cmd internal
+SHELL_SCRIPTS := bin/crap bin/dev bin/pr-wait bin/verify bin/worktree.lane .claude/hooks/worktree-bash.sh .claude/hooks/worktree-env.sh .claude/hooks/worktree-sweep.sh
+GO_DIRS := assets cmd internal tools
 FLEET_OUT := target/fleet
 
 build:
@@ -22,6 +22,7 @@ fmt-check:
 
 lint-go:
 	go vet ./...
+	golangci-lint run ./...
 
 lint-js:
 	biome lint --error-on-warnings
@@ -31,10 +32,28 @@ lint-sh:
 
 lint: lint-go lint-js lint-sh
 
+audit:
+	go mod verify
+	go mod tidy -diff
+	@if [ "$${FLEET_OFFLINE:-0}" = "1" ]; then \
+		echo "audit: skipping govulncheck (FLEET_OFFLINE=1)"; \
+	else \
+		govulncheck ./...; \
+	fi
+
 test:
 	go test -race -count=1 ./...
 
-check: fmt-check lint test
+crap:
+	./bin/crap
+
+crap-report:
+	./bin/crap --report
+
+check: fmt-check lint audit
+	@mkdir -p target
+	go test -race -count=1 -covermode=atomic -coverpkg=./... -coverprofile=target/coverage.out ./...
+	./bin/crap --coverprofile target/coverage.out
 
 # Dashboard journey tests: real `fleet daemon` per test, driven by Playwright.
 e2e: build

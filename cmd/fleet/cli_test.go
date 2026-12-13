@@ -80,7 +80,6 @@ func TestNormalizeArgsMemoryAndNegativeRating(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := normalizeArgs(tc.in)
@@ -129,16 +128,16 @@ func TestMemoryTargetAndShowResolution(t *testing.T) {
 func TestAskExitCodesRoutineTargetsAndParseSince(t *testing.T) {
 	t.Parallel()
 	qid, _ := fleet.ParseQuestionID("q-1")
-	if code, err := renderAskResponse(fleet.AskAnswered(qid, "yes"), false); err != nil || code != 0 {
+	if code, err := renderAskResponse(fleet.AskAnswered(qid, "yes"), outputFormatText); err != nil || code != 0 {
 		t.Fatalf("answered human: code=%d err=%v", code, err)
 	}
-	if code, err := renderAskResponse(fleet.AskAnswered(qid, "yes"), true); err != nil || code != 0 {
+	if code, err := renderAskResponse(fleet.AskAnswered(qid, "yes"), outputFormatJSON); err != nil || code != 0 {
 		t.Fatalf("answered json: code=%d err=%v", code, err)
 	}
-	if code, err := renderAskResponse(fleet.AskParked(qid), false); err != nil || code != 75 {
+	if code, err := renderAskResponse(fleet.AskParked(qid), outputFormatText); err != nil || code != 75 {
 		t.Fatalf("parked human: code=%d err=%v", code, err)
 	}
-	if code, err := renderAskResponse(fleet.AskParked(qid), true); err != nil || code != 75 {
+	if code, err := renderAskResponse(fleet.AskParked(qid), outputFormatJSON); err != nil || code != 75 {
 		t.Fatalf("parked json: code=%d err=%v", code, err)
 	}
 
@@ -153,13 +152,13 @@ func TestAskExitCodesRoutineTargetsAndParseSince(t *testing.T) {
 	}
 
 	gs := "gs"
-	if got := resolveRoutineListAgent(false, nil, "ops"); got != "ops" {
+	if got := resolveRoutineListAgent(routineScopeFiltered, nil, "ops"); got != "ops" {
 		t.Fatalf("default env agent = %q", got)
 	}
-	if got := resolveRoutineListAgent(true, nil, "ops"); got != "" {
+	if got := resolveRoutineListAgent(routineScopeAll, nil, "ops"); got != "" {
 		t.Fatalf("--all override = %q", got)
 	}
-	if got := resolveRoutineListAgent(false, &gs, "ops"); got != "gs" {
+	if got := resolveRoutineListAgent(routineScopeFiltered, &gs, "ops"); got != "gs" {
 		t.Fatalf("explicit arg = %q", got)
 	}
 
@@ -183,10 +182,7 @@ func TestInstallHelpersPlistPurgeSeedAndSkills(t *testing.T) {
 	paths := fleet.PathsFromRoot("/tmp/a&b'c", 7420)
 	paths.WebPortFromEnv = false
 	xdg := "/Users/test/.config"
-	plist, err := renderLaunchAgentPlist("/usr/local/bin/fleet", paths, "/opt/bin:/usr/bin", "/Users/test", &xdg)
-	if err != nil {
-		t.Fatalf("renderLaunchAgentPlist: %v", err)
-	}
+	plist := renderLaunchAgentPlist("/usr/local/bin/fleet", paths, "/opt/bin:/usr/bin", "/Users/test", &xdg)
 	if !strings.Contains(plist, "&amp;") {
 		t.Fatalf("expected XML escaping of & in plist:\n%s", plist)
 	}
@@ -206,9 +202,9 @@ func TestInstallHelpersPlistPurgeSeedAndSkills(t *testing.T) {
 	}
 
 	paths.WebPortFromEnv = true
-	pinnedPlist, err := renderLaunchAgentPlist("/usr/local/bin/fleet", paths, "/opt/bin:/usr/bin", "/Users/test", nil)
-	if err != nil || !strings.Contains(pinnedPlist, "<key>FLEET_PORT</key>\n\t\t<string>7420</string>") {
-		t.Fatalf("expected pinned FLEET_PORT in plist: err=%v\n%s", err, pinnedPlist)
+	pinnedPlist := renderLaunchAgentPlist("/usr/local/bin/fleet", paths, "/opt/bin:/usr/bin", "/Users/test", nil)
+	if !strings.Contains(pinnedPlist, "<key>FLEET_PORT</key>\n\t\t<string>7420</string>") {
+		t.Fatalf("expected pinned FLEET_PORT in plist:\n%s", pinnedPlist)
 	}
 
 	// Copy executable atomically with 0755 permissions.

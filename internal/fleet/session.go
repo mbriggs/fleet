@@ -73,29 +73,24 @@ func (s SessionStatus) IsFailure() bool {
 	return s == StatusFailed || s == StatusTimedOut
 }
 
+var validSessionTransitions = map[SessionStatus][]SessionStatus{
+	StatusQueued:      {StatusPreparing, StatusRunning, StatusCancelled, StatusFailed, StatusInterrupted},
+	StatusPreparing:   {StatusRunning, StatusSkipped, StatusCancelled, StatusFailed, StatusInterrupted},
+	StatusRunning:     {StatusParking, StatusFinalizing, StatusCompleted, StatusFailed, StatusTimedOut, StatusCancelled, StatusInterrupted},
+	StatusParking:     {StatusParked, StatusCancelled, StatusTimedOut, StatusFailed, StatusInterrupted},
+	StatusParked:      {StatusQueued, StatusRunning, StatusCancelled, StatusFailed},
+	StatusFinalizing:  {StatusCompleted, StatusFailed, StatusCancelled, StatusInterrupted},
+	StatusCompleted:   {StatusQueued, StatusRunning},
+	StatusFailed:      {StatusQueued, StatusRunning},
+	StatusTimedOut:    {StatusQueued, StatusRunning},
+	StatusCancelled:   {StatusQueued, StatusRunning},
+	StatusInterrupted: {StatusQueued, StatusRunning},
+}
+
 // CanTransitionTo encodes the authoritative session transition table enforced by both
 // session actors and SQLite CAS updates.
 func (s SessionStatus) CanTransitionTo(next SessionStatus) bool {
-	switch s {
-	case StatusQueued:
-		return next == StatusPreparing || next == StatusRunning || next == StatusCancelled || next == StatusFailed || next == StatusInterrupted
-	case StatusPreparing:
-		return next == StatusRunning || next == StatusSkipped || next == StatusCancelled || next == StatusFailed || next == StatusInterrupted
-	case StatusRunning:
-		return next == StatusParking || next == StatusFinalizing || next == StatusCompleted || next == StatusFailed || next == StatusTimedOut || next == StatusCancelled || next == StatusInterrupted
-	case StatusParking:
-		return next == StatusParked || next == StatusCancelled || next == StatusTimedOut || next == StatusFailed || next == StatusInterrupted
-	case StatusParked:
-		return next == StatusQueued || next == StatusRunning || next == StatusCancelled || next == StatusFailed
-	case StatusFinalizing:
-		return next == StatusCompleted || next == StatusFailed || next == StatusCancelled || next == StatusInterrupted
-	case StatusCompleted, StatusFailed, StatusTimedOut, StatusCancelled, StatusInterrupted:
-		return next == StatusQueued || next == StatusRunning
-	case StatusSkipped:
-		return false
-	default:
-		return false
-	}
+	return slices.Contains(validSessionTransitions[s], next)
 }
 
 // TriggerKind records how a session was started.

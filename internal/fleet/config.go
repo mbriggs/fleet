@@ -14,7 +14,7 @@ const (
 	DefaultWebPort              uint16 = 7420
 	DefaultAskInlineWaitSecs    uint64 = 45
 	DefaultConversationIdleMins uint64 = 720
-	DefaultTelegramTokenSecret         = "TELEGRAM_BOT_TOKEN"
+	DefaultTelegramTokenSecret         = "TELEGRAM_BOT_TOKEN" //nolint:gosec // G101: secret key name, not a credential value
 )
 
 // Paths holds resolved filesystem locations and listen port for one fleet instance.

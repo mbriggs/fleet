@@ -221,97 +221,114 @@ func applyMigrationStep(ctx context.Context, db *sql.DB, fromVersion int64) erro
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var stepErr error
 	switch fromVersion {
 	case 3:
-		if _, err := tx.ExecContext(ctx, `
-			CREATE INDEX IF NOT EXISTS idx_notifications_agent_created
-			ON notifications(agent_id, created_at DESC);
-		`); err != nil {
-			return sqlErr(err)
-		}
+		stepErr = migrateV3ToV4(ctx, tx)
 	case 4:
-		if _, err := addColumnIfMissing(ctx, tx, "sessions", "routine_id", "TEXT"); err != nil {
-			return err
-		}
-		if _, err := addColumnIfMissing(ctx, tx, "one_shots", "routine_id", "TEXT"); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			CREATE INDEX IF NOT EXISTS idx_sessions_agent_routine_created
-				ON sessions(agent_id, routine_id, created_at DESC);
-			CREATE TABLE IF NOT EXISTS schedule_runtime (
-				agent_id TEXT NOT NULL,
-				routine_id TEXT NOT NULL DEFAULT '',
-				schedule_state TEXT NOT NULL DEFAULT 'active',
-				consecutive_failures INTEGER NOT NULL DEFAULT 0,
-				tripped_error TEXT,
-				last_scheduled_at TEXT,
-				updated_at TEXT NOT NULL,
-				PRIMARY KEY (agent_id, routine_id)
-			);
-		`); err != nil {
-			return sqlErr(err)
-		}
-		var hasLegacy int64
-		if err := tx.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'agent_runtime'",
-		).Scan(&hasLegacy); err != nil {
-			return sqlErr(err)
-		}
-		if hasLegacy > 0 {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT OR IGNORE INTO schedule_runtime
-					(agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at)
-				SELECT agent_id, '', schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at
-				FROM agent_runtime;
-				DROP TABLE agent_runtime;
-			`); err != nil {
-				return sqlErr(err)
-			}
-		}
+		stepErr = migrateV4ToV5(ctx, tx)
 	case 5:
-		if _, err := addColumnIfMissing(ctx, tx, "notifications", "source", "TEXT NOT NULL DEFAULT 'agent'"); err != nil {
-			return err
-		}
-		addedDelivery, err := addColumnIfMissing(ctx, tx, "notifications", "delivery_status", "TEXT NOT NULL DEFAULT 'local_only'")
-		if err != nil {
-			return err
-		}
-		if _, err := addColumnIfMissing(ctx, tx, "notifications", "delivery_error", "TEXT"); err != nil {
-			return err
-		}
-		if addedDelivery {
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE notifications
-				SET delivery_status = 'delivered'
-				WHERE external_id IS NOT NULL AND TRIM(external_id) != ''
-			`); err != nil {
-				return sqlErr(err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `
-			CREATE INDEX IF NOT EXISTS idx_notifications_delivery_created
-				ON notifications(delivery_status, created_at DESC);
-			CREATE TABLE IF NOT EXISTS ops_watchdog_state (
-				id INTEGER PRIMARY KEY CHECK (id = 1),
-				consecutive_alerts INTEGER NOT NULL DEFAULT 0,
-				last_alert_at TEXT,
-				next_alert_at TEXT,
-				last_reason TEXT,
-				last_ok_at TEXT,
-				updated_at TEXT NOT NULL
-			);
-		`); err != nil {
-			return sqlErr(err)
-		}
+		stepErr = migrateV5ToV6(ctx, tx)
 	default:
 		return fleet.StoreErr(fmt.Sprintf("no migration path from schema version %d to %d", fromVersion, schemaVersion), nil)
+	}
+	if stepErr != nil {
+		return stepErr
 	}
 
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", fromVersion+1)); err != nil {
 		return sqlErr(err)
 	}
 	return sqlErr(tx.Commit())
+}
+
+func migrateV3ToV4(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_notifications_agent_created
+		ON notifications(agent_id, created_at DESC);
+	`)
+	return sqlErr(err)
+}
+
+func migrateV4ToV5(ctx context.Context, tx *sql.Tx) error {
+	if _, err := addColumnIfMissing(ctx, tx, "sessions", "routine_id", "TEXT"); err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "one_shots", "routine_id", "TEXT"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_sessions_agent_routine_created
+			ON sessions(agent_id, routine_id, created_at DESC);
+		CREATE TABLE IF NOT EXISTS schedule_runtime (
+			agent_id TEXT NOT NULL,
+			routine_id TEXT NOT NULL DEFAULT '',
+			schedule_state TEXT NOT NULL DEFAULT 'active',
+			consecutive_failures INTEGER NOT NULL DEFAULT 0,
+			tripped_error TEXT,
+			last_scheduled_at TEXT,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (agent_id, routine_id)
+		);
+	`); err != nil {
+		return sqlErr(err)
+	}
+	var hasLegacy int64
+	if err := tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'agent_runtime'",
+	).Scan(&hasLegacy); err != nil {
+		return sqlErr(err)
+	}
+	if hasLegacy > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO schedule_runtime
+				(agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at)
+			SELECT agent_id, '', schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at
+			FROM agent_runtime;
+			DROP TABLE agent_runtime;
+		`); err != nil {
+			return sqlErr(err)
+		}
+	}
+	return nil
+}
+
+func migrateV5ToV6(ctx context.Context, tx *sql.Tx) error {
+	if _, err := addColumnIfMissing(ctx, tx, "notifications", "source", "TEXT NOT NULL DEFAULT 'agent'"); err != nil {
+		return err
+	}
+	addedDelivery, err := addColumnIfMissing(ctx, tx, "notifications", "delivery_status", "TEXT NOT NULL DEFAULT 'local_only'")
+	if err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "notifications", "delivery_error", "TEXT"); err != nil {
+		return err
+	}
+	if addedDelivery {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE notifications
+			SET delivery_status = 'delivered'
+			WHERE external_id IS NOT NULL AND TRIM(external_id) != ''
+		`); err != nil {
+			return sqlErr(err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_notifications_delivery_created
+			ON notifications(delivery_status, created_at DESC);
+		CREATE TABLE IF NOT EXISTS ops_watchdog_state (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			consecutive_alerts INTEGER NOT NULL DEFAULT 0,
+			last_alert_at TEXT,
+			next_alert_at TEXT,
+			last_reason TEXT,
+			last_ok_at TEXT,
+			updated_at TEXT NOT NULL
+		);
+	`); err != nil {
+		return sqlErr(err)
+	}
+	return nil
 }
 
 func addColumnIfMissing(ctx context.Context, tx *sql.Tx, table, column, colType string) (bool, error) {

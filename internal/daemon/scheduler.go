@@ -105,25 +105,9 @@ func (d *Daemon) fireDueOneShots(ctx context.Context, now time.Time) error {
 		return err
 	}
 	for _, os := range due {
-		agentRT, err := d.db.GetRuntime(ctx, os.AgentID, nil)
-		if err != nil {
-			slog.Error("failed to load runtime for one-shot", "one_shot", os.ID, "agent", os.AgentID, "error", err)
+		if !d.oneShotTargetAllowed(ctx, os) {
 			continue
 		}
-		routineAllows := true
-		if os.RoutineID != nil {
-			rRT, err := d.db.GetRuntime(ctx, os.AgentID, os.RoutineID)
-			if err != nil {
-				slog.Error("failed to load routine runtime for one-shot", "one_shot", os.ID, "agent", os.AgentID, "routine", *os.RoutineID, "error", err)
-				continue
-			}
-			routineAllows = rRT.ScheduleState.AllowsScheduledRun()
-		}
-		if !agentRT.ScheduleState.AllowsScheduledRun() || !routineAllows {
-			slog.Debug("deferring due one-shot while target is paused or circuit-tripped", "one_shot", os.ID, "agent", os.AgentID)
-			continue
-		}
-
 		_, err = d.triggerOneShot(ctx, os.ID, os.AgentID, os.RoutineID, os.PromptOverride)
 		switch {
 		case err == nil:
@@ -137,6 +121,31 @@ func (d *Daemon) fireDueOneShots(ctx context.Context, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+func (d *Daemon) oneShotTargetAllowed(ctx context.Context, os fleet.OneShotSchedule) bool {
+	agentRT, err := d.db.GetRuntime(ctx, os.AgentID, nil)
+	if err != nil {
+		slog.Error("failed to load runtime for one-shot", "one_shot", os.ID, "agent", os.AgentID, "error", err)
+		return false
+	}
+	if !agentRT.ScheduleState.AllowsScheduledRun() {
+		slog.Debug("deferring due one-shot while agent is paused or circuit-tripped", "one_shot", os.ID, "agent", os.AgentID)
+		return false
+	}
+	if os.RoutineID == nil {
+		return true
+	}
+	rRT, err := d.db.GetRuntime(ctx, os.AgentID, os.RoutineID)
+	if err != nil {
+		slog.Error("failed to load routine runtime for one-shot", "one_shot", os.ID, "agent", os.AgentID, "routine", *os.RoutineID, "error", err)
+		return false
+	}
+	if !rRT.ScheduleState.AllowsScheduledRun() {
+		slog.Debug("deferring due one-shot while routine is paused or circuit-tripped", "one_shot", os.ID, "agent", os.AgentID, "routine", *os.RoutineID)
+		return false
+	}
+	return true
 }
 
 func (d *Daemon) evaluateCronRoutine(ctx context.Context, agent fleet.AgentDef, routine fleet.RoutineDef, bootTime, now time.Time) error {
@@ -156,7 +165,11 @@ func (d *Daemon) evaluateCronRoutine(ctx context.Context, agent fleet.AgentDef, 
 		ref = rt.LastScheduledAt.Time
 	}
 	nextFire, err := fleet.NextCronAfter(*routine.Meta.Schedule, ref)
-	if err != nil || nextFire == nil {
+	if err != nil {
+		slog.Warn("skipping routine with invalid cron schedule", "agent", agent.Meta.Name, "routine", rid, "error", err)
+		return nil
+	}
+	if nextFire == nil {
 		return nil
 	}
 	if nextFire.After(now) {

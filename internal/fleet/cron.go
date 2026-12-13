@@ -13,13 +13,28 @@ const maxCronExprLen = 128
 // minute (0-59), hour (0-23), day-of-month (1-31), month (1-12), day-of-week (0-6, 7=Sun).
 type CronSchedule struct {
 	minute      uint64
-	hour        uint32
-	dom         uint32
-	month       uint16
-	dow         uint8
+	hour        uint64
+	dom         uint64
+	month       uint64
+	dow         uint64
 	domWildcard bool
 	dowWildcard bool
 }
+
+type cronFieldSpec struct {
+	minVal           int
+	maxVal           int
+	aliases          map[string]int
+	allowSundaySeven bool
+}
+
+var (
+	cronMinuteSpec = cronFieldSpec{minVal: 0, maxVal: 59}
+	cronHourSpec   = cronFieldSpec{minVal: 0, maxVal: 23}
+	cronDOMSpec    = cronFieldSpec{minVal: 1, maxVal: 31}
+	cronMonthSpec  = cronFieldSpec{minVal: 1, maxVal: 12, aliases: monthAliases}
+	cronDOWSpec    = cronFieldSpec{minVal: 0, maxVal: 7, aliases: dowAliases, allowSundaySeven: true}
+)
 
 var monthAliases = map[string]int{
 	"JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
@@ -41,23 +56,23 @@ func ParseCron(expr string) (CronSchedule, error) {
 	if len(fields) != 5 {
 		return CronSchedule{}, InvalidInput(fmt.Sprintf("invalid cron expression '%s': expected 5 fields", expr))
 	}
-	minBits, _, err := parseCronField(fields[0], 0, 59, nil, false)
+	minBits, _, err := parseCronField(fields[0], cronMinuteSpec)
 	if err != nil {
 		return CronSchedule{}, InvalidInput(fmt.Sprintf("invalid cron expression '%s': %v", expr, err))
 	}
-	hourBits, _, err := parseCronField(fields[1], 0, 23, nil, false)
+	hourBits, _, err := parseCronField(fields[1], cronHourSpec)
 	if err != nil {
 		return CronSchedule{}, InvalidInput(fmt.Sprintf("invalid cron expression '%s': %v", expr, err))
 	}
-	domBits, domWild, err := parseCronField(fields[2], 1, 31, nil, false)
+	domBits, domWild, err := parseCronField(fields[2], cronDOMSpec)
 	if err != nil {
 		return CronSchedule{}, InvalidInput(fmt.Sprintf("invalid cron expression '%s': %v", expr, err))
 	}
-	monBits, _, err := parseCronField(fields[3], 1, 12, monthAliases, false)
+	monBits, _, err := parseCronField(fields[3], cronMonthSpec)
 	if err != nil {
 		return CronSchedule{}, InvalidInput(fmt.Sprintf("invalid cron expression '%s': %v", expr, err))
 	}
-	dowBits, dowWild, err := parseCronField(fields[4], 0, 7, dowAliases, true)
+	dowBits, dowWild, err := parseCronField(fields[4], cronDOWSpec)
 	if err != nil {
 		return CronSchedule{}, InvalidInput(fmt.Sprintf("invalid cron expression '%s': %v", expr, err))
 	}
@@ -70,10 +85,10 @@ func ParseCron(expr string) (CronSchedule, error) {
 
 	sched := CronSchedule{
 		minute:      minBits,
-		hour:        uint32(hourBits),
-		dom:         uint32(domBits),
-		month:       uint16(monBits),
-		dow:         uint8(dowBits),
+		hour:        hourBits,
+		dom:         domBits,
+		month:       monBits,
+		dow:         dowBits,
 		domWildcard: domWild,
 		dowWildcard: dowWild,
 	}
@@ -148,9 +163,9 @@ func (s CronSchedule) matchesDay(t time.Time) bool {
 	return domMatch || dowMatch
 }
 
-func parseCronField(field string, minVal, maxVal int, aliases map[string]int, isDow bool) (uint64, bool, error) {
+func parseCronField(field string, spec cronFieldSpec) (uint64, bool, error) {
 	if field == "*" {
-		return bitRange(minVal, maxVal, 1), true, nil
+		return bitRange(spec.minVal, spec.maxVal, 1), true, nil
 	}
 	var bits uint64
 	wildcard := false
@@ -171,22 +186,22 @@ func parseCronField(field string, minVal, maxVal int, aliases map[string]int, is
 			if !hasStep {
 				wildcard = true
 			}
-			hi := maxVal
-			if isDow {
+			hi := spec.maxVal
+			if spec.allowSundaySeven {
 				hi = 6
 			}
-			bits |= bitRange(minVal, hi, step)
+			bits |= bitRange(spec.minVal, hi, step)
 			continue
 		}
 		loStr, hiStr, hasDash := strings.Cut(rangePart, "-")
-		lo, err := parseCronAtom(loStr, minVal, maxVal, aliases)
+		lo, err := parseCronAtom(loStr, spec.minVal, spec.maxVal, spec.aliases)
 		if err != nil {
 			return 0, false, err
 		}
 		if !hasDash {
 			if hasStep {
-				hi := maxVal
-				if isDow {
+				hi := spec.maxVal
+				if spec.allowSundaySeven {
 					hi = 6
 				}
 				bits |= bitRange(lo, hi, step)
@@ -195,12 +210,12 @@ func parseCronField(field string, minVal, maxVal int, aliases map[string]int, is
 			}
 			continue
 		}
-		hi, err := parseCronAtom(hiStr, minVal, maxVal, aliases)
+		hi, err := parseCronAtom(hiStr, spec.minVal, spec.maxVal, spec.aliases)
 		if err != nil {
 			return 0, false, err
 		}
 		if lo > hi {
-			if !isDow {
+			if !spec.allowSundaySeven {
 				return 0, false, fmt.Errorf("range start %d exceeds end %d", lo, hi)
 			}
 			// Allow weekday wrap-around (e.g., FRI-SUN -> 5..6, 0).

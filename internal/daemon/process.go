@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"os/user"
@@ -229,6 +230,141 @@ func resolveProgramInEnv(program string, env map[string]string) string {
 	return program
 }
 
+type stdinMode uint8
+
+const (
+	stdinNone stdinMode = iota
+	stdinPipeMode
+)
+
+type childPipes struct {
+	stdoutR *os.File
+	stdoutW *os.File
+	stderrR *os.File
+	stderrW *os.File
+	stdinR  *os.File
+	stdinW  *os.File
+}
+
+func attachChildPipes(cmd *exec.Cmd, mode stdinMode) (childPipes, error) {
+	var p childPipes
+	var err error
+	p.stdoutR, p.stdoutW, err = os.Pipe()
+	if err != nil {
+		return childPipes{}, fleet.IOErr("creating stdout pipe", err)
+	}
+	p.stderrR, p.stderrW, err = os.Pipe()
+	if err != nil {
+		p.closeAll()
+		return childPipes{}, fleet.IOErr("creating stderr pipe", err)
+	}
+	if mode == stdinPipeMode {
+		p.stdinR, p.stdinW, err = os.Pipe()
+		if err != nil {
+			p.closeAll()
+			return childPipes{}, fleet.IOErr("creating stdin pipe", err)
+		}
+		cmd.Stdin = p.stdinR
+	}
+	cmd.Stdout = p.stdoutW
+	cmd.Stderr = p.stderrW
+	return p, nil
+}
+
+func (p childPipes) closeChildEnds() {
+	if p.stdoutW != nil {
+		_ = p.stdoutW.Close()
+	}
+	if p.stderrW != nil {
+		_ = p.stderrW.Close()
+	}
+	if p.stdinR != nil {
+		_ = p.stdinR.Close()
+	}
+}
+
+func (p childPipes) closeParentReadEnds() {
+	if p.stdoutR != nil {
+		_ = p.stdoutR.Close()
+	}
+	if p.stderrR != nil {
+		_ = p.stderrR.Close()
+	}
+}
+
+func (p childPipes) closeAll() {
+	p.closeChildEnds()
+	p.closeParentReadEnds()
+	if p.stdinW != nil {
+		_ = p.stdinW.Close()
+	}
+}
+
+func prepareLogPath(logPath string) error {
+	if parent := filepath.Dir(logPath); parent != "" && parent != "." {
+		if err := store.EnsureOwnerDir(parent); err != nil {
+			return err
+		}
+	}
+	if info, err := os.Lstat(logPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fleet.Forbidden("refusing to write log to symlink " + logPath)
+	}
+	return nil
+}
+
+func startStdinWriter(stdinPipe io.WriteCloser, spec ProcessSpec, stdinCh <-chan string) (stopCh chan struct{}, doneCh <-chan struct{}) {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	if stdinPipe == nil {
+		close(done)
+		return stop, done
+	}
+	go func() {
+		defer close(done)
+		defer func() { _ = stdinPipe.Close() }()
+		if spec.StdinPayload != nil {
+			if _, werr := io.WriteString(stdinPipe, *spec.StdinPayload); werr != nil {
+				return
+			}
+		}
+		if !spec.InteractiveStdin || stdinCh == nil {
+			return
+		}
+		for {
+			select {
+			case msg, ok := <-stdinCh:
+				if !ok {
+					return
+				}
+				if _, werr := io.WriteString(stdinPipe, msg); werr != nil {
+					return
+				}
+			case <-stop:
+				return
+			}
+		}
+	}()
+	return stop, done
+}
+
+func drainOutputPipes(outDone, errDone <-chan struct{}, stdoutPipe, stderrPipe *os.File, readStop chan struct{}) {
+	drainTimer := time.NewTimer(pipeDrainDeadline)
+	select {
+	case <-outDone:
+	case <-drainTimer.C:
+		_ = stdoutPipe.Close()
+	}
+	select {
+	case <-errDone:
+	case <-drainTimer.C:
+		_ = stderrPipe.Close()
+	}
+	drainTimer.Stop()
+	close(readStop)
+	<-outDone
+	<-errDone
+}
+
 // RunSupervised spawns spec in its own process group (Setpgid: true), streams bounded stdout/stderr
 // to logPath and lineCh, optionally forwards interactive stdin lines, and guarantees full PGID teardown.
 func RunSupervised(
@@ -239,80 +375,45 @@ func RunSupervised(
 	stdinCh <-chan string,
 	onPGID PGIDCallback,
 ) (ProcessOutcome, error) {
-	if parent := filepath.Dir(logPath); parent != "" && parent != "." {
-		if err := store.EnsureOwnerDir(parent); err != nil {
-			return ProcessOutcome{}, err
-		}
-	}
-	if info, err := os.Lstat(logPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return ProcessOutcome{}, fleet.Forbidden("refusing to write log to symlink " + logPath)
+	if err := prepareLogPath(logPath); err != nil {
+		return ProcessOutcome{}, err
 	}
 
 	prog := resolveProgramInEnv(spec.Program, spec.Env)
-	cmd := exec.Command(prog, spec.Args...)
+	cmd := exec.CommandContext(context.Background(), prog, spec.Args...)
 	cmd.Dir = spec.Workdir
 	cmd.Env = envMapToSlice(spec.Env)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return ProcessOutcome{}, fleet.IOErr("creating stdout pipe", err)
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return ProcessOutcome{}, fleet.IOErr("creating stderr pipe", err)
-	}
-	var stdinPipe io.WriteCloser
+	inMode := stdinNone
 	if spec.StdinPayload != nil || spec.InteractiveStdin {
-		stdinPipe, err = cmd.StdinPipe()
-		if err != nil {
-			return ProcessOutcome{}, fleet.IOErr("creating stdin pipe", err)
-		}
+		inMode = stdinPipeMode
+	}
+	pipes, err := attachChildPipes(cmd, inMode)
+	if err != nil {
+		return ProcessOutcome{}, err
 	}
 
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
+		pipes.closeAll()
 		return ProcessOutcome{}, fleet.IOErr(fmt.Sprintf("spawning '%s' in %s", spec.Program, spec.Workdir), err)
 	}
+	pipes.closeChildEnds()
+	defer pipes.closeParentReadEnds()
 
-	childPID := int32(cmd.Process.Pid)
+	var stdinPipe io.WriteCloser
+	if pipes.stdinW != nil {
+		stdinPipe = pipes.stdinW
+	}
+
+	childPID := clampInt32(cmd.Process.Pid)
 	if onPGID != nil && childPID > 1 {
 		onPGID(childPID, processStartEpochSecs(childPID))
 	}
 
-	// Background stdin writer goroutine.
-	stdinDone := make(chan struct{})
-	stdinStop := make(chan struct{})
-	if stdinPipe != nil {
-		go func() {
-			defer close(stdinDone)
-			defer func() { _ = stdinPipe.Close() }()
-			if spec.StdinPayload != nil {
-				if _, werr := io.WriteString(stdinPipe, *spec.StdinPayload); werr != nil {
-					return
-				}
-			}
-			if spec.InteractiveStdin && stdinCh != nil {
-				for {
-					select {
-					case msg, ok := <-stdinCh:
-						if !ok {
-							return
-						}
-						if _, werr := io.WriteString(stdinPipe, msg); werr != nil {
-							return
-						}
-					case <-stdinStop:
-						return
-					}
-				}
-			}
-		}()
-	} else {
-		close(stdinDone)
-	}
+	stdinStop, stdinDone := startStdinWriter(stdinPipe, spec, stdinCh)
 
-	// Dedicated raw.log writer goroutine with 32 MiB cap and mode 0600.
 	fileCh := make(chan string, logChannelCap)
 	logDone := make(chan struct{})
 	go func() {
@@ -320,21 +421,18 @@ func RunSupervised(
 		writeRawLog(logPath, fileCh)
 	}()
 
-	// Stream stdout and stderr concurrently with bounded line reader.
 	outDone := make(chan struct{})
 	errDone := make(chan struct{})
 	readStop := make(chan struct{})
 	go func() {
 		defer close(outDone)
-		streamBoundedPipe(stdoutPipe, false, lineCh, fileCh, readStop)
+		streamBoundedPipe(pipes.stdoutR, pipeStdout, lineCh, fileCh, readStop)
 	}()
 	go func() {
 		defer close(errDone)
-		streamBoundedPipe(stderrPipe, true, lineCh, fileCh, readStop)
+		streamBoundedPipe(pipes.stderrR, pipeStderr, lineCh, fileCh, readStop)
 	}()
 
-	// Dedicated cmd.Wait() goroutine closing waitDone once exit completes so both
-	// superviseLoop and terminateProcessGroup observe completion without blocking.
 	var waitErr error
 	waitDone := make(chan struct{})
 	go func() {
@@ -351,23 +449,7 @@ func RunSupervised(
 	// Always reap any lingering grandchildren in the process group BEFORE waiting for pipe EOF
 	// so background descendants that inherited stdout/stderr cannot hang pipe draining.
 	terminateProcessGroup(childPID, waitDone)
-
-	// Drain stdout/stderr pipes up to pipeDrainDeadline.
-	drainTimer := time.NewTimer(pipeDrainDeadline)
-	select {
-	case <-outDone:
-	case <-drainTimer.C:
-		_ = stdoutPipe.Close()
-	}
-	select {
-	case <-errDone:
-	case <-drainTimer.C:
-		_ = stderrPipe.Close()
-	}
-	drainTimer.Stop()
-	close(readStop)
-	<-outDone
-	<-errDone
+	drainOutputPipes(outDone, errDone, pipes.stdoutR, pipes.stderrR, readStop)
 	close(fileCh)
 	<-logDone
 	<-stdinDone
@@ -402,6 +484,8 @@ func superviseLoop(
 	for {
 		sig := ctrl.Signal()
 		switch sig.Kind {
+		case ControlRunning:
+			// Continue waiting for child exit or subsequent control signal.
 		case ControlCancel:
 			terminateProcessGroup(childPID, waitDone)
 			return StopReason{Kind: StopCancelled}, nil
@@ -410,7 +494,7 @@ func superviseLoop(
 			return StopReason{Kind: StopGuardrailExceeded, Reason: sig.Reason}, nil
 		case ControlParkForHuman:
 			if parkTimer == nil {
-				parkTimer = time.NewTimer(time.Duration(sig.GraceSecs) * time.Second)
+				parkTimer = time.NewTimer(fleet.SafeSecondsDuration(sig.GraceSecs))
 				parkC = parkTimer.C
 			}
 		}
@@ -456,9 +540,19 @@ func extractExitCode(err error) int32 {
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return int32(exitErr.ExitCode())
+		return clampInt32(exitErr.ExitCode())
 	}
 	return -1
+}
+
+func clampInt32(n int) int32 {
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if n < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(n)
 }
 
 // terminateProcessGroup sends SIGTERM to -pgid, waits up to 3s for leader exit (or 50ms for
@@ -521,8 +615,16 @@ func writeRawLog(logPath string, ch <-chan string) {
 	}
 }
 
-func streamBoundedPipe(r io.Reader, isStderr bool, lineCh chan<- OutputLine, fileCh chan<- string, stop <-chan struct{}) {
+type pipeStream uint8
+
+const (
+	pipeStdout pipeStream = iota
+	pipeStderr
+)
+
+func streamBoundedPipe(r io.Reader, stream pipeStream, lineCh chan<- OutputLine, fileCh chan<- string, stop <-chan struct{}) {
 	br := bufio.NewReaderSize(r, 16*1024)
+	isStderr := stream == pipeStderr
 	for {
 		line, ok, err := readBoundedLine(br, maxLineBytes)
 		if err != nil || !ok {
@@ -609,24 +711,25 @@ func RunShellCheck(
 	ctrl *SessionController,
 	onPGID PGIDCallback,
 ) (ShellCheckOutcome, error) {
-	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", command)
 	cmd.Dir = workdir
 	cmd.Env = envMapToSlice(env)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	stdoutPipe, err := cmd.StdoutPipe()
+	pipes, err := attachChildPipes(cmd, stdinNone)
 	if err != nil {
-		return ShellCheckOutcome{}, fleet.IOErr("creating shell check stdout pipe", err)
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return ShellCheckOutcome{}, fleet.IOErr("creating shell check stderr pipe", err)
+		return ShellCheckOutcome{}, err
 	}
 
 	if err := cmd.Start(); err != nil {
+		pipes.closeAll()
 		return ShellCheckOutcome{}, fleet.IOErr(fmt.Sprintf("spawning shell check '%s'", command), err)
 	}
-	childPID := int32(cmd.Process.Pid)
+	pipes.closeChildEnds()
+	defer pipes.closeParentReadEnds()
+	stdoutPipe := pipes.stdoutR
+	stderrPipe := pipes.stderrR
+	childPID := clampInt32(cmd.Process.Pid)
 	if onPGID != nil && childPID > 1 {
 		onPGID(childPID, processStartEpochSecs(childPID))
 	}

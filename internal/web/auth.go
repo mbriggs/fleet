@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -98,7 +99,7 @@ func authExchangeHandler(d *daemon.Daemon, cfg WebAuthConfig) http.HandlerFunc {
 			return
 		}
 
-		http.SetCookie(w, &http.Cookie{
+		http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: loopback HTTP dashboard enforces Host/Origin/HttpOnly/SameSite=Strict
 			Name:     SessionCookieName,
 			Value:    cfg.CookieSecret,
 			Path:     "/",
@@ -152,7 +153,12 @@ func requireUdsOperator(d *daemon.Daemon, next http.Handler) http.Handler {
 			writeError(w, fleet.Forbidden("admin.sock requires kernel-verified peer credentials"))
 			return
 		}
-		expectedUID := uint32(os.Geteuid())
+		euid := os.Geteuid()
+		if euid < 0 || uint64(euid) > math.MaxUint32 {
+			writeError(w, fleet.Forbidden("admin.sock could not resolve daemon owner UID"))
+			return
+		}
+		expectedUID := uint32(euid)
 		if peer.UID == nil || *peer.UID != expectedUID {
 			slog.Warn("blocked admin.sock peer with mismatched UID", "expected_uid", expectedUID)
 			writeError(w, fleet.Forbidden("admin.sock peer UID does not match daemon owner"))
