@@ -322,3 +322,57 @@ func TestAgentValidationRoutineTemplatesAndSessionEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotFromRoutineClampsReportDeliveryToReadonly(t *testing.T) {
+	t.Parallel()
+
+	repo := "/tmp/gs"
+	laneAgent := BuildTemplateAgent("gs", TemplateWorkspace, HarnessClaude, &repo, nil, "/tmp/agents")
+	laneAgent.Meta.Workspace = WorkspaceLane
+	laneAgent.Meta.Delivery = DeliveryPR
+
+	reportDelivery := DeliveryReport
+	prDelivery := DeliveryPR
+	infraRoutine := RoutineDef{
+		Meta: RoutineMeta{
+			Name:     "infra",
+			Delivery: &reportDelivery,
+			Overlap:  OverlapSkip,
+		},
+		Instructions: "Check AWS prod health.",
+	}
+	issuesRoutine := RoutineDef{
+		Meta: RoutineMeta{
+			Name:     "issues",
+			Delivery: &prDelivery,
+			Overlap:  OverlapSkip,
+		},
+		Instructions: "Triage GitHub issues.",
+	}
+
+	infraSnap := SnapshotFromRoutine(laneAgent, infraRoutine)
+	if infraSnap.Delivery != DeliveryReport || infraSnap.WorkspacePolicy != WorkspaceReadonly {
+		t.Fatalf("report routine on lane agent = delivery:%s workspace:%s, want report/readonly", infraSnap.Delivery, infraSnap.WorkspacePolicy)
+	}
+
+	issuesSnap := SnapshotFromRoutine(laneAgent, issuesRoutine)
+	if issuesSnap.Delivery != DeliveryPR || issuesSnap.WorkspacePolicy != WorkspaceLane {
+		t.Fatalf("pr routine on lane agent = delivery:%s workspace:%s, want pr/lane", issuesSnap.Delivery, issuesSnap.WorkspacePolicy)
+	}
+
+	mainAgent := laneAgent
+	mainAgent.Meta.Workspace = WorkspaceMain
+	mainAgent.Meta.Delivery = DeliveryMain
+	mainInfraSnap := SnapshotFromRoutine(mainAgent, infraRoutine)
+	if mainInfraSnap.WorkspacePolicy != WorkspaceReadonly {
+		t.Fatalf("report routine on main agent = workspace:%s, want readonly", mainInfraSnap.WorkspacePolicy)
+	}
+
+	// Explicit agent-level workspace:lane with delivery:report is preserved for direct agent runs.
+	explicitLaneReport := laneAgent
+	explicitLaneReport.Meta.Delivery = DeliveryReport
+	directSnap := SnapshotFromAgent(explicitLaneReport, nil)
+	if directSnap.WorkspacePolicy != WorkspaceLane {
+		t.Fatalf("direct agent snapshot altered explicit workspace policy: got %s, want lane", directSnap.WorkspacePolicy)
+	}
+}

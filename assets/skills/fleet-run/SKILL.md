@@ -35,7 +35,7 @@ When `FLEET_RUN_ID` is set, the CLI automatically connects to `agent.sock` using
   - `fleet routine delete <routine|agent:routine>`
   - `fleet run <agent:routine>` / `fleet pause <agent:routine>` / `fleet unpause <agent:routine>`
   - `fleet schedule add <agent[:routine]> --at <+30m|RFC3339> [--prompt "<text>"]`
-- Routines inherit your agent's harness, repository, workspace, secrets, env, guardrails, and capabilities. They cannot exceed your agent's permission tier, and read-only agents cannot add `pre_check` shell commands.
+- Routines inherit your agent's harness, repository, workspace, secrets, env, guardrails, and capabilities (routines with `delivery: report` run in `readonly` workspace mode). They cannot exceed your agent's permission tier, and read-only agents cannot add `pre_check` shell commands.
 
 ## Persist memory, metrics, and artifacts
 
