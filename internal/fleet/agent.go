@@ -139,8 +139,16 @@ func ParseResolvedWorkspaceMode(raw string) (ResolvedWorkspaceMode, error) {
 	}
 }
 
+// WorktreeSupport indicates whether the target repository provides a bin/worktree script.
+type WorktreeSupport uint8
+
+const (
+	WorktreeUnavailable WorktreeSupport = iota
+	WorktreeAvailable
+)
+
 // ResolveWorkspaceMode resolves WorkspaceAuto deterministically.
-func ResolveWorkspaceMode(policy WorkspacePolicy, delivery DeliveryPolicy, hasWorktreeScript bool) ResolvedWorkspaceMode {
+func ResolveWorkspaceMode(policy WorkspacePolicy, delivery DeliveryPolicy, worktree WorktreeSupport) ResolvedWorkspaceMode {
 	switch policy {
 	case WorkspaceLane:
 		return ResolvedLane
@@ -149,10 +157,10 @@ func ResolveWorkspaceMode(policy WorkspacePolicy, delivery DeliveryPolicy, hasWo
 	case WorkspaceReadonly:
 		return ResolvedReadonly
 	default:
-		if delivery == DeliveryReport || (delivery == DeliveryPR && !hasWorktreeScript) {
+		if delivery == DeliveryReport || (delivery == DeliveryPR && worktree == WorktreeUnavailable) {
 			return ResolvedReadonly
 		}
-		if hasWorktreeScript {
+		if worktree == WorktreeAvailable {
 			return ResolvedLane
 		}
 		return ResolvedMain
@@ -736,29 +744,27 @@ func splitFrontmatter(rest, sourcePath string) (string, string, error) {
 
 func rejectYAMLAliases(frontmatter, sourcePath string) error {
 	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(frontmatter), &doc); err != nil {
-		// Let the real typed unmarshal surface the syntax error cleanly.
-		return nil
-	}
-	var walk func(n *yaml.Node) bool
-	walk = func(n *yaml.Node) bool {
-		if n == nil {
-			return false
+	if yaml.Unmarshal([]byte(frontmatter), &doc) == nil {
+		if hasYAMLAlias(&doc) {
+			return ConfigErr(fmt.Sprintf("%s: YAML anchors and aliases are not allowed in agent frontmatter", sourcePath))
 		}
-		if n.Kind == yaml.AliasNode || n.Anchor != "" {
-			return true
-		}
-		for _, child := range n.Content {
-			if walk(child) {
-				return true
-			}
-		}
-		return false
-	}
-	if walk(&doc) {
-		return ConfigErr(fmt.Sprintf("%s: YAML anchors and aliases are not allowed in agent frontmatter", sourcePath))
 	}
 	return nil
+}
+
+func hasYAMLAlias(n *yaml.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.Kind == yaml.AliasNode || n.Anchor != "" {
+		return true
+	}
+	for _, child := range n.Content {
+		if hasYAMLAlias(child) {
+			return true
+		}
+	}
+	return false
 }
 
 // RenderFrontmatter encodes YAML frontmatter + Markdown body deterministically.
@@ -907,80 +913,89 @@ func BuildTemplateAgent(name AgentID, tpl AgentTemplate, harness HarnessKind, re
 
 // SuggestGuardrails computes generous guardrail recommendations from observed completed sessions.
 func SuggestGuardrails(agentID AgentID, sessions []SessionRecord, baseGraceSecs uint64) (CalibrationSuggestion, error) {
-	completed := make([]SessionRecord, 0, len(sessions))
-	for _, s := range sessions {
-		if s.Status == StatusCompleted {
-			completed = append(completed, s)
-		}
-	}
-	if len(completed) == 0 {
+	obs := observeCompletedSessions(sessions)
+	if obs.count == 0 {
 		return CalibrationSuggestion{}, InvalidInput(fmt.Sprintf("agent '%s' has no completed sessions to calibrate from", agentID))
 	}
 
-	var maxDurSecs uint64
-	hasDur := false
-	var maxTurns uint32
-	var maxCost *float64
+	return CalibrationSuggestion{
+		AgentID:                agentID,
+		SampleSessions:         obs.count,
+		MaxObservedDurationSec: obs.maxDurSecs,
+		MaxObservedTurns:       obs.maxTurns,
+		MaxObservedCostUSD:     obs.maxCost,
+		Suggested: Guardrails{
+			TimeoutSecs:            clampGuardrailTimeout(obs.maxDurSecs),
+			MaxBudgetUSD:           suggestBudgetCeiling(obs.maxCost),
+			MaxTurns:               suggestTurnsCeiling(obs.maxTurns),
+			MaxConsecutiveFailures: DefaultMaxConsecFailures,
+			AskParkGraceSecs:       baseGraceSecs,
+		},
+	}, nil
+}
 
-	for _, s := range completed {
+type observedGuardrailStats struct {
+	count      int
+	maxDurSecs uint64
+	maxTurns   uint32
+	maxCost    *float64
+}
+
+func observeCompletedSessions(sessions []SessionRecord) observedGuardrailStats {
+	var stats observedGuardrailStats
+	hasDur := false
+	for _, s := range sessions {
+		if s.Status != StatusCompleted {
+			continue
+		}
+		stats.count++
 		if s.DurationMS != nil && *s.DurationMS >= 0 {
-			ms := uint64(*s.DurationMS)
-			secs := (ms + 999) / 1000
-			if !hasDur || secs > maxDurSecs {
-				maxDurSecs = secs
+			secs := (uint64(*s.DurationMS) + 999) / 1000
+			if !hasDur || secs > stats.maxDurSecs {
+				stats.maxDurSecs = secs
 				hasDur = true
 			}
 		}
 		if s.Turns > 0 {
 			t := uint32(min(s.Turns, math.MaxUint32))
-			if t > maxTurns {
-				maxTurns = t
-			}
+			stats.maxTurns = max(stats.maxTurns, t)
 		}
-		if s.CostUSD != nil && !math.IsNaN(*s.CostUSD) && !math.IsInf(*s.CostUSD, 0) && *s.CostUSD > 0 {
-			if maxCost == nil || *s.CostUSD > *maxCost {
+		if isPositiveFiniteFloat(s.CostUSD) {
+			if stats.maxCost == nil || *s.CostUSD > *stats.maxCost {
 				v := *s.CostUSD
-				maxCost = &v
+				stats.maxCost = &v
 			}
 		}
 	}
-	if !hasDur {
-		maxDurSecs = 60
+	if stats.count > 0 && !hasDur {
+		stats.maxDurSecs = 60
 	}
+	return stats
+}
 
-	timeout := maxDurSecs * 3
-	if timeout < 180 {
-		timeout = 180
-	}
-	if timeout > 7200 {
-		timeout = 7200
-	}
+func isPositiveFiniteFloat(v *float64) bool {
+	return v != nil && !math.IsNaN(*v) && !math.IsInf(*v, 0) && *v > 0
+}
 
-	var suggestedBudget *float64
-	if maxCost != nil {
-		b := math.Ceil((*maxCost*2.5)*100.0) / 100.0
-		if !math.IsNaN(b) && !math.IsInf(b, 0) && b > 0 {
-			suggestedBudget = &b
-		}
-	}
-	var suggestedTurns *uint32
-	if maxTurns > 0 {
-		t := max(maxTurns*2, 10)
-		suggestedTurns = &t
-	}
+func clampGuardrailTimeout(maxDurSecs uint64) uint64 {
+	return min(max(maxDurSecs*3, 180), 7200)
+}
 
-	return CalibrationSuggestion{
-		AgentID:                agentID,
-		SampleSessions:         len(completed),
-		MaxObservedDurationSec: maxDurSecs,
-		MaxObservedTurns:       maxTurns,
-		MaxObservedCostUSD:     maxCost,
-		Suggested: Guardrails{
-			TimeoutSecs:            timeout,
-			MaxBudgetUSD:           suggestedBudget,
-			MaxTurns:               suggestedTurns,
-			MaxConsecutiveFailures: DefaultMaxConsecFailures,
-			AskParkGraceSecs:       baseGraceSecs,
-		},
-	}, nil
+func suggestBudgetCeiling(maxCost *float64) *float64 {
+	if maxCost == nil {
+		return nil
+	}
+	b := math.Ceil((*maxCost*2.5)*100.0) / 100.0
+	if !isPositiveFiniteFloat(&b) {
+		return nil
+	}
+	return &b
+}
+
+func suggestTurnsCeiling(maxTurns uint32) *uint32 {
+	if maxTurns == 0 {
+		return nil
+	}
+	t := max(maxTurns*2, 10)
+	return &t
 }

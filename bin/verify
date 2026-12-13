@@ -1,7 +1,8 @@
 #!/bin/sh
 # Stamped landing check for fleet.
-# Refuses uncommitted changes, runs gofmt + go vet + biome + shellcheck +
-# go test -race + go build + Playwright e2e, and stamps HEAD^{tree} into
+# Refuses uncommitted changes, runs gofmt + go vet + golangci-lint + go mod
+# checks + govulncheck + biome + shellcheck + go test -race with coverage +
+# bin/crap + go build + Playwright e2e, and stamps HEAD^{tree} into
 # $primary/tmp/verify/<run>/verified only when every check passes.
 set -eu
 
@@ -35,6 +36,10 @@ require_tool() {
 }
 
 require_tool go "install Go from https://go.dev or: brew install go"
+require_tool golangci-lint "install with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"
+if [ "${FLEET_OFFLINE:-0}" != "1" ]; then
+  require_tool govulncheck "install with: go install golang.org/x/vuln/cmd/govulncheck@latest"
+fi
 require_tool biome "install with: brew install biome"
 require_tool shellcheck "install with: brew install shellcheck"
 
@@ -42,7 +47,7 @@ common=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)" && pwd -P
 primary=$(dirname "$common")
 tree=$(git rev-parse 'HEAD^{tree}')
 
-unformatted=$(gofmt -l assets cmd internal)
+unformatted=$(gofmt -l assets cmd internal tools)
 if [ -n "$unformatted" ]; then
   echo "bin/verify: unformatted Go files (run \`make fmt\`):" >&2
   printf '%s\n' "$unformatted" >&2
@@ -50,11 +55,20 @@ if [ -n "$unformatted" ]; then
 fi
 
 go vet ./...
+golangci-lint run ./...
+go mod verify
+go mod tidy -diff
+if [ "${FLEET_OFFLINE:-0}" = "1" ]; then
+  echo "bin/verify: skipping govulncheck (FLEET_OFFLINE=1)" >&2
+else
+  govulncheck ./...
+fi
 biome lint --error-on-warnings
-shellcheck bin/dev bin/pr-wait bin/verify bin/worktree.lane .claude/hooks/*.sh
-go test -race -count=1 ./...
+shellcheck bin/crap bin/dev bin/pr-wait bin/verify bin/worktree.lane .claude/hooks/*.sh
 
 mkdir -p "$top/target"
+go test -race -count=1 -covermode=atomic -coverpkg=./... -coverprofile="$top/target/coverage.out" ./...
+"$top/bin/crap" --coverprofile "$top/target/coverage.out"
 go build -trimpath -o "$top/target/fleet" ./cmd/fleet
 
 if [ ! -d "$top/tests/e2e/node_modules" ] || [ "$top/tests/e2e/package-lock.json" -nt "$top/tests/e2e/node_modules" ]; then

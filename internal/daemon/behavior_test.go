@@ -1,0 +1,528 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/mbriggs/fleet/internal/fleet"
+	"github.com/mbriggs/fleet/internal/harness"
+	"github.com/mbriggs/fleet/internal/store"
+)
+
+type stubOutbound struct {
+	mu       sync.Mutex
+	failNext bool
+	sentQIDs []fleet.QuestionID
+	extID    string
+}
+
+func (s *stubOutbound) SendNotification(_ context.Context, _ *fleet.AgentID, _ string) (*string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failNext {
+		return nil, errors.New("outbound send failed")
+	}
+	id := s.extID
+	return &id, nil
+}
+
+func (s *stubOutbound) SendQuestion(_ context.Context, qid fleet.QuestionID, _ *fleet.AgentID, _ string, _ []string) (*string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sentQIDs = append(s.sentQIDs, qid)
+	if s.failNext {
+		return nil, errors.New("outbound question failed")
+	}
+	id := s.extID
+	return &id, nil
+}
+
+func TestDaemonConversationArtifactsQuestionsAndCancel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	paths := fleet.PathsFromRoot(t.TempDir(), 0)
+	out := &stubOutbound{extID: "tg-42"}
+	d, err := Boot(ctx, paths, fleet.DefaultConfig(), out)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	defer d.Shutdown()
+
+	workerID, _ := fleet.ParseAgentID("worker")
+	otherID, _ := fleet.ParseAgentID("other")
+	scriptH := fleet.HarnessScript
+	for _, aid := range []fleet.AgentID{workerID, otherID} {
+		if _, err := d.CreateAgent(fleet.OperatorCaller(), CreateAgentInput{
+			Name:     aid,
+			Template: fleet.TemplateOps,
+			Harness:  &scriptH,
+		}); err != nil {
+			t.Fatalf("CreateAgent %s: %v", aid, err)
+		}
+	}
+	fastMD := "---\nname: worker\ndescription: Worker\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho \"FLEET_SUMMARY=hello world\"\n"
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), workerID, fastMD); err != nil {
+		t.Fatalf("UpdateAgentSource: %v", err)
+	}
+
+	s1, err := d.SendMessage(ctx, fleet.OperatorCaller(), workerID, "ping", nil)
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if _, err := d.WaitForSession(ctx, s1.ID); err != nil {
+		t.Fatalf("WaitForSession: %v", err)
+	}
+
+	// Detached notification + session-attached notification + question -> GetConversation merges them cleanly.
+	if _, err := d.Notify(ctx, fleet.OperatorCaller(), &workerID, "detached notice"); err != nil {
+		t.Fatalf("Notify detached: %v", err)
+	}
+	workerCaller := fleet.AgentCaller(fleet.SessionAuth{SessionID: s1.ID, AgentID: workerID})
+	otherCaller := fleet.AgentCaller(fleet.SessionAuth{SessionID: fleet.NewSessionID(), AgentID: otherID})
+	if _, err := d.Notify(ctx, workerCaller, nil, "session notice"); err != nil {
+		t.Fatalf("Notify session: %v", err)
+	}
+	zeroWait := uint64(0)
+	askOut, err := d.Ask(ctx, workerCaller, "Ready?", []string{"Yes"}, &zeroWait)
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+
+	// Question scoping: operator + owning agent allowed; other agent forbidden.
+	if q, err := d.GetQuestion(ctx, fleet.OperatorCaller(), askOut.QuestionID); err != nil || q == nil || q.ExternalID == nil || *q.ExternalID != "tg-42" {
+		t.Fatalf("GetQuestion operator: q=%+v err=%v", q, err)
+	}
+	if q, err := d.GetQuestion(ctx, workerCaller, askOut.QuestionID); err != nil || q == nil {
+		t.Fatalf("GetQuestion owner: q=%+v err=%v", q, err)
+	}
+	if _, err := d.GetQuestion(ctx, otherCaller, askOut.QuestionID); !fleet.IsKind(err, fleet.ErrForbidden) {
+		t.Fatalf("expected forbidden for other agent GetQuestion, got %v", err)
+	}
+
+	// Outbound delivery error path records failure cleanly.
+	out.mu.Lock()
+	out.failNext = true
+	out.mu.Unlock()
+	if _, err := d.Ask(ctx, fleet.OperatorCaller(), "Fail delivery?", nil, &zeroWait); err != nil {
+		t.Fatalf("Ask with failed outbound: %v", err)
+	}
+
+	// GetConversation authorization and full merge.
+	if _, err := d.GetConversation(ctx, otherCaller, workerID, 10); !fleet.IsKind(err, fleet.ErrForbidden) {
+		t.Fatalf("expected forbidden on cross-agent GetConversation, got %v", err)
+	}
+	conv, err := d.GetConversation(ctx, fleet.OperatorCaller(), workerID, 10)
+	if err != nil || len(conv) != 1 {
+		t.Fatalf("GetConversation = len %d err=%v", len(conv), err)
+	}
+	if len(conv[0].Questions) == 0 || len(conv[0].Notifications) < 2 {
+		t.Fatalf("expected merged questions & notifications in conversation, got qs=%d ns=%d", len(conv[0].Questions), len(conv[0].Notifications))
+	}
+
+	// AddArtifact validation + happy path.
+	if _, err := d.AddArtifact(ctx, fleet.OperatorCaller(), "pr", "PR", "https://example.com"); err == nil {
+		t.Fatal("expected error when operator calls AddArtifact without agent session")
+	}
+	if _, err := d.AddArtifact(ctx, workerCaller, "", "PR", "https://example.com"); err == nil {
+		t.Fatal("expected error for empty artifact kind")
+	}
+	if _, err := d.AddArtifact(ctx, workerCaller, "pr", "", "https://example.com"); err == nil {
+		t.Fatal("expected error for empty artifact label")
+	}
+	if _, err := d.AddArtifact(ctx, workerCaller, "pr", "PR", "javascript:alert(1)"); err == nil {
+		t.Fatal("expected error for unsafe artifact location")
+	}
+	if _, err := d.AddArtifact(ctx, workerCaller, "pr", "PR #9", "https://example.com/pr/9"); err != nil {
+		t.Fatalf("AddArtifact valid: %v", err)
+	}
+
+	// CancelSession: running session cancelled via controller; already-terminal cancel is idempotent.
+	slowMD := "---\nname: worker\ndescription: Worker\nharness: script\nworkspace: readonly\ndelivery: report\n---\nsleep 30\n"
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), workerID, slowMD); err != nil {
+		t.Fatalf("UpdateAgentSource slow: %v", err)
+	}
+	sRun, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), workerID, fleet.TriggerManual, nil)
+	if err != nil {
+		t.Fatalf("TriggerAgent slow: %v", err)
+	}
+	if _, err := d.CancelSession(ctx, fleet.OperatorCaller(), sRun.ID.String()); err != nil {
+		t.Fatalf("CancelSession running: %v", err)
+	}
+	doneCancel, err := d.WaitForSession(ctx, sRun.ID)
+	if err != nil || doneCancel.Status != fleet.StatusCancelled {
+		t.Fatalf("expected cancelled status, got %+v err=%v", doneCancel.Status, err)
+	}
+	// Terminal session cancel returns cleanly without error.
+	if _, err := d.CancelSession(ctx, fleet.OperatorCaller(), doneCancel.ID.String()); err != nil {
+		t.Fatalf("CancelSession terminal: %v", err)
+	}
+	// Non-controller parked session cancelled directly in DB.
+	parkedID := fleet.NewSessionID()
+	snap := fleet.ExecutionSnapshot{
+		Harness: fleet.HarnessScript, WorkspacePolicy: fleet.WorkspaceReadonly,
+		Delivery: fleet.DeliveryReport, Permissions: fleet.PermissionReadOnly,
+		Notify: fleet.NotifyQuiet, Guardrails: fleet.DefaultGuardrails(),
+	}
+	if _, err := d.db.InsertSession(ctx, store.NewSession{
+		ID: parkedID, AgentID: workerID, Trigger: fleet.TriggerManual, Snapshot: snap,
+		Workdir: paths.Home, WorkspaceMode: fleet.ResolvedReadonly, Prompt: "p", LogPath: filepath.Join(paths.RunsDir, "p.log"),
+	}); err != nil {
+		t.Fatalf("InsertSession parked: %v", err)
+	}
+	if rec, err := d.CancelSession(ctx, fleet.OperatorCaller(), parkedID.String()); err != nil || rec.Status != fleet.StatusCancelled {
+		t.Fatalf("CancelSession DB-only queued: status=%v err=%v", rec.Status, err)
+	}
+}
+
+func TestDaemonPauseCircuitCalibrateAndRoutineSource(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	paths := fleet.PathsFromRoot(t.TempDir(), 0)
+	d, err := Boot(ctx, paths, fleet.DefaultConfig(), nil)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	defer d.Shutdown()
+
+	aid, _ := fleet.ParseAgentID("ops")
+	rid, _ := fleet.ParseRoutineID("patrol")
+	scriptH := fleet.HarnessScript
+	if _, err := d.CreateAgent(fleet.OperatorCaller(), CreateAgentInput{
+		Name: aid, Template: fleet.TemplateOps, Harness: &scriptH,
+	}); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	desc := "Patrol"
+	instr := "echo \"FLEET_SUMMARY=ok\"\n"
+	if _, err := d.CreateRoutine(fleet.OperatorCaller(), aid, CreateRoutineInput{
+		Name: rid, Template: fleet.RoutineTemplateDefault, Description: &desc, Instructions: &instr,
+	}); err != nil {
+		t.Fatalf("CreateRoutine: %v", err)
+	}
+
+	// UpdateRoutineSource: valid update + mismatched name rejection.
+	if _, err := d.UpdateRoutineSource(fleet.OperatorCaller(), aid, rid, "---\nname: wrong\n---\nhi\n"); err == nil {
+		t.Fatal("expected error for mismatched routine name")
+	}
+	if _, err := d.UpdateRoutineSource(fleet.OperatorCaller(), aid, rid, "---\nname: patrol\ndescription: Updated\n---\necho \"FLEET_SUMMARY=ok\"\n"); err != nil {
+		t.Fatalf("UpdateRoutineSource valid: %v", err)
+	}
+
+	// SetPaused: agent & routine pause/unpause, and circuit-tripped unpause blocked for agents.
+	if st, err := d.SetPaused(ctx, fleet.OperatorCaller(), aid, &rid, fleet.ActionPause); err != nil || !st.ScheduleState.IsPaused() {
+		t.Fatalf("pause routine: %+v err=%v", st, err)
+	}
+	if st, err := d.SetPaused(ctx, fleet.OperatorCaller(), aid, &rid, fleet.ActionUnpause); err != nil || st.ScheduleState.IsPaused() {
+		t.Fatalf("unpause routine: %+v err=%v", st, err)
+	}
+	if st, err := d.SetPaused(ctx, fleet.OperatorCaller(), aid, nil, fleet.ActionPause); err != nil || !st.ScheduleState.IsPaused() {
+		t.Fatalf("pause agent: %+v err=%v", st, err)
+	}
+	if _, err := d.SetPaused(ctx, fleet.OperatorCaller(), aid, nil, fleet.ActionUnpause); err != nil {
+		t.Fatalf("unpause agent: %v", err)
+	}
+	// Trip circuit breaker on routine, verify agent caller cannot clear it while operator can.
+	errMsg := "boom"
+	if _, err := d.db.RecordCircuitOutcome(ctx, aid, &rid, fleet.StatusFailed, 1, &errMsg); err != nil {
+		t.Fatalf("RecordCircuitOutcome: %v", err)
+	}
+	agentCaller := fleet.AgentCaller(fleet.SessionAuth{
+		SessionID:    fleet.NewSessionID(),
+		AgentID:      aid,
+		Capabilities: []fleet.AgentCapability{fleet.CapManageSchedules},
+	})
+	if _, err := d.SetPaused(ctx, agentCaller, aid, &rid, fleet.ActionUnpause); !fleet.IsKind(err, fleet.ErrForbidden) {
+		t.Fatalf("expected forbidden when agent tries to unpause tripped circuit, got %v", err)
+	}
+	if st, err := d.SetPaused(ctx, fleet.OperatorCaller(), aid, &rid, fleet.ActionUnpause); err != nil || st.ScheduleState.IsCircuitTripped() {
+		t.Fatalf("operator should clear tripped circuit: %+v err=%v", st, err)
+	}
+
+	// Run one completed session then calibrate dry-run and apply.
+	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho \"FLEET_SUMMARY=done\"\n"
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, opsMD); err != nil {
+		t.Fatalf("UpdateAgentSource: %v", err)
+	}
+	s, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), aid, fleet.TriggerManual, nil)
+	if err != nil {
+		t.Fatalf("TriggerAgent: %v", err)
+	}
+	if _, err := d.WaitForSession(ctx, s.ID); err != nil {
+		t.Fatalf("WaitForSession: %v", err)
+	}
+	dry, err := d.CalibrateAgent(ctx, fleet.OperatorCaller(), aid, CalibrationDryRun)
+	if err != nil || dry.SampleSessions != 1 {
+		t.Fatalf("CalibrateAgent dry: %+v err=%v", dry, err)
+	}
+	applied, err := d.CalibrateAgent(ctx, fleet.OperatorCaller(), aid, CalibrationApply)
+	if err != nil || applied.Suggested.TimeoutSecs != 180 {
+		t.Fatalf("CalibrateAgent apply: %+v err=%v", applied, err)
+	}
+}
+
+func TestDaemonOverlapQueueApprovalsAndGuardrails(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	paths := fleet.PathsFromRoot(t.TempDir(), 0)
+	d, err := Boot(ctx, paths, fleet.DefaultConfig(), nil)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	defer d.Shutdown()
+
+	aid, _ := fleet.ParseAgentID("queued")
+	scriptH := fleet.HarnessScript
+	if _, err := d.CreateAgent(fleet.OperatorCaller(), CreateAgentInput{
+		Name: aid, Template: fleet.TemplateOps, Harness: &scriptH,
+	}); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// 1. overlap: queue serializes concurrent runs for the same target.
+	marker := filepath.Join(t.TempDir(), "queue.log")
+	queueMD := "---\nname: queued\ndescription: Queued\nharness: script\nworkspace: readonly\ndelivery: report\noverlap: queue\n---\n" +
+		"echo start >> '" + marker + "'\nsleep 0.15\necho end >> '" + marker + "'\necho \"FLEET_SUMMARY=ok\"\n"
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, queueMD); err != nil {
+		t.Fatalf("UpdateAgentSource queue: %v", err)
+	}
+	s1, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), aid, fleet.TriggerManual, nil)
+	if err != nil {
+		t.Fatalf("Trigger 1: %v", err)
+	}
+	s2, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), aid, fleet.TriggerManual, nil)
+	if err != nil {
+		t.Fatalf("Trigger 2: %v", err)
+	}
+	if _, err := d.WaitForSession(ctx, s1.ID); err != nil {
+		t.Fatalf("Wait 1: %v", err)
+	}
+	if _, err := d.WaitForSession(ctx, s2.ID); err != nil {
+		t.Fatalf("Wait 2: %v", err)
+	}
+	rawLog, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("read marker: %v", err)
+	}
+	if strings.TrimSpace(string(rawLog)) != "start\nend\nstart\nend" {
+		t.Fatalf("overlap=queue did not serialize runs; log=\n%s", string(rawLog))
+	}
+
+	// 2. Interactive tool approval: $FLEET_HOME auto-deny AND human-approved allow via runOutputParser!
+	sid := fleet.NewSessionID()
+	ctrl := NewSessionController(ctx, fleet.StatusRunning)
+	snap := fleet.ExecutionSnapshot{
+		Harness: fleet.HarnessScript, WorkspacePolicy: fleet.WorkspaceReadonly,
+		Delivery: fleet.DeliveryReport, Permissions: fleet.PermissionReadOnly,
+		Notify: fleet.NotifyQuiet, Guardrails: fleet.DefaultGuardrails(),
+	}
+	if _, err := d.db.InsertSession(ctx, store.NewSession{
+		ID: sid, AgentID: aid, Trigger: fleet.TriggerManual, Snapshot: snap,
+		Workdir: paths.Home, WorkspaceMode: fleet.ResolvedReadonly, Prompt: "p", LogPath: filepath.Join(paths.RunsDir, "ap.log"),
+	}); err != nil {
+		t.Fatalf("InsertSession approval: %v", err)
+	}
+
+	lineCh := make(chan OutputLine, 8)
+	stdinCh := make(chan string, 8)
+	events, unsub := d.SubscribeEvents()
+	defer unsub()
+
+	maxTurns := int64(2)
+	maxBudget := 1.0
+	aggCh := make(chan parsedAggregate, 1)
+	go func() {
+		aggCh <- d.runOutputParser(sid, aid, fleet.HarnessScript, &maxTurns, &maxBudget, harness.PriorUsage{}, ctrl, lineCh, stdinCh)
+	}()
+
+	// First request targets $FLEET_HOME -> auto-denied without creating a human question.
+	lineCh <- OutputLine{Text: `FLEET_APPROVAL_REQUEST={"request_id":"r-deny","tool_name":"Bash","input":{"command":"rm -rf ` + paths.Home + `/secrets.toml"}}`}
+	// Second request is normal -> creates a pending question; answer "yes" to allow it.
+	lineCh <- OutputLine{Text: `FLEET_APPROVAL_REQUEST={"request_id":"r-allow","tool_name":"Bash","input":{"command":"echo ok"}}`}
+
+	// Wait for the forwarded approval question and answer "yes".
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-events:
+			if ev.Type == fleet.DomainQuestionCreated && ev.Question != nil {
+				if _, _, err := d.AnswerQuestion(ctx, fleet.OperatorCaller(), ev.Question.ID, "yes"); err != nil {
+					t.Fatalf("AnswerQuestion approval: %v", err)
+				}
+				goto answered
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for forwarded tool approval question")
+		}
+	}
+answered:
+	// Read both approval responses (auto-deny and human-allow) before completing the turn,
+	// matching how a real harness blocks on stdin for tool approval before continuing.
+	var stdinResponses []string
+	for len(stdinResponses) < 2 {
+		select {
+		case resp := <-stdinCh:
+			stdinResponses = append(stdinResponses, resp)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for 2 approval responses, got %v", stdinResponses)
+		}
+	}
+
+	lineCh <- OutputLine{IsStderr: true, Text: "stderr note"}
+	lineCh <- OutputLine{Text: "FLEET_SUMMARY=turn1"}
+	lineCh <- OutputLine{Text: "FLEET_SUMMARY=turn2"}
+	lineCh <- OutputLine{Text: "FLEET_SUMMARY=turn3"} // exceeds maxTurns=2 -> requests guardrail
+	close(lineCh)
+
+	agg := <-aggCh
+	if agg.Summary == nil || *agg.Summary != "turn3" {
+		t.Fatalf("unexpected aggregate summary: %+v", agg)
+	}
+	if ctrl.Signal().Kind != ControlGuardrailExceeded {
+		t.Fatalf("expected guardrail exceeded on max_turns, got %+v", ctrl.Signal())
+	}
+	joinedStdin := strings.Join(stdinResponses, "\n")
+	if !strings.Contains(joinedStdin, "r-deny") || !strings.Contains(joinedStdin, "r-allow") {
+		t.Fatalf("expected both auto-deny and human-allow approval responses on stdin, got:\n%s", joinedStdin)
+	}
+}
+
+func TestDaemonOneShotsDoctorPruneEnvAndReapOrphan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	paths := fleet.PathsFromRoot(filepath.Join(tmp, "home"), 0)
+
+	cfg := fleet.DefaultConfig()
+	cfg.Telegram.Enabled = true
+	d, err := Boot(ctx, paths, cfg, nil)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	defer d.Shutdown()
+
+	// Create agent with a valid repo, declared secrets, and a missing-repo agent for doctor & pruneKnownLaneRepos.
+	validRepo := filepath.Join(tmp, "repo-ok")
+	_ = os.MkdirAll(validRepo, 0o755)
+	missingRepo := filepath.Join(tmp, "repo-missing")
+
+	aid, _ := fleet.ParseAgentID("ops")
+	aid2, _ := fleet.ParseAgentID("missing-repo-agent")
+	scriptH := fleet.HarnessScript
+	for _, id := range []fleet.AgentID{aid, aid2} {
+		if _, err := d.CreateAgent(fleet.OperatorCaller(), CreateAgentInput{
+			Name: id, Template: fleet.TemplateOps, Harness: &scriptH,
+		}); err != nil {
+			t.Fatalf("CreateAgent %s: %v", id, err)
+		}
+	}
+	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nrepo: " + validRepo + "\nworkspace: auto\ndelivery: pr\nsecrets:\n  - PRESENT_KEY\n  - MISSING_KEY\n---\necho \"FLEET_SUMMARY=ran\"\n"
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, opsMD); err != nil {
+		t.Fatalf("UpdateAgentSource ops: %v", err)
+	}
+	missMD := "---\nname: missing-repo-agent\ndescription: Miss\nharness: script\nrepo: " + missingRepo + "\nworkspace: readonly\ndelivery: report\n---\necho ok\n"
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid2, missMD); err != nil {
+		t.Fatalf("UpdateAgentSource miss: %v", err)
+	}
+	_ = os.WriteFile(paths.SecretsFile, []byte("PRESENT_KEY = \"val\"\n"), 0o600)
+
+	// Doctor checks cover telegram degraded/connected/inactive, repo ok/missing, secrets missing/present.
+	d.ReportTelegramPollError("network down")
+	_, checks, err := d.RunDoctorChecks(ctx, fleet.OperatorCaller())
+	if err != nil || len(checks) == 0 {
+		t.Fatalf("RunDoctorChecks: len=%d err=%v", len(checks), err)
+	}
+	d.ReportTelegramPollOK()
+	_, checksOK, err := d.RunDoctorChecks(ctx, fleet.OperatorCaller())
+	if err != nil {
+		t.Fatalf("RunDoctorChecks ok: %v", err)
+	}
+	foundSecretsFail := false
+	for _, c := range checksOK {
+		if c.Name == "secrets" && !c.OK && strings.Contains(c.Detail, "MISSING_KEY") {
+			foundSecretsFail = true
+		}
+	}
+	if !foundSecretsFail {
+		t.Fatalf("expected missing secret check in %+v", checksOK)
+	}
+
+	// pruneKnownLaneRepos exercises repo filtering & sorting cleanly.
+	d.pruneKnownLaneRepos(ctx)
+
+	// One-shots: schedule due one-shot, fireDueOneShots fires it; paused target deferred; agent CancelOneShot scoping.
+	past := fleet.NewTimestamp(time.Now().Add(-5 * time.Second))
+	future := fleet.NewTimestamp(time.Now().Add(1 * time.Hour))
+	if _, err := d.AddOneShot(ctx, fleet.OperatorCaller(), aid, nil, past, nil); err != nil {
+		t.Fatalf("AddOneShot due: %v", err)
+	}
+	osFuture, err := d.AddOneShot(ctx, fleet.OperatorCaller(), aid, nil, future, nil)
+	if err != nil {
+		t.Fatalf("AddOneShot future: %v", err)
+	}
+	if err := d.fireDueOneShots(ctx, time.Now()); err != nil {
+		t.Fatalf("fireDueOneShots: %v", err)
+	}
+
+	otherCaller := fleet.AgentCaller(fleet.SessionAuth{SessionID: fleet.NewSessionID(), AgentID: aid2})
+	if _, err := d.CancelOneShot(ctx, otherCaller, osFuture.ID); !fleet.IsKind(err, fleet.ErrForbidden) {
+		t.Fatalf("expected forbidden cancelling another agent's one-shot, got %v", err)
+	}
+	ownCaller := fleet.AgentCaller(fleet.SessionAuth{SessionID: fleet.NewSessionID(), AgentID: aid})
+	if ok, err := d.CancelOneShot(ctx, ownCaller, osFuture.ID); err != nil || !ok {
+		t.Fatalf("CancelOneShot own: ok=%v err=%v", ok, err)
+	}
+	if ok, err := d.CancelOneShot(ctx, ownCaller, osFuture.ID); err != nil || ok {
+		t.Fatalf("CancelOneShot already cancelled: ok=%v err=%v", ok, err)
+	}
+
+	// resolveProgramInEnv finds executables on custom PATH.
+	binDir := filepath.Join(tmp, "bin")
+	_ = os.MkdirAll(binDir, 0o755)
+	fakeBin := filepath.Join(binDir, "my-custom-tool")
+	_ = os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o700)
+	if got := resolveProgramInEnv("my-custom-tool", map[string]string{"PATH": binDir}); got != fakeBin {
+		t.Fatalf("resolveProgramInEnv = %q, want %q", got, fakeBin)
+	}
+	if got := resolveProgramInEnv("/abs/bin", nil); got != "/abs/bin" {
+		t.Fatalf("resolveProgramInEnv abs = %q", got)
+	}
+
+	// ReapOrphanedPGID safety: refuses nil timestamp and mismatched timestamp, reaps verified orphan.
+	ReapOrphanedPGID(0, nil)
+	cmd := exec.CommandContext(ctx, "/bin/sleep", "60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	pid := clampInt32(cmd.Process.Pid)
+	defer func() {
+		_ = unix.Kill(-int(pid), syscall.SIGKILL)
+		_ = cmd.Wait()
+	}()
+
+	ReapOrphanedPGID(pid, nil)
+	wrongStart := int64(1)
+	ReapOrphanedPGID(pid, &wrongStart)
+	if unix.Kill(-int(pid), 0) != nil {
+		t.Fatal("ReapOrphanedPGID must NOT kill process with nil or mismatched start timestamp")
+	}
+	realStart := processStartEpochSecs(pid)
+	if realStart == nil {
+		t.Fatal("processStartEpochSecs returned nil for live child")
+	}
+	ReapOrphanedPGID(pid, realStart)
+	_ = cmd.Wait()
+	if unix.Kill(-int(pid), 0) == nil {
+		t.Fatal("ReapOrphanedPGID did not terminate verified orphan PGID")
+	}
+}

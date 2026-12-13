@@ -12,7 +12,7 @@ Read this repository and explain what `fleet` installs on my machine, what stays
 
 ## Install and quick start
 
-`fleet` targets macOS and runs as a user-level `launchd` service. You need Go 1.26+ to build from source, `~/.local/bin` on your `PATH`, and at least one authenticated harness CLI such as `claude`, `codex`, or `agy` if you want LLM agents instead of shell scripts.
+`fleet` targets macOS and runs as a user-level `launchd` service. You need Go 1.27+ to build from source, `~/.local/bin` on your `PATH`, and at least one authenticated harness CLI such as `claude`, `codex`, or `agy` if you want LLM agents instead of shell scripts.
 
 1. Clone this repository, build the release binary, install `~/.local/bin/fleet`, sync the embedded `fleet` and `fleet-run` skills into any existing `~/.claude/skills`, `~/.agents/skills`, and `~/.gemini/config/skills` directories, and start `com.fleet.daemon`:
 
@@ -177,12 +177,13 @@ Agent processes run as your local macOS user under the permission tier configure
 
 Make all code edits inside a linked worktree lane created with `bin/worktree next <branch>` rather than in the primary checkout. See `AGENTS.md` and `.claude/skills/worktree/SKILL.md` for lane commands.
 
-Local checks expect Go 1.26+, `biome`, and `shellcheck`, plus Node and Playwright for `make e2e`.
+Local checks expect Go 1.27+, `golangci-lint`, `govulncheck`, `biome`, and `shellcheck`, plus Node and Playwright for `make e2e`.
 
 ```sh
-make check   # gofmt, go vet, biome, shellcheck, go test -race
-make e2e     # Playwright dashboard journeys against real fleet daemons
-bin/verify   # Full landing gate on a clean committed tree; stamps HEAD^{tree}
+make check        # gofmt, go vet, golangci-lint, mod audit, govulncheck, biome, shellcheck, go test -race, bin/crap
+make crap-report  # Print top CRAP scores without failing the gate
+make e2e          # Playwright dashboard journeys against real fleet daemons
+bin/verify        # Full landing gate on a clean committed tree; stamps HEAD^{tree}
 ```
 
 ### Dashboard journey tests

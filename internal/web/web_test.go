@@ -133,7 +133,7 @@ func TestTCPAuthExchangeTokenCookieSeparationAndOriginChecks(t *testing.T) {
 
 func TestUnixSocketAtomicBindPermissionsAndPeerCheck(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("/tmp", "flw-*")
+	dir, err := os.MkdirTemp("/tmp", "flw-*") //nolint:usetesting // short /tmp path required for macOS 104-byte Unix socket sun_path limit
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
 	}

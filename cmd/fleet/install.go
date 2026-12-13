@@ -34,7 +34,7 @@ func defaultBinInstallPath(home string) string {
 	return filepath.Join(home, ".local", "bin", "fleet")
 }
 
-func renderLaunchAgentPlist(binPath string, paths fleet.Paths, capturedPath, home string, xdgConfigHome *string) (string, error) {
+func renderLaunchAgentPlist(binPath string, paths fleet.Paths, capturedPath, home string, xdgConfigHome *string) string {
 	env := map[string]string{
 		"HOME":       home,
 		"PATH":       capturedPath,
@@ -81,7 +81,7 @@ func renderLaunchAgentPlist(binPath string, paths fleet.Paths, capturedPath, hom
 	writePlistKV(&b, 1, "StandardOutPath", filepath.Join(paths.Home, "daemon.stdout.log"))
 	writePlistKV(&b, 1, "StandardErrorPath", filepath.Join(paths.Home, "daemon.stderr.log"))
 	b.WriteString("</dict>\n</plist>\n")
-	return b.String(), nil
+	return b.String()
 }
 
 func writePlistKV(b *bytes.Buffer, indent int, key, val string) {
@@ -109,7 +109,14 @@ func currentOSUsername() string {
 	return ""
 }
 
-func runInstall(ctx context.Context, paths fleet.Paths, skipLaunchAgent bool) error {
+type serviceInstallMode uint8
+
+const (
+	installWithLaunchAgent serviceInstallMode = iota
+	installSkipLaunchAgent
+)
+
+func runInstall(ctx context.Context, paths fleet.Paths, svcMode serviceInstallMode) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("could not resolve home directory: %w", err)
@@ -145,7 +152,7 @@ func runInstall(ctx context.Context, paths fleet.Paths, skipLaunchAgent bool) er
 	if err := installSkillsIntoHome(home); err != nil {
 		return err
 	}
-	if !skipLaunchAgent && runtime.GOOS == "darwin" {
+	if svcMode == installWithLaunchAgent && runtime.GOOS == "darwin" {
 		if err := bootstrapLaunchAgent(ctx, home, binDest, effectivePaths, capturedPath); err != nil {
 			return err
 		}
@@ -222,7 +229,7 @@ func copyExecutableAtomically(src, dst string) error {
 	if parent == "" || parent == dst {
 		return fmt.Errorf("destination '%s' has no parent directory", dst)
 	}
-	if err := os.MkdirAll(parent, 0o755); err != nil {
+	if err := os.MkdirAll(parent, 0o755); err != nil { //nolint:gosec // G301: ~/.local/bin executable directory uses standard 0755 permissions
 		return err
 	}
 	name := filepath.Base(dst)
@@ -235,7 +242,7 @@ func copyExecutableAtomically(src, dst string) error {
 	}
 	defer func() { _ = in.Close() }()
 
-	out, err := os.OpenFile(tmpDest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	out, err := os.OpenFile(tmpDest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755) //nolint:gosec // G302: installed CLI binary must be executable (0755)
 	if err != nil {
 		return fmt.Errorf("creating %s: %w", tmpDest, err)
 	}
@@ -320,10 +327,7 @@ func bootstrapLaunchAgent(ctx context.Context, home, binDest string, paths fleet
 	if v, ok := os.LookupEnv("XDG_CONFIG_HOME"); ok && v != "" {
 		xdg = &v
 	}
-	plist, err := renderLaunchAgentPlist(binDest, paths, capturedPath, home, xdg)
-	if err != nil {
-		return err
-	}
+	plist := renderLaunchAgentPlist(binDest, paths, capturedPath, home, xdg)
 	if err := store.AtomicWrite(plistPath, []byte(plist)); err != nil {
 		return fmt.Errorf("writing %s: %w", plistPath, err)
 	}
@@ -386,7 +390,14 @@ func waitForDaemonReady(paths fleet.Paths) error {
 	)
 }
 
-func runUninstall(ctx context.Context, paths fleet.Paths, purge bool) error {
+type dataCleanupMode uint8
+
+const (
+	uninstallKeepData dataCleanupMode = iota
+	uninstallPurgeData
+)
+
+func runUninstall(ctx context.Context, paths fleet.Paths, cleanup dataCleanupMode) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("could not resolve home directory: %w", err)
@@ -411,10 +422,10 @@ func runUninstall(ctx context.Context, paths fleet.Paths, purge bool) error {
 			fmt.Printf("Removed skills (%s) from %s\n", strings.Join(removed, ", "), dir)
 		}
 	}
-	return removeBinaryAndData(home, paths, purge)
+	return removeBinaryAndData(home, paths, cleanup)
 }
 
-func removeBinaryAndData(home string, paths fleet.Paths, purge bool) error {
+func removeBinaryAndData(home string, paths fleet.Paths, cleanup dataCleanupMode) error {
 	binDest := defaultBinInstallPath(home)
 	if _, err := os.Stat(binDest); err == nil {
 		if err := os.Remove(binDest); err != nil {
@@ -422,7 +433,7 @@ func removeBinaryAndData(home string, paths fleet.Paths, purge bool) error {
 		}
 		fmt.Printf("Removed binary:   %s\n", binDest)
 	}
-	if purge {
+	if cleanup == uninstallPurgeData {
 		if _, err := os.Lstat(paths.Home); err == nil {
 			if err := validatePurgeTarget(paths.Home, home); err != nil {
 				return err
@@ -476,7 +487,14 @@ func validatePurgeTarget(target, userHome string) error {
 	return nil
 }
 
-func runDoctor(ctx context.Context, paths fleet.Paths, verbose bool) ([]api.DoctorCheckItem, error) {
+type doctorVerbosity uint8
+
+const (
+	doctorSummary doctorVerbosity = iota
+	doctorVerbose
+)
+
+func runDoctor(ctx context.Context, paths fleet.Paths, verbosity doctorVerbosity) ([]api.DoctorCheckItem, error) {
 	var items []api.DoctorCheckItem
 	if !ipc.IsAgentEnv() {
 		home, err := os.UserHomeDir()
@@ -493,7 +511,7 @@ func runDoctor(ctx context.Context, paths fleet.Paths, verbose bool) ([]api.Doct
 			OK:     false,
 			Detail: err.Error(),
 		})
-		return items, nil
+		return items, nil //nolint:nilerr // doctor reports daemon connectivity failure as a failing check item
 	}
 	items = append(items, api.DoctorCheckItem{
 		Name:   "daemon",
@@ -501,7 +519,7 @@ func runDoctor(ctx context.Context, paths fleet.Paths, verbose bool) ([]api.Doct
 		Detail: "connected at " + client.SocketPath(),
 	})
 	pathDetail := resp.Path
-	if !verbose {
+	if verbosity != doctorVerbose {
 		count := 0
 		for _, p := range strings.Split(resp.Path, ":") {
 			if p != "" {

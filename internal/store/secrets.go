@@ -115,7 +115,7 @@ type SecretsStore struct {
 	namespace string
 }
 
-// GoString / String redacts secret values so logs and fmt formatting never leak them.
+// String redacts secret values so logs and fmt formatting never leak them.
 func (s *SecretsStore) String() string {
 	if s == nil {
 		return "SecretsStore{nil}"
@@ -242,6 +242,15 @@ func (s *SecretsStore) partitionKeys(keys []string) (map[string]string, []opRefE
 
 // SyncOpToKeychain mirrors all op:// references in secrets.toml into macOS Login Keychain.
 func (s *SecretsStore) SyncOpToKeychain(ctx context.Context, daemonPath *string) ([]string, error) {
+	return s.syncOpToKeychainWith(ctx, daemonPath, resolveOpRefs, keychainSet)
+}
+
+func (s *SecretsStore) syncOpToKeychainWith(
+	ctx context.Context,
+	daemonPath *string,
+	resolveFn func(context.Context, []opRefEntry, *string) (map[string]string, error),
+	storeFn func(service, account string, secret []byte) error,
+) ([]string, error) {
 	opRefs, err := s.validatedOpRefs()
 	if err != nil {
 		return nil, err
@@ -249,7 +258,7 @@ func (s *SecretsStore) SyncOpToKeychain(ctx context.Context, daemonPath *string)
 	if len(opRefs) == 0 {
 		return []string{}, nil
 	}
-	pairs, err := resolveOpRefs(ctx, opRefs, daemonPath)
+	pairs, err := resolveFn(ctx, opRefs, daemonPath)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +270,7 @@ func (s *SecretsStore) SyncOpToKeychain(ctx context.Context, daemonPath *string)
 	for _, entry := range opRefs {
 		val := pairs[entry.key]
 		account := keychainAccount(s.namespace, entry.key, refMap[entry.key])
-		if err := keychainSet(KeychainService, account, []byte(val)); err != nil {
+		if err := storeFn(KeychainService, account, []byte(val)); err != nil {
 			return nil, err
 		}
 		synced = append(synced, entry.key)

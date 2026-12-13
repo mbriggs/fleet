@@ -1,0 +1,321 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"strings"
+
+	"github.com/mbriggs/fleet/internal/fleet"
+	"github.com/mbriggs/fleet/internal/store"
+	"github.com/mbriggs/fleet/internal/workspace"
+)
+
+func (d *Daemon) dispatchCompletionNotification(
+	ctx context.Context,
+	sid fleet.SessionID,
+	aid fleet.AgentID,
+	policy fleet.NotifyPolicy,
+	status fleet.SessionStatus,
+	summary *string,
+	errMsg *string,
+) {
+	sidCopy := sid
+	aidCopy := aid
+	switch {
+	case policy == fleet.NotifyAlways && status != fleet.StatusParked:
+		body := ""
+		if summary != nil {
+			body = *summary
+		}
+		text := strings.TrimSpace(fmt.Sprintf("Finished with status `%s`.\n%s", status, body))
+		_, _ = d.sendNotificationInternal(ctx, &sidCopy, &aidCopy, fleet.NotifySourceDaemon, text)
+	case policy == fleet.NotifyQuiet && status.IsFailure():
+		detail := "unknown failure"
+		if errMsg != nil {
+			detail = *errMsg
+		}
+		text := fmt.Sprintf("Session failed (%s): %s", status, detail)
+		_, _ = d.sendNotificationInternal(ctx, &sidCopy, &aidCopy, fleet.NotifySourceDaemon, text)
+	}
+}
+
+func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.SessionRecord, lease *workspace.Lease, opening sessionOpening) string {
+	var b strings.Builder
+	b.WriteString(buildBaseRuntimeContext(session.AgentID, session.Snapshot, lease))
+
+	if trimmed := strings.TrimSpace(session.Snapshot.Instructions); trimmed != "" {
+		switch session.Trigger {
+		case fleet.TriggerMessage:
+			b.WriteString("\n\n## Your standing instructions\nThese define your role. The user has sent you a message; answer it, and only run the full routine below if they ask for it.\n\n")
+			b.WriteString(trimmed)
+		case fleet.TriggerHandoff:
+			b.WriteString("\n\n## Your standing instructions\nFollow these repository and agent instructions while completing the handoff below.\n\n")
+			b.WriteString(trimmed)
+		default:
+			// Scheduled/manual/other runs carry standing instructions in their primary prompt.
+		}
+	}
+
+	notesPath := fleet.MemoryPathForAgent(session.AgentID)
+	agentNotes := ""
+	if content, ok, err := d.memory.ReadOptional(notesPath); err == nil && ok {
+		agentNotes = content
+	}
+	sharedMemory, _ := d.memory.LoadSharedContext()
+	routines, fleetAgents := d.loadBriefingTopology(ctx, session.AgentID)
+
+	aid := session.AgentID
+	recent, _ := d.db.ListSessions(ctx, &aid, 40)
+	eventsMap := d.loadBriefingEvents(ctx, session.ID, recent)
+
+	bundled := make([]fleet.SessionWithEvents, len(recent))
+	for i := range recent {
+		bundled[i] = fleet.SessionWithEvents{
+			Session: recent[i],
+			Events:  eventsMap[recent[i].ID],
+		}
+	}
+
+	briefing := fleet.BuildBriefing(fleet.BriefingInput{
+		AgentID:          session.AgentID,
+		CurrentSessionID: session.ID,
+		AgentNotesPath:   string(notesPath),
+		AgentNotes:       agentNotes,
+		SharedMemory:     sharedMemory,
+		Routines:         routines,
+		FleetAgents:      fleetAgents,
+		RecentSessions:   bundled,
+	})
+	if briefing.Text != "" {
+		b.WriteString("\n\n")
+		b.WriteString(briefing.Text)
+	}
+
+	ev := fleet.SessionEventKind{
+		Kind:            fleet.EventBriefing,
+		Summary:         briefing.Summary(),
+		CarriedMessages: briefing.CarriedMessages,
+		Running:         briefing.Running,
+		MemoryFiles:     briefing.MemoryFiles,
+		ResetReason:     opening.ResetReason,
+	}
+	_, _ = d.db.AppendEvent(ctx, session.ID, ev)
+	d.emit(fleet.DomainEvent{Type: fleet.DomainSessionOutput, SessionID: session.ID, AgentID: session.AgentID, Event: &ev})
+
+	return b.String()
+}
+
+func (d *Daemon) loadBriefingEvents(ctx context.Context, currentID fleet.SessionID, recent []fleet.SessionRecord) map[fleet.SessionID][]fleet.SessionEvent {
+	out := map[fleet.SessionID][]fleet.SessionEvent{}
+	var runningIDs, historyIDs []fleet.SessionID
+	for _, s := range recent {
+		if s.ID == currentID {
+			continue
+		}
+		if s.Status.IsExecuting() {
+			runningIDs = append(runningIDs, s.ID)
+		} else {
+			historyIDs = append(historyIDs, s.ID)
+		}
+	}
+	if len(runningIDs) > 0 {
+		if batch, err := d.db.ListEventsBatch(ctx, runningIDs, 200); err == nil {
+			maps.Copy(out, batch)
+		}
+	}
+	collected := 0
+	for i := 0; i < len(historyIDs) && collected < fleet.BriefingMessages; i += 4 {
+		end := min(i+4, len(historyIDs))
+		chunk := historyIDs[i:end]
+		batch, err := d.db.ListEventsBatch(ctx, chunk, 400)
+		if err != nil {
+			break
+		}
+		for _, sid := range chunk {
+			if evs, ok := batch[sid]; ok {
+				collected += len(fleet.ConversationLines(evs))
+			}
+		}
+		maps.Copy(out, batch)
+	}
+	return out
+}
+
+func (d *Daemon) loadBriefingTopology(ctx context.Context, agentID fleet.AgentID) ([]fleet.RoutineBriefingItem, []fleet.FleetAgentBriefingItem) {
+	agent, err := d.agents.Get(agentID)
+	if err != nil {
+		return nil, nil
+	}
+	rtMap, _ := d.db.ListRoutineRuntimesForAgent(ctx, agentID)
+	routines := make([]fleet.RoutineBriefingItem, 0, len(agent.Routines))
+	for _, r := range agent.Routines {
+		rt, hasRT := rtMap[r.Meta.Name]
+		routines = append(routines, fleet.RoutineBriefingItem{
+			Name:           r.Meta.Name,
+			Description:    r.Meta.Description,
+			Schedule:       r.Meta.Schedule,
+			Paused:         hasRT && rt.ScheduleState.IsPaused(),
+			CircuitTripped: hasRT && rt.ScheduleState.IsCircuitTripped(),
+		})
+	}
+
+	var fleetAgents []fleet.FleetAgentBriefingItem
+	if agent.Meta.Kind() == fleet.AgentKindOps {
+		summaries, _ := d.listAgentSummariesInternal(ctx)
+		for _, s := range summaries {
+			if s.Agent.Meta.Name == agentID {
+				continue
+			}
+			tripped := 0
+			if s.Runtime.ScheduleState.IsCircuitTripped() {
+				tripped++
+			}
+			rNames := make([]fleet.RoutineID, len(s.Routines))
+			for i, r := range s.Routines {
+				rNames[i] = r.Routine.Meta.Name
+				if r.Runtime.ScheduleState.IsCircuitTripped() {
+					tripped++
+				}
+			}
+			fleetAgents = append(fleetAgents, fleet.FleetAgentBriefingItem{
+				Name:             s.Agent.Meta.Name,
+				Kind:             s.Kind,
+				Repo:             s.Agent.Meta.Repo,
+				Routines:         rNames,
+				RunningSessions:  s.Running,
+				Paused:           s.Runtime.ScheduleState.IsPaused(),
+				TrippedRoutines:  tripped,
+				PendingQuestions: s.Waiting,
+				LastStatus:       s.LastStatus,
+			})
+		}
+	}
+	return routines, fleetAgents
+}
+
+func buildBaseRuntimeContext(agentID fleet.AgentID, snap fleet.ExecutionSnapshot, lease *workspace.Lease) string {
+	var deliveryHint string
+	switch snap.Delivery {
+	case fleet.DeliveryPR:
+		deliveryHint = "Delivery policy: PR (work in this branch/lane; open a PR, do not push main)."
+	case fleet.DeliveryMain:
+		deliveryHint = "Delivery policy: main (commit and push to main via hallpass)."
+	default:
+		deliveryHint = "Delivery policy: report (read-only; do not mutate git branches)."
+	}
+	laneHint := fmt.Sprintf("Workspace mode: %s.", lease.EffectiveMode)
+	if lease.LaneBranch != nil {
+		laneHint = fmt.Sprintf("Workspace: isolated worktree lane on branch '%s'.", *lease.LaneBranch)
+	}
+	routineLine := ""
+	if snap.RoutineID != nil {
+		routineLine = fmt.Sprintf("Active routine: `%s`.\n", *snap.RoutineID)
+	}
+	return fmt.Sprintf(
+		"You are running inside `fleet` as the `%s` agent.\n"+
+			"%s%s\n"+
+			"%s\n"+
+			"Your own notes live in `memory/agents/%s.md`.\n"+
+			"Always store durable facts, cursors, and decisions via `fleet memory append \"<note>\" [--agent|--long-term|--daily]` rather than harness-native memory.\n\n"+
+			"Available `fleet` CLI commands (automatically scoped to this session):\n"+
+			"- `fleet ask \"<question>\" [--option A --option B]` — ask the human when judgment is required; if it prints PARKED (exit 75), end your turn immediately.\n"+
+			"- `fleet notify \"<message>\"` — send an async update on actionable findings.\n"+
+			"- `fleet memory show|append|search ...` — read, append, or search Markdown memory.\n"+
+			"- `fleet routine list|init|show|edit|delete ...` — manage routine definitions.\n"+
+			"- `fleet run|pause|unpause <agent>[:<routine>]` — trigger, pause, or resume routines.\n"+
+			"- `fleet metric record <name> <value> [--unit <unit>]` — record time-series metrics.\n"+
+			"- `fleet artifact add <kind> <label> <url-or-path>` — attach PR URLs or reports.",
+		agentID, routineLine, laneHint, deliveryHint, agentID,
+	)
+}
+
+func (d *Daemon) buildSessionEnv(
+	ctx context.Context,
+	sessionID fleet.SessionID,
+	agentID fleet.AgentID,
+	runToken string,
+	snap fleet.ExecutionSnapshot,
+	lease *workspace.Lease,
+	cfg fleet.Config,
+) (map[string]string, error) {
+	env := map[string]string{}
+	if lease != nil {
+		for k, v := range lease.Env {
+			if !fleet.IsDangerousEnvKey(k) {
+				env[k] = v
+			}
+		}
+	}
+	for k, v := range snap.Env {
+		if !fleet.IsDangerousEnvKey(k) {
+			env[k] = v
+		}
+	}
+
+	if len(snap.Secrets) > 0 {
+		secStore, err := store.LoadSecrets(d.paths.SecretsFile)
+		if err != nil {
+			return nil, err
+		}
+		resolved, err := secStore.ResolveMany(ctx, snap.Secrets, cfg.DaemonPath)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range snap.Secrets {
+			if val, ok := resolved[string(key)]; ok {
+				env[string(key)] = val
+			} else {
+				slog.Warn("declared secret missing from secrets.toml", "agent", agentID, "secret", key)
+			}
+		}
+	}
+
+	// Scrub operator IPC/home overrides that could come from worktree.env or snap.Env.
+	for _, k := range []string{"FLEET_ADMIN_SOCKET", "FLEET_SOCKET", "FLEET_HOME", "FLEET_AGENTS_DIR", "FLEET_JOBS_DIR", "FLEET_PORT"} {
+		delete(env, k)
+	}
+
+	applyBaseOSEnv(env)
+	rawPath := os.Getenv("PATH")
+	if cfg.DaemonPath != nil && strings.TrimSpace(*cfg.DaemonPath) != "" {
+		rawPath = *cfg.DaemonPath
+	}
+	safePath := store.SanitizeSearchPath(rawPath)
+	if safePath == "" {
+		safePath = "/usr/bin:/bin"
+	}
+	env["PATH"] = safePath
+
+	// Authoritative fleet runtime env pointing strictly to agent.sock.
+	env["FLEET_AGENT_SOCKET"] = d.paths.AgentSocket
+	env["FLEET_RUN_ID"] = string(sessionID)
+	env["FLEET_AGENT_ID"] = string(agentID)
+	if snap.RoutineID != nil {
+		env["FLEET_ROUTINE_ID"] = string(*snap.RoutineID)
+	}
+	env["FLEET_RUN_TOKEN"] = runToken
+	return env, nil
+}
+
+func applyBaseOSEnv(env map[string]string) {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		env["HOME"] = home
+	}
+	if u := currentOSUsername(); u != "" {
+		env["USER"] = u
+		env["LOGNAME"] = u
+	}
+	for _, key := range []string{"XDG_CONFIG_HOME", "TMPDIR", "LANG"} {
+		if val := os.Getenv(key); val != "" {
+			env[key] = val
+		}
+	}
+}
+
+func stripAgentCredentials(env map[string]string) {
+	delete(env, "FLEET_RUN_TOKEN")
+	delete(env, "FLEET_AGENT_SOCKET")
+}

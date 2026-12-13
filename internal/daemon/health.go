@@ -511,7 +511,7 @@ func (d *Daemon) handleOpsWatchdogAlert(
 	nextCount := prev.ConsecutiveAlerts + 1
 	backoffSecs := fleet.WatchdogBackoffSecs(nextCount, wdCfg.BaseBackoffSecs, wdCfg.MaxBackoffSecs)
 	nowTS := fleet.NewTimestamp(now)
-	nextTS := fleet.NewTimestamp(now.Add(time.Duration(backoffSecs) * time.Second))
+	nextTS := fleet.NewTimestamp(now.Add(fleet.SafeSecondsDuration(backoffSecs)))
 	lastOK := prev.LastOKAt
 	if lastOK == nil {
 		s := startedAt
@@ -565,7 +565,7 @@ func runBinaryChecks(pathEnv string) []DoctorCheck {
 			Detail: detail,
 		})
 	}
-	const hallpassPath = "/opt/hallpass/bin/hallpass"
+	const hallpassPath = "/opt/hallpass/bin/hallpass" //nolint:gosec // G101: executable path, not a credential
 	hpOK := isRegularFile(hallpassPath)
 	hpDetail := "not installed (optional)"
 	if hpOK {

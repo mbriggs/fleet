@@ -4,6 +4,7 @@ package ipc
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"os"
 
@@ -29,7 +30,11 @@ func verifyPeerUID(conn net.Conn, socketPath string) error {
 	if sysErr != nil || cred == nil {
 		return fmt.Errorf("reading daemon socket peer credentials: %w", sysErr)
 	}
-	expectedUID := uint32(os.Geteuid())
+	euid := os.Geteuid()
+	if euid < 0 || uint64(euid) > math.MaxUint32 {
+		return fmt.Errorf("invalid effective uid %d", euid)
+	}
+	expectedUID := uint32(euid)
 	if cred.Uid != expectedUID {
 		return fmt.Errorf("refusing to communicate with daemon socket %s owned by uid %d (expected %d)", socketPath, cred.Uid, expectedUID)
 	}

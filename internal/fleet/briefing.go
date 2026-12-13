@@ -362,6 +362,8 @@ func ConversationLines(events []SessionEvent) []string {
 			out = append(out, "agent ran "+toolOneLiner(ev.Event.Name, ev.Event.Input))
 		case EventMemory:
 			out = append(out, "agent saved to memory: "+sanitizeInlineTurn(ev.Event.Text, 300))
+		default:
+			// Non-conversational events are omitted from compact briefing transcripts.
 		}
 	}
 	return out
@@ -428,6 +430,8 @@ func LastLineOf(events []SessionEvent) *LastLine {
 			if ll := makeLastLine(SpeakerYou, ev.Event.Answer, ev.CreatedAt); ll != nil {
 				return ll
 			}
+		default:
+			// Continue searching for a primary spoken event.
 		}
 	}
 	for i := len(events) - 1; i >= 0; i-- {
@@ -443,6 +447,8 @@ func LastLineOf(events []SessionEvent) *LastLine {
 					return ll
 				}
 			}
+		default:
+			// Other event kinds do not provide fallback diagnostic output.
 		}
 	}
 	return nil
