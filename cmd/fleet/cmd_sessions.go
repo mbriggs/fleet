@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -238,17 +239,48 @@ func newRateCmd(client *ipc.Client) *cobra.Command {
 	return cmd
 }
 
+type bodySource uint8
+
+const (
+	bodyFromArg bodySource = iota
+	bodyFromStdin
+)
+
+func resolveBodyInput(args []string, source bodySource, r io.Reader, label string) (string, error) {
+	if source == bodyFromStdin {
+		if len(args) > 0 {
+			return "", fmt.Errorf("pass either --stdin or a positional %s argument, not both", label)
+		}
+		return readTextFrom(r, label, 64*1024)
+	}
+	if len(args) == 0 {
+		return "", fmt.Errorf("pass a %s argument or --stdin", label)
+	}
+	if strings.TrimSpace(args[0]) == "" {
+		return "", fmt.Errorf("%s cannot be empty", label)
+	}
+	return args[0], nil
+}
+
 func newAskCmd(client *ipc.Client) *cobra.Command {
 	var options []string
 	var waitSecs uint64
-	var asJSON bool
+	var asJSON, useStdin bool
 	cmd := &cobra.Command{
-		Use:   "ask <question>",
+		Use:   "ask [question]",
 		Short: "Ask the human a question (scoped inside a running session; exits 75 when parked)",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			source := bodyFromArg
+			if useStdin {
+				source = bodyFromStdin
+			}
+			body, err := resolveBodyInput(args, source, cmd.InOrStdin(), "question")
+			if err != nil {
+				return err
+			}
 			req := api.AskRequest{
-				Body:    args[0],
+				Body:    body,
 				Options: options,
 			}
 			if cmd.Flags().Changed("wait-secs") {
@@ -274,6 +306,7 @@ func newAskCmd(client *ipc.Client) *cobra.Command {
 	}
 	cmd.Flags().StringArrayVar(&options, "option", nil, "Answer option (repeatable)")
 	cmd.Flags().Uint64Var(&waitSecs, "wait-secs", 0, "Inline wait grace window in seconds")
+	cmd.Flags().BoolVar(&useStdin, "stdin", false, "Read question body from stdin")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	return cmd
 }
@@ -309,12 +342,21 @@ func renderAskResponse(resp fleet.AskOutcome, format outputFormat) (int, error) 
 
 func newNotifyCmd(client *ipc.Client) *cobra.Command {
 	var agent string
+	var useStdin bool
 	cmd := &cobra.Command{
-		Use:   "notify <body>",
+		Use:   "notify [body]",
 		Short: "Send a fire-and-forget notification",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			req := api.NotifyRequest{Body: args[0]}
+			source := bodyFromArg
+			if useStdin {
+				source = bodyFromStdin
+			}
+			body, err := resolveBodyInput(args, source, cmd.InOrStdin(), "notification body")
+			if err != nil {
+				return err
+			}
+			req := api.NotifyRequest{Body: body}
 			if agent != "" {
 				aid, err := fleet.ParseAgentID(agent)
 				if err != nil {
@@ -327,6 +369,7 @@ func newNotifyCmd(client *ipc.Client) *cobra.Command {
 		},
 	}
 	bindAgentAndJobFlag(cmd, &agent, "Associate notification with agent")
+	cmd.Flags().BoolVar(&useStdin, "stdin", false, "Read notification body from stdin")
 	return cmd
 }
 

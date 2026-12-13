@@ -101,7 +101,7 @@ func (d *Daemon) handlePipelineError(ctx context.Context, sid fleet.SessionID, a
 		Status:    status,
 	})
 	d.applyCircuitOutcome(ctx, sid, aid, snap, status, &errStr)
-	d.dispatchCompletionNotification(ctx, sid, aid, snap.Notify, status, nil, &errStr)
+	d.dispatchCompletionNotification(ctx, sid, aid, snap.RoutineID, snap.Notify, status, nil, &errStr)
 	return status
 }
 
@@ -503,7 +503,7 @@ func (d *Daemon) runHarnessAndFinalize(
 		Status:    status,
 	})
 	d.applyCircuitOutcome(ctx, sessionID, agentID, snap, status, errMsg)
-	d.dispatchCompletionNotification(ctx, sessionID, agentID, snap.Notify, status, agg.Summary, errMsg)
+	d.dispatchCompletionNotification(ctx, sessionID, agentID, snap.RoutineID, snap.Notify, status, agg.Summary, errMsg)
 	return status, nil
 }
 
@@ -512,20 +512,12 @@ func (d *Daemon) applyCircuitOutcome(ctx context.Context, sid fleet.SessionID, a
 	if err != nil || !res.NewlyTripped {
 		return
 	}
-	target := string(aid)
+	target := formatNotificationTarget(aid, snap.RoutineID)
 	kind := "Agent"
 	if snap.RoutineID != nil {
-		target = fmt.Sprintf("%s:%s", aid, *snap.RoutineID)
 		kind = "Routine"
 	}
-	latestErr := "unknown"
-	if errMsg != nil {
-		latestErr = *errMsg
-	}
-	msg := fmt.Sprintf(
-		"Circuit breaker tripped for '%s' after %d consecutive failures (latest: %s). %s auto-paused until unpaused.",
-		target, res.Runtime.ScheduleState.ConsecutiveFailures, latestErr, kind,
-	)
+	msg := formatCircuitTrippedNotification(target, kind, res.Runtime.ScheduleState.ConsecutiveFailures, errMsg)
 	sidCopy := sid
 	aidCopy := aid
 	_, _ = d.sendNotificationInternal(ctx, &sidCopy, &aidCopy, fleet.NotifySourceDaemon, msg)

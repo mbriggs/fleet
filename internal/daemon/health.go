@@ -486,7 +486,7 @@ func (d *Daemon) handleOpsWatchdogHealthy(ctx context.Context, existing *fleet.O
 	}); err != nil {
 		return false, err
 	}
-	msg := fmt.Sprintf("Watchdog: '%s' recovered and checked in.", opsID)
+	msg := fmt.Sprintf("Watchdog: `%s` recovered and checked in.", opsID)
 	aid := opsID
 	_, _ = d.sendNotificationInternal(ctx, nil, &aid, fleet.NotifySourceWatchdog, msg)
 	return true, nil
@@ -529,7 +529,7 @@ func (d *Daemon) handleOpsWatchdogAlert(
 		return false, err
 	}
 	mins := (backoffSecs + 59) / 60
-	msg := fmt.Sprintf("Watchdog alert #%d: %s. Next reminder in %dm unless '%s' checks in.", nextCount, reason, mins, opsID)
+	msg := fmt.Sprintf("**Watchdog alert #%d**\n\n%s\n\nNext reminder in %dm unless `%s` checks in.", nextCount, reason, mins, opsID)
 	aid := opsID
 	_, _ = d.sendNotificationInternal(ctx, nil, &aid, fleet.NotifySourceWatchdog, msg)
 	return true, nil

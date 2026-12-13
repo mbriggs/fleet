@@ -64,7 +64,7 @@ export function renderInlineMd(raw) {
 export function renderMarkdown(text, { embedCharts = true, sourcePath = '' } = {}) {
   const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
   const out = [];
-  let inCode = false, codeLang = '', codeBuf = [];
+  let inCode = false, codeFence = '', codeLang = '', codeBuf = [];
   let listType = null; // 'ul' | 'ol' | null
   let tableBuf = [];
 
@@ -84,14 +84,18 @@ export function renderMarkdown(text, { embedCharts = true, sourcePath = '' } = {
 
   for (const line of lines) {
     const t = line.trim();
-    if (!inCode && t.startsWith('```')) {
-      closeList(); flushTable();
-      inCode = true;
-      codeLang = t.slice(3).trim();
-      codeBuf = [];
-      continue;
+    if (!inCode) {
+      const fm = t.match(/^(`{3,})(.*)$/);
+      if (fm) {
+        closeList(); flushTable();
+        inCode = true;
+        codeFence = fm[1];
+        codeLang = fm[2].trim();
+        codeBuf = [];
+        continue;
+      }
     }
-    if (inCode && t === '```') {
+    if (inCode && t === codeFence) {
       if (embedCharts && (codeLang === 'metric' || codeLang.startsWith('metric '))) {
         const meta = parseMetricHeader(codeLang.slice(6).trim(), sourcePath || 'Metric');
         const points = codeBuf.map(parseMetricPoint).filter(Boolean);
@@ -104,7 +108,7 @@ export function renderMarkdown(text, { embedCharts = true, sourcePath = '' } = {
         const codeText = codeBuf.join('\n');
         out.push(`<div class="code-wrap"><button class="btn-dark code-copy" type="button" data-copy-code="${esc(codeText)}">Copy</button><pre><code>${esc(codeText)}</code></pre></div>`);
       }
-      inCode = false; codeLang = ''; codeBuf = [];
+      inCode = false; codeFence = ''; codeLang = ''; codeBuf = [];
       continue;
     }
     if (inCode) { codeBuf.push(line); continue; }

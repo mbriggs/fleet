@@ -119,9 +119,18 @@ func TestFormatNotificationsQuestionsSplittingAndStrip(t *testing.T) {
 	t.Parallel()
 	gs, _ := fleet.ParseAgentID("gs")
 
-	if got, want := FormatNotificationHTML(&gs, "Finished with status `completed`.\nAll green."),
-		"<b>[gs]</b> Finished with status <code>completed</code>.\nAll green."; got != want {
-		t.Fatalf("inline notification mismatch:\ngot:  %q\nwant: %q", got, want)
+	if got, want := FormatNotificationHTML(&gs, "Deploy #529 finished (`completed`)."),
+		"<b>[gs]</b> Deploy #529 finished (<code>completed</code>)."; got != want {
+		t.Fatalf("short inline notification mismatch:\ngot:  %q\nwant: %q", got, want)
+	}
+	if got, want := FormatNotificationHTML(&gs, "**gs:infra failed**\n\nworkspace error\n\n```\npnpm: command not found\n```"),
+		"<b>[gs]</b>\n<b>gs:infra failed</b>\n\nworkspace error\n\n<pre>pnpm: command not found</pre>"; got != want {
+		t.Fatalf("multiline notification mismatch:\ngot:  %q\nwant: %q", got, want)
+	}
+	longSingleLine := strings.Repeat("word ", 25) + "end."
+	if got, want := FormatNotificationHTML(&gs, longSingleLine),
+		"<b>[gs]</b>\n"+longSingleLine; got != want {
+		t.Fatalf("long single-line notification mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 	if got, want := FormatNotificationHTML(&gs, "# Weekly Report\n- Item 1"),
 		"<b>[gs]</b>\n<b>Weekly Report</b>\n• Item 1"; got != want {

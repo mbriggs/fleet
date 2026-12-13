@@ -485,7 +485,11 @@ func optStr(s string) *string {
 }
 
 func readStdinText(label string, limit int64) (string, error) {
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, limit))
+	return readTextFrom(os.Stdin, label, limit)
+}
+
+func readTextFrom(r io.Reader, label string, limit int64) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit))
 	if err != nil {
 		return "", fmt.Errorf("reading %s from stdin: %w", label, err)
 	}

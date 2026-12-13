@@ -526,3 +526,90 @@ func TestDaemonOneShotsDoctorPruneEnvAndReapOrphan(t *testing.T) {
 		t.Fatal("ReapOrphanedPGID did not terminate verified orphan PGID")
 	}
 }
+
+func TestDaemonNotificationFormatters(t *testing.T) {
+	t.Parallel()
+	gs, _ := fleet.ParseAgentID("gs")
+	infra, _ := fleet.ParseRoutineID("infra")
+
+	if got := formatNotificationTarget(gs, nil); got != "gs" {
+		t.Fatalf("target without routine = %q", got)
+	}
+	if got := formatNotificationTarget(gs, &infra); got != "gs:infra" {
+		t.Fatalf("target with routine = %q", got)
+	}
+
+	if got := failureStatusVerb(fleet.StatusTimedOut); got != "timed out" {
+		t.Fatalf("timed out verb = %q", got)
+	}
+	if got := failureStatusVerb(fleet.StatusInterrupted); got != "interrupted" {
+		t.Fatalf("interrupted verb = %q", got)
+	}
+	if got := failureStatusVerb(fleet.StatusCancelled); got != "cancelled" {
+		t.Fatalf("cancelled verb = %q", got)
+	}
+	if got := failureStatusVerb(fleet.StatusFailed); got != "failed" {
+		t.Fatalf("failed verb = %q", got)
+	}
+
+	// Workspace failure with multiline stderr separates headline and fenced stderr block.
+	worktreeErr := "workspace error: bin/worktree next fleet-gs-0bfed3d1 failed (exit 1): " +
+		"/Users/matt/src/gs/.claude/worktrees/fleet-gs-0bfed3d1/bin/worktree.lane: line 103: pnpm: command not found\n" +
+		"bin/worktree: lane_provision 0 failed (exit 127); worktree.env not written"
+	gotFail := formatFailureNotification("gs:infra", fleet.StatusFailed, &worktreeErr)
+	wantFail := "**gs:infra failed**\n\n" +
+		"workspace error: bin/worktree next fleet-gs-0bfed3d1 failed (exit 1)\n\n" +
+		"```\n/Users/matt/src/gs/.claude/worktrees/fleet-gs-0bfed3d1/bin/worktree.lane: line 103: pnpm: command not found\n" +
+		"bin/worktree: lane_provision 0 failed (exit 127); worktree.env not written\n```"
+	if gotFail != wantFail {
+		t.Fatalf("formatFailureNotification mismatch:\ngot:\n%s\n\nwant:\n%s", gotFail, wantFail)
+	}
+
+	// Single-line guardrail error stays concise with no code fence.
+	guardrailErr := "session exceeded max_turns guardrail (31 > 30)"
+	if got := formatFailureNotification("gs:infra", fleet.StatusFailed, &guardrailErr); got != "**gs:infra failed**\n\nsession exceeded max_turns guardrail (31 > 30)" {
+		t.Fatalf("guardrail failure = %q", got)
+	}
+	if got := formatFailureNotification("gs", fleet.StatusTimedOut, nil); got != "**gs timed out**\n\nunknown failure" {
+		t.Fatalf("nil err failure = %q", got)
+	}
+
+	// Edge cases in splitErrorSummaryAndOutput and formatCodeFence.
+	if s, raw := splitErrorSummaryAndOutput("post_check failed (exit 2):   "); s != "post_check failed (exit 2)" || raw != "" {
+		t.Fatalf("empty exit tail = %q, %q", s, raw)
+	}
+	if s, raw := splitErrorSummaryAndOutput("first line\n   "); s != "first line" || raw != "" {
+		t.Fatalf("blank second line = %q, %q", s, raw)
+	}
+	if s, raw := splitErrorSummaryAndOutput("short summary\nline 2\nline 3"); s != "short summary" || raw != "line 2\nline 3" {
+		t.Fatalf("short multiline = %q, %q", s, raw)
+	}
+	longFirst := strings.Repeat("x", 150) + "\nsecond line"
+	if s, raw := splitErrorSummaryAndOutput(longFirst); s != "" || raw != longFirst {
+		t.Fatalf("long first line = %q, %q", s, raw)
+	}
+	if fenced := formatCodeFence("contains ``` triple"); !strings.HasPrefix(fenced, "````\n") || !strings.HasSuffix(fenced, "\n````") {
+		t.Fatalf("backtick collision fence = %q", fenced)
+	}
+
+	// Completion notifications (success with summary, success without summary, failure delegation).
+	sum := "All 35 prod alarms OK."
+	if got := formatCompletionNotification("gs:infra", fleet.StatusCompleted, &sum, nil); got != "**gs:infra completed**\n\nAll 35 prod alarms OK." {
+		t.Fatalf("completed with summary = %q", got)
+	}
+	if got := formatCompletionNotification("gs:infra", fleet.StatusCompleted, nil, nil); got != "**gs:infra completed**" {
+		t.Fatalf("completed without summary = %q", got)
+	}
+	if got := formatCompletionNotification("gs:infra", fleet.StatusFailed, nil, &guardrailErr); !strings.HasPrefix(got, "**gs:infra failed**") {
+		t.Fatalf("completed failure delegation = %q", got)
+	}
+
+	// Circuit breaker notification keeps cause readable and fences raw stderr.
+	gotTrip := formatCircuitTrippedNotification("gs:infra", "Routine", 3, &worktreeErr)
+	if !strings.Contains(gotTrip, "**gs:infra paused (circuit breaker)**") ||
+		!strings.Contains(gotTrip, "Routine auto-paused after 3 consecutive failures.") ||
+		!strings.Contains(gotTrip, "Latest error: workspace error: bin/worktree next fleet-gs-0bfed3d1 failed (exit 1)") ||
+		!strings.Contains(gotTrip, "```\n/Users/matt/src/gs/") {
+		t.Fatalf("unexpected circuit breaker notification:\n%s", gotTrip)
+	}
+}

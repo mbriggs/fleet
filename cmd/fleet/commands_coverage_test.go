@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/mbriggs/fleet/internal/api"
 	"github.com/mbriggs/fleet/internal/fleet"
@@ -104,6 +106,11 @@ func TestBuildTelegramClientAndInstallFileOps(t *testing.T) {
 }
 
 func TestE2ECLIStatusDoctorRoutinesSecretsAndAttachErrors(t *testing.T) {
+	fakeHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(fakeHome, ".claude", "skills"), 0o755); err != nil {
+		t.Fatalf("MkdirAll fake skills dir: %v", err)
+	}
+	t.Setenv("HOME", fakeHome)
 	h := startLiveTestHarness(t)
 
 	runOK := func(args ...string) {
@@ -113,6 +120,9 @@ func TestE2ECLIStatusDoctorRoutinesSecretsAndAttachErrors(t *testing.T) {
 			t.Fatalf("fleet %v failed: code=%d err=%v", args, code, err)
 		}
 	}
+
+	// Sync embedded skills into the isolated HOME before running doctor.
+	runOK("skills")
 
 	// Status human & JSON, doctor human/verbose/json.
 	runOK("status")
@@ -189,5 +199,49 @@ func TestE2ECLIStatusDoctorRoutinesSecretsAndAttachErrors(t *testing.T) {
 	}
 	if code, err := executeArgs([]string{"attach", sessList[0].ID.String()}, h.paths); err == nil || code == 0 || !strings.Contains(err.Error(), "native") {
 		t.Fatalf("expected missing native session ID error from attach, got code=%d err=%v", code, err)
+	}
+
+	// Notify with --stdin preserves multiline Markdown and backticks verbatim.
+	mdBody := "**gs:infra failed**\n\n- **Cause:** missing `pnpm` on `PATH`.\n- **Fix:** add mise shims."
+	notifyCmd := newRootCommand(h.paths)
+	notifyCmd.SetIn(strings.NewReader(mdBody + "\n"))
+	notifyCmd.SetArgs([]string{"notify", "--agent", "ops", "--stdin"})
+	if err := notifyCmd.Execute(); err != nil {
+		t.Fatalf("notify --stdin: %v", err)
+	}
+	opsID, _ := fleet.ParseAgentID("ops")
+	notifs, err := h.daemon.ListNotifications(context.Background(), fleet.OperatorCaller(), &opsID, nil, 10)
+	if err != nil || len(notifs) == 0 || notifs[0].Body != mdBody {
+		t.Fatalf("expected persisted stdin notification %q, got %+v (err=%v)", mdBody, notifs, err)
+	}
+	if code, err := executeArgs([]string{"ask", "--stdin", "duplicate arg"}, h.paths); err == nil || code == 0 {
+		t.Fatal("expected error when ask receives both --stdin and positional arg")
+	}
+}
+
+func TestResolveBodyInput(t *testing.T) {
+	t.Parallel()
+	got, err := resolveBodyInput([]string{"hello"}, bodyFromArg, strings.NewReader(""), "notification body")
+	if err != nil || got != "hello" {
+		t.Fatalf("arg input = %q, %v", got, err)
+	}
+	if _, err := resolveBodyInput(nil, bodyFromArg, strings.NewReader(""), "notification body"); err == nil {
+		t.Fatal("expected error when neither arg nor --stdin provided")
+	}
+	if _, err := resolveBodyInput([]string{"   "}, bodyFromArg, strings.NewReader(""), "notification body"); err == nil {
+		t.Fatal("expected error for blank positional arg")
+	}
+	got, err = resolveBodyInput(nil, bodyFromStdin, strings.NewReader("**Title**\n\n- `cmd`\n"), "question")
+	if err != nil || !strings.Contains(got, "`cmd`") {
+		t.Fatalf("stdin input = %q, %v", got, err)
+	}
+	if _, err := resolveBodyInput([]string{"both"}, bodyFromStdin, strings.NewReader("text"), "question"); err == nil {
+		t.Fatal("expected error when both --stdin and positional arg provided")
+	}
+	if _, err := resolveBodyInput(nil, bodyFromStdin, strings.NewReader(" \n\t "), "question"); err == nil {
+		t.Fatal("expected error for whitespace-only stdin")
+	}
+	if _, err := resolveBodyInput(nil, bodyFromStdin, iotest.ErrReader(errors.New("boom")), "question"); err == nil {
+		t.Fatal("expected error on stdin read failure")
 	}
 }
