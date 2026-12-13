@@ -203,3 +203,151 @@ func TestParseLaneDirAndGitLaneLifecycle(t *testing.T) {
 		t.Fatal("expected error resuming missing non-lane workdir")
 	}
 }
+
+func setupWorktreeLifecycleRepo(t *testing.T, scriptBody string) string {
+	t.Helper()
+	tmp := t.TempDir()
+	primaryRepo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(filepath.Join(primaryRepo, "bin"), 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	runGitCmd(t, primaryRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(primaryRepo, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGitCmd(t, primaryRepo, "add", "README.md")
+	runGitCmd(t, primaryRepo, "commit", "-m", "initial")
+
+	scriptPath := filepath.Join(primaryRepo, "bin", "worktree")
+	if err := os.WriteFile(scriptPath, []byte(scriptBody), 0o700); err != nil {
+		t.Fatalf("write worktree script: %v", err)
+	}
+	return primaryRepo
+}
+
+func TestFailedProvisionCleansUpPartialLaneAndPreservesPreexisting(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Simulates real bin/worktree: next creates .claude/worktrees/<branch> and registers lane 0
+	// before failing in lane_provision; teardown requires --discard when untracked files exist.
+	script := `#!/bin/sh
+set -eu
+top=$(cd "$(dirname "$0")/.." && pwd -P)
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+  next)
+    branch="${1:?}"
+    wt="$top/.claude/worktrees/$branch"
+    if git -C "$top" show-ref -q --verify "refs/heads/$branch"; then
+      echo "bin/worktree: a branch $branch exists already" >&2
+      exit 1
+    fi
+    if [ -e "$wt" ]; then
+      echo "bin/worktree: $wt exists already" >&2
+      exit 1
+    fi
+    mkdir -p "$top/.claude/worktrees" "$top/tmp/worktrees"
+    git -C "$top" worktree add -q -b "$branch" "$wt" main
+    printf '%s\n' "$wt" > "$top/tmp/worktrees/0"
+    printf 'secret\n' > "$wt/untracked-provision-artifact"
+    if [ "$branch" = "fleet-gs-busy" ] && [ ! -f "$top/tmp/busy-once" ]; then
+      : > "$top/tmp/busy-once"
+      echo "bin/worktree: $wt exists, but setting up its lane failed (exit 75; above). Fix the cause, then run bin/worktree setup there." >&2
+      exit 1
+    fi
+    if [ "$branch" = "fleet-gs-busy" ]; then
+      gitdir=$(sed 's/^gitdir: //' "$wt/.git")
+      printf 'PORT=3100\n' > "$wt/worktree.env"
+      printf 'PORT=3100\n' > "$gitdir/worktree.env"
+      printf '%s\n' "$wt"
+      exit 0
+    fi
+    echo "LLVM ERROR: IO failure on output stream: No space left on device" >&2
+    echo "bin/worktree: lane_provision 0 failed (exit 1); worktree.env not written" >&2
+    echo "bin/worktree: $wt exists, but setting up its lane failed (exit 1; above)." >&2
+    exit 1
+    ;;
+  teardown)
+    branch="${1:?}"
+    discard="${2:-}"
+    wt="$top/.claude/worktrees/$branch"
+    if [ "$discard" != "--discard" ] && [ -n "$(git -C "$wt" status --porcelain)" ]; then
+      echo "bin/worktree: $wt has uncommitted changes" >&2
+      exit 1
+    fi
+    git -C "$top" worktree remove --force "$wt"
+    git -C "$top" branch -q -D "$branch"
+    rm -f "$top/tmp/worktrees/0"
+    ;;
+esac
+`
+	primaryRepo := setupWorktreeLifecycleRepo(t, script)
+	mgr := NewManager()
+	mgr.retryInterval = 20 * time.Millisecond
+
+	// 1. Failed lane_provision returns the original error and removes the leaked worktree, branch, and lane slot.
+	_, err := mgr.Acquire(ctx, AcquireRequest{
+		Repo:            &primaryRepo,
+		FallbackWorkdir: primaryRepo,
+		Policy:          fleet.WorkspaceLane,
+		Delivery:        fleet.DeliveryPR,
+		BranchName:      "fleet-gs-failed",
+		LaneWaitTimeout: 2 * time.Second,
+	})
+	if err == nil || !fleet.IsKind(err, fleet.ErrWorkspace) || !strings.Contains(err.Error(), "No space left on device") {
+		t.Fatalf("expected original workspace error, got %v", err)
+	}
+	leakedDir := filepath.Join(primaryRepo, ".claude", "worktrees", "fleet-gs-failed")
+	if _, statErr := os.Stat(leakedDir); !os.IsNotExist(statErr) {
+		t.Fatalf("partial worktree %s was not cleaned up (statErr=%v)", leakedDir, statErr)
+	}
+	if _, ok, _ := runGit(ctx, primaryRepo, nil, "show-ref", "--verify", "--quiet", "refs/heads/fleet-gs-failed"); ok {
+		t.Fatal("partial branch fleet-gs-failed was not deleted")
+	}
+	if _, statErr := os.Stat(filepath.Join(primaryRepo, "tmp", "worktrees", "0")); !os.IsNotExist(statErr) {
+		t.Fatalf("lane registry entry 0 was not dropped (statErr=%v)", statErr)
+	}
+
+	// 2. Pre-existing worktree/branch collision must NEVER be torn down.
+	existingDir := filepath.Join(primaryRepo, ".claude", "worktrees", "existing-lane")
+	if err := os.MkdirAll(filepath.Dir(existingDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, primaryRepo, "worktree", "add", "-q", "-b", "existing-lane", existingDir, "main")
+	sentinel := filepath.Join(existingDir, "keep-me.txt")
+	if err := os.WriteFile(sentinel, []byte("user work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Acquire(ctx, AcquireRequest{
+		Repo:            &primaryRepo,
+		FallbackWorkdir: primaryRepo,
+		Policy:          fleet.WorkspaceLane,
+		Delivery:        fleet.DeliveryPR,
+		BranchName:      "existing-lane",
+		LaneWaitTimeout: 2 * time.Second,
+	}); !fleet.IsKind(err, fleet.ErrWorkspace) {
+		t.Fatalf("expected workspace error on existing branch collision, got %v", err)
+	}
+	if data, readErr := os.ReadFile(sentinel); readErr != nil || string(data) != "user work\n" {
+		t.Fatalf("pre-existing worktree was damaged or removed: data=%q err=%v", string(data), readErr)
+	}
+
+	// 3. Wrapped exit 75 (all lanes busy) cleans up the attempt-1 worktree and succeeds on retry.
+	lease, err := mgr.Acquire(ctx, AcquireRequest{
+		Repo:            &primaryRepo,
+		FallbackWorkdir: primaryRepo,
+		Policy:          fleet.WorkspaceLane,
+		Delivery:        fleet.DeliveryPR,
+		BranchName:      "fleet-gs-busy",
+		LaneWaitTimeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("expected retry after wrapped exit 75 to succeed, got %v", err)
+	}
+	defer lease.Release()
+	if lease.Env["PORT"] != "3100" {
+		t.Fatalf("unexpected retry lane env: %+v", lease.Env)
+	}
+}

@@ -22,10 +22,18 @@ import (
 )
 
 const (
-	maxWorktreeEnvBytes   = 64 * 1024
-	gitTimeout            = 30 * time.Second
-	worktreeScriptTimeout = 120 * time.Second
-	laneRetryInterval     = 5 * time.Second
+	maxWorktreeEnvBytes      = 64 * 1024
+	gitTimeout               = 30 * time.Second
+	worktreeScriptTimeout    = 120 * time.Second
+	failedLaneCleanupTimeout = 30 * time.Second
+	laneRetryInterval        = 5 * time.Second
+)
+
+type teardownMode uint8
+
+const (
+	teardownSafe teardownMode = iota
+	teardownDiscard
 )
 
 // Lease is an active workspace lease held by a running session.
@@ -79,12 +87,20 @@ type repoLockEntry struct {
 
 // Manager manages per-repo Main locks (with automatic eviction) and bin/worktree lanes.
 type Manager struct {
-	mu        sync.Mutex
-	repoLocks map[string]*repoLockEntry
+	mu            sync.Mutex
+	repoLocks     map[string]*repoLockEntry
+	retryInterval time.Duration
 }
 
 func NewManager() *Manager {
 	return &Manager{repoLocks: map[string]*repoLockEntry{}}
+}
+
+func (m *Manager) laneRetryInterval() time.Duration {
+	if m.retryInterval > 0 {
+		return m.retryInterval
+	}
+	return laneRetryInterval
 }
 
 func (m *Manager) lockRepo(ctx context.Context, repo string) (func(), error) {
@@ -167,7 +183,7 @@ func (m *Manager) Acquire(ctx context.Context, req AcquireRequest) (*Lease, erro
 		if worktreeSupport != fleet.WorktreeAvailable {
 			return nil, fleet.WorkspaceErr(fmt.Sprintf("agent requests workspace=lane but %s/bin/worktree does not exist", repoPath))
 		}
-		laneDir, laneEnv, err := provisionLaneWithWait(ctx, repoPath, req.BranchName, req.DaemonPath, req.LaneWaitTimeout)
+		laneDir, laneEnv, err := m.provisionLaneWithWait(ctx, repoPath, req.BranchName, req.DaemonPath, req.LaneWaitTimeout)
 		if err != nil {
 			return nil, err
 		}
@@ -192,7 +208,7 @@ func (m *Manager) Resume(ctx context.Context, req ResumeRequest) (*Lease, error)
 			if req.LaneBranch != nil && strings.TrimSpace(*req.LaneBranch) != "" {
 				branch = *req.LaneBranch
 			}
-			laneDir, laneEnv, err := provisionLaneWithWait(ctx, *req.PrimaryRepo, branch, req.DaemonPath, req.LaneWaitTimeout)
+			laneDir, laneEnv, err := m.provisionLaneWithWait(ctx, *req.PrimaryRepo, branch, req.DaemonPath, req.LaneWaitTimeout)
 			if err != nil {
 				return nil, err
 			}
@@ -252,7 +268,7 @@ func (m *Manager) TeardownLaneIfUnchanged(ctx context.Context, primaryRepo, lane
 	if err != nil || !unchanged {
 		return false, err
 	}
-	if err := teardownLane(ctx, primaryRepo, branchName, daemonPath); err != nil {
+	if err := teardownLane(ctx, primaryRepo, branchName, daemonPath, teardownSafe); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -363,7 +379,7 @@ func buildCleanSubprocess(ctx context.Context, program, workdir string, daemonPa
 	return cmd
 }
 
-func provisionLaneWithWait(ctx context.Context, primaryRepo, branchName string, daemonPath *string, maxWait time.Duration) (string, map[string]string, error) {
+func (m *Manager) provisionLaneWithWait(ctx context.Context, primaryRepo, branchName string, daemonPath *string, maxWait time.Duration) (string, map[string]string, error) {
 	deadline := time.Now().Add(maxWait)
 	for {
 		if ctx.Err() != nil {
@@ -379,7 +395,7 @@ func provisionLaneWithWait(ctx context.Context, primaryRepo, branchName string, 
 		if time.Now().After(deadline) {
 			return "", nil, fleet.WorkspaceErr(fmt.Sprintf("timed out waiting for a free worktree lane in %s: %s", primaryRepo, busyDetail))
 		}
-		timer := time.NewTimer(laneRetryInterval)
+		timer := time.NewTimer(m.laneRetryInterval())
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
@@ -389,11 +405,62 @@ func provisionLaneWithWait(ctx context.Context, primaryRepo, branchName string, 
 	}
 }
 
+func isLaneBusyExit(code int, stderr string) bool {
+	return code == 75 || strings.Contains(stderr, "setting up its lane failed (exit 75;")
+}
+
+func branchOrWorktreeExists(ctx context.Context, primaryRepo, branchName string, daemonPath *string) bool {
+	if _, err := os.Lstat(filepath.Join(primaryRepo, ".claude", "worktrees", filepath.Base(branchName))); err == nil {
+		return true
+	}
+	_, ok, err := runGit(ctx, primaryRepo, daemonPath, "show-ref", "--verify", "--quiet", "refs/heads/"+branchName)
+	return err == nil && ok
+}
+
+func failedLaneTeardownTarget(primaryRepo, branchName string) string {
+	if strings.Contains(branchName, "/") {
+		wtPath := filepath.Join(primaryRepo, ".claude", "worktrees", filepath.Base(branchName))
+		if _, err := os.Lstat(wtPath); err == nil {
+			return wtPath
+		}
+	}
+	return branchName
+}
+
+func cleanupFailedLane(primaryRepo, branchName string, daemonPath *string) {
+	cleanCtx, cancel := context.WithTimeout(context.Background(), failedLaneCleanupTimeout)
+	defer cancel()
+	if !branchOrWorktreeExists(cleanCtx, primaryRepo, branchName, daemonPath) {
+		return
+	}
+	target := failedLaneTeardownTarget(primaryRepo, branchName)
+	if err := teardownLane(cleanCtx, primaryRepo, target, daemonPath, teardownDiscard); err != nil {
+		slog.Warn("failed to clean up partially provisioned worktree lane",
+			"repo", primaryRepo,
+			"branch", branchName,
+			"error", err,
+		)
+		return
+	}
+	slog.Info("cleaned up partially provisioned worktree lane",
+		"repo", primaryRepo,
+		"branch", branchName,
+	)
+}
+
 func tryProvisionLane(ctx context.Context, primaryRepo, branchName string, daemonPath *string) (dir string, env map[string]string, busyDetail string, err error) {
 	script := filepath.Join(primaryRepo, "bin", "worktree")
 	if err := verifyWorktreeScript(script); err != nil {
 		return "", nil, "", err
 	}
+	existedBefore := branchOrWorktreeExists(ctx, primaryRepo, branchName, daemonPath)
+	provisioned := false
+	defer func() {
+		if !provisioned && !existedBefore {
+			cleanupFailedLane(primaryRepo, branchName, daemonPath)
+		}
+	}()
+
 	tctx, cancel := context.WithTimeout(ctx, worktreeScriptTimeout)
 	defer cancel()
 
@@ -413,7 +480,7 @@ func tryProvisionLane(ctx context.Context, primaryRepo, branchName string, daemo
 		if errors.As(runErr, &exitErr) {
 			code := exitErr.ExitCode()
 			detail := strings.TrimSpace(stderr.String())
-			if code == 75 {
+			if isLaneBusyExit(code, detail) {
 				if detail == "" {
 					detail = "all lanes busy"
 				}
@@ -432,6 +499,7 @@ func tryProvisionLane(ctx context.Context, primaryRepo, branchName string, daemo
 	if err != nil {
 		return "", nil, "", err
 	}
+	provisioned = true
 	return laneDir, loadedEnv, "", nil
 }
 
@@ -460,7 +528,7 @@ func parseLaneDir(stdout string) (string, error) {
 	return lanePath, nil
 }
 
-func teardownLane(ctx context.Context, primaryRepo, branchName string, daemonPath *string) error {
+func teardownLane(ctx context.Context, primaryRepo, branchName string, daemonPath *string, mode teardownMode) error {
 	script := filepath.Join(primaryRepo, "bin", "worktree")
 	if err := verifyWorktreeScript(script); err != nil {
 		return err
@@ -468,7 +536,13 @@ func teardownLane(ctx context.Context, primaryRepo, branchName string, daemonPat
 	tctx, cancel := context.WithTimeout(ctx, worktreeScriptTimeout)
 	defer cancel()
 
-	cmd := buildCleanSubprocess(tctx, script, primaryRepo, daemonPath, "teardown", branchName)
+	args := []string{"teardown", branchName}
+	switch mode {
+	case teardownSafe:
+	case teardownDiscard:
+		args = append(args, "--discard")
+	}
+	cmd := buildCleanSubprocess(tctx, script, primaryRepo, daemonPath, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()

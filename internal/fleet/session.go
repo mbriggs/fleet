@@ -231,6 +231,9 @@ func SnapshotFromRoutine(agent AgentDef, routine RoutineDef) ExecutionSnapshot {
 	}
 	if routine.Meta.Delivery != nil {
 		snap.Delivery = *routine.Meta.Delivery
+		if *routine.Meta.Delivery == DeliveryReport {
+			snap.WorkspacePolicy = WorkspaceReadonly
+		}
 	}
 	if routine.Meta.Notify != nil {
 		snap.Notify = *routine.Meta.Notify

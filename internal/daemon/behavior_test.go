@@ -613,3 +613,67 @@ func TestDaemonNotificationFormatters(t *testing.T) {
 		t.Fatalf("unexpected circuit breaker notification:\n%s", gotTrip)
 	}
 }
+
+func TestReportRoutineOnLaneAgentSkipsWorktreeProvision(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	paths := fleet.PathsFromRoot(filepath.Join(tmp, "home"), 0)
+
+	repoDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, "bin"), 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	markerPath := filepath.Join(tmp, "worktree-called")
+	wtScript := "#!/bin/sh\n: > " + markerPath + "\necho 'should not provision lane for report routine' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(repoDir, "bin", "worktree"), []byte(wtScript), 0o700); err != nil {
+		t.Fatalf("write bin/worktree: %v", err)
+	}
+
+	d, err := Boot(ctx, paths, fleet.DefaultConfig(), nil)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	defer d.Shutdown()
+
+	aid, _ := fleet.ParseAgentID("gs")
+	rid, _ := fleet.ParseRoutineID("infra")
+	scriptH := fleet.HarnessScript
+	if _, err := d.CreateAgent(fleet.OperatorCaller(), CreateAgentInput{
+		Name: aid, Template: fleet.TemplateWorkspace, Harness: &scriptH, Repo: &repoDir,
+	}); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	agentMD := "---\nname: gs\ndescription: GS\nharness: script\nrepo: " + repoDir + "\nworkspace: lane\ndelivery: pr\n---\necho \"FLEET_SUMMARY=agent\"\n"
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, agentMD); err != nil {
+		t.Fatalf("UpdateAgentSource: %v", err)
+	}
+	if _, err := d.CreateRoutine(fleet.OperatorCaller(), aid, CreateRoutineInput{
+		Name:     rid,
+		Template: fleet.RoutineTemplateInfraMonitor,
+	}); err != nil {
+		t.Fatalf("CreateRoutine: %v", err)
+	}
+	routineMD := "---\nname: infra\ndescription: Check AWS\ndelivery: report\noverlap: skip\nmissed_schedule: coalesce\nnotify: quiet\n---\necho \"FLEET_SUMMARY=infra ok\"\n"
+	if _, err := d.UpdateRoutineSource(fleet.OperatorCaller(), aid, rid, routineMD); err != nil {
+		t.Fatalf("UpdateRoutineSource: %v", err)
+	}
+
+	sess, err := d.TriggerRoutine(ctx, fleet.OperatorCaller(), aid, rid, fleet.TriggerManual, nil)
+	if err != nil {
+		t.Fatalf("TriggerRoutine: %v", err)
+	}
+	done, err := d.WaitForSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("WaitForSession: %v", err)
+	}
+	if done.Status != fleet.StatusCompleted {
+		t.Fatalf("report routine status = %s, err = %v", done.Status, done.Error)
+	}
+	if done.WorkspaceMode != fleet.ResolvedReadonly || done.Workdir != repoDir || done.LaneBranch != nil {
+		t.Fatalf("unexpected workspace state: mode=%s workdir=%s branch=%v", done.WorkspaceMode, done.Workdir, done.LaneBranch)
+	}
+	if _, statErr := os.Stat(markerPath); !os.IsNotExist(statErr) {
+		t.Fatalf("bin/worktree was invoked for a delivery:report routine")
+	}
+}
