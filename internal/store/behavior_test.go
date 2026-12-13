@@ -245,3 +245,97 @@ func TestApplyMigrationStepFromV3ToV6(t *testing.T) {
 	}
 	_ = raw.Close()
 }
+
+func TestNormalizeDaemonSearchPathMiseShims(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+
+	// resolveMiseDataDir precedence: MISE_DATA_DIR > XDG_DATA_HOME/mise > home/.local/share/mise.
+	if got := resolveMiseDataDir("/h", func(k string) (string, bool) {
+		if k == "MISE_DATA_DIR" {
+			return "/custom/mise", true
+		}
+		return "", false
+	}); got != "/custom/mise" {
+		t.Fatalf("MISE_DATA_DIR = %q", got)
+	}
+	if got := resolveMiseDataDir("/h", func(k string) (string, bool) {
+		if k == "XDG_DATA_HOME" {
+			return "/xdg/data", true
+		}
+		return "", false
+	}); got != "/xdg/data/mise" {
+		t.Fatalf("XDG_DATA_HOME = %q", got)
+	}
+	if got := resolveMiseDataDir("/h", func(string) (string, bool) { return "", false }); got != "/h/.local/share/mise" {
+		t.Fatalf("default mise data dir = %q", got)
+	}
+	if got := resolveMiseDataDir("", func(string) (string, bool) { return "", false }); got != "" {
+		t.Fatalf("empty home mise data dir = %q", got)
+	}
+
+	miseData := filepath.Join(tmp, "mise")
+	shims := filepath.Join(miseData, "shims")
+	nodeInst := filepath.Join(miseData, "installs", "node", "24.15.0", "bin")
+	goInst := filepath.Join(miseData, "installs", "go", "1.27.3", "bin")
+	kache := filepath.Join(tmp, "kache")
+	localBin := filepath.Join(tmp, "local-bin")
+	for _, d := range []string{shims, nodeInst, goInst, kache, localBin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	// 1. Activated interactive shell: multiple mise/installs/* collapsed to single mise/shims at first mise position.
+	rawActivated := strings.Join([]string{kache, nodeInst, goInst, localBin, "/usr/bin", "/bin", localBin}, ":")
+	gotActivated := normalizeDaemonSearchPathWith(rawActivated, miseData)
+	wantActivated := strings.Join([]string{kache, shims, localBin, "/usr/bin", "/bin"}, ":")
+	if gotActivated != wantActivated {
+		t.Fatalf("activated PATH:\n got  %s\n want %s", gotActivated, wantActivated)
+	}
+
+	// 2. Shell already containing shims keeps its slot and drops stray installs.
+	rawShimmed := strings.Join([]string{kache, shims, goInst, "/usr/bin"}, ":")
+	gotShimmed := normalizeDaemonSearchPathWith(rawShimmed, miseData)
+	wantShimmed := strings.Join([]string{kache, shims, "/usr/bin"}, ":")
+	if gotShimmed != wantShimmed {
+		t.Fatalf("already-shimmed PATH:\n got  %s\n want %s", gotShimmed, wantShimmed)
+	}
+
+	// 3. Minimal PATH without mise entries inserts shims ahead of system bins while preserving custom overrides before it.
+	rawMinimal := strings.Join([]string{kache, "/usr/bin", "/bin"}, ":")
+	gotMinimal := normalizeDaemonSearchPathWith(rawMinimal, miseData)
+	wantMinimal := strings.Join([]string{kache, shims, "/usr/bin", "/bin"}, ":")
+	if gotMinimal != wantMinimal {
+		t.Fatalf("minimal PATH:\n got  %s\n want %s", gotMinimal, wantMinimal)
+	}
+
+	// 4. Custom-only PATH without system bins appends shims after custom dir so custom tools are not shadowed.
+	gotCustom := normalizeDaemonSearchPathWith(kache, miseData)
+	wantCustom := strings.Join([]string{kache, shims}, ":")
+	if gotCustom != wantCustom {
+		t.Fatalf("custom-only PATH:\n got  %s\n want %s", gotCustom, wantCustom)
+	}
+
+	// 5. Absent mise shims directory leaves PATH unchanged (deduplicated).
+	gotNoMise := normalizeDaemonSearchPathWith(rawActivated, filepath.Join(tmp, "no-mise"))
+	if strings.Contains(gotNoMise, "no-mise") || !strings.Contains(gotNoMise, nodeInst) {
+		t.Fatalf("absent mise should preserve entries, got %s", gotNoMise)
+	}
+	if gotEmptyData := normalizeDaemonSearchPathWith(kache, ""); gotEmptyData != kache {
+		t.Fatalf("empty miseDataDir = %q, want %q", gotEmptyData, kache)
+	}
+
+	// 6. World-writable shims directory is rejected.
+	unsafeMise := filepath.Join(tmp, "unsafe-mise")
+	unsafeShims := filepath.Join(unsafeMise, "shims")
+	if err := os.MkdirAll(unsafeShims, 0o755); err != nil {
+		t.Fatalf("mkdir unsafe shims: %v", err)
+	}
+	if err := os.Chmod(unsafeShims, 0o777); err != nil {
+		t.Fatalf("chmod unsafe shims: %v", err)
+	}
+	if gotUnsafe := normalizeDaemonSearchPathWith("/usr/bin", unsafeMise); strings.Contains(gotUnsafe, unsafeShims) {
+		t.Fatalf("world-writable shims must not be injected: %s", gotUnsafe)
+	}
+}

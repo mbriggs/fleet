@@ -351,6 +351,102 @@ func SanitizeSearchPath(raw string) string {
 	return strings.Join(safe, string(os.PathListSeparator))
 }
 
+// NormalizeDaemonSearchPath sanitizes raw PATH for a multi-repo background daemon.
+// When mise shims exist on disk, cwd-specific mise install directories are collapsed
+// into the dynamic shims directory so each repository resolves its own .mise.toml tools.
+func NormalizeDaemonSearchPath(raw string) string {
+	home, _ := os.UserHomeDir()
+	return normalizeDaemonSearchPathWith(raw, resolveMiseDataDir(home, os.LookupEnv))
+}
+
+func resolveMiseDataDir(home string, lookup func(string) (string, bool)) string {
+	if v, ok := lookup("MISE_DATA_DIR"); ok && strings.TrimSpace(v) != "" {
+		return filepath.Clean(strings.TrimSpace(v))
+	}
+	if v, ok := lookup("XDG_DATA_HOME"); ok && strings.TrimSpace(v) != "" {
+		return filepath.Join(filepath.Clean(strings.TrimSpace(v)), "mise")
+	}
+	if strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(home), ".local", "share", "mise")
+}
+
+func normalizeDaemonSearchPathWith(raw, miseDataDir string) string {
+	sanitized := SanitizeSearchPath(raw)
+	entries := splitNonEmptyPath(sanitized)
+	if miseDataDir == "" {
+		return joinUniquePaths(entries)
+	}
+	shimsDir := filepath.Join(miseDataDir, "shims")
+	if !isSafePathDir(shimsDir) {
+		return joinUniquePaths(entries)
+	}
+
+	installsDir := filepath.Clean(filepath.Join(miseDataDir, "installs"))
+	installsPrefix := installsDir + string(os.PathSeparator)
+
+	out := make([]string, 0, len(entries)+1)
+	insertedShims := false
+	for _, entry := range entries {
+		cleaned := filepath.Clean(entry)
+		if cleaned == shimsDir || cleaned == installsDir || strings.HasPrefix(cleaned, installsPrefix) {
+			if !insertedShims {
+				out = append(out, shimsDir)
+				insertedShims = true
+			}
+			continue
+		}
+		out = append(out, entry)
+	}
+	if !insertedShims {
+		out = insertBeforeSystemDirs(out, shimsDir)
+	}
+	return joinUniquePaths(out)
+}
+
+func insertBeforeSystemDirs(entries []string, dir string) []string {
+	for i, entry := range entries {
+		switch filepath.Clean(entry) {
+		case "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin":
+			out := make([]string, 0, len(entries)+1)
+			out = append(out, entries[:i]...)
+			out = append(out, dir)
+			out = append(out, entries[i:]...)
+			return out
+		}
+	}
+	return append(entries, dir)
+}
+
+func splitNonEmptyPath(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	parts := filepath.SplitList(raw)
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func joinUniquePaths(entries []string) string {
+	seen := make(map[string]struct{}, len(entries))
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		cleaned := filepath.Clean(e)
+		if _, dup := seen[cleaned]; dup {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		out = append(out, e)
+	}
+	return strings.Join(out, string(os.PathListSeparator))
+}
+
 func isSafePathDir(dir string) bool {
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {

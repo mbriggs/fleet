@@ -331,7 +331,7 @@ func buildCleanSubprocess(ctx context.Context, program, workdir string, daemonPa
 	if rawPath == "" {
 		rawPath = "/usr/bin:/bin"
 	}
-	safePath := store.SanitizeSearchPath(rawPath)
+	safePath := store.NormalizeDaemonSearchPath(rawPath)
 	if safePath == "" {
 		safePath = "/usr/bin:/bin"
 	}
@@ -349,8 +349,8 @@ func buildCleanSubprocess(ctx context.Context, program, workdir string, daemonPa
 
 	cmd := exec.CommandContext(ctx, resolvedProg, args...)
 	cmd.Dir = workdir
-	env := make([]string, 0, 8)
-	for _, key := range []string{"HOME", "LANG", "TERM", "TMPDIR"} {
+	env := make([]string, 0, 12)
+	for _, key := range []string{"HOME", "LANG", "TERM", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "MISE_DATA_DIR", "MISE_CONFIG_DIR", "MISE_CACHE_DIR"} {
 		if val, ok := os.LookupEnv(key); ok {
 			env = append(env, key+"="+val)
 		}

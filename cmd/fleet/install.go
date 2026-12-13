@@ -272,8 +272,7 @@ func updateInstalledConfig(paths fleet.Paths) (fleet.Config, string, error) {
 	if rawPath == "" {
 		rawPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 	}
-	sanitized := store.SanitizeSearchPath(rawPath)
-	capturedPath := sanitized
+	capturedPath := store.NormalizeDaemonSearchPath(rawPath)
 	if capturedPath == "" {
 		capturedPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 	}
