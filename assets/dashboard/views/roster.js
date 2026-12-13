@@ -285,7 +285,7 @@ export function gateHtml(m, { showAgent }) {
       </div>
       <div class="gate-body">${renderMarkdown(m.body)}</div>
       <div class="gate-controls">
-        ${(m.options || []).map((o, i) => `<button class="btn ${i === 0 ? 'btn-signal' : ''}" type="button" data-answer="${esc(m.id)}" data-value="${esc(o)}" ${busy ? 'disabled' : ''}>${busy ? 'Sending…' : esc(o)}</button>`).join('')}
+        ${(m.options || []).length ? `<div class="gate-options">${m.options.map((o, i) => `<button class="btn ${i === 0 ? 'btn-signal' : ''}" type="button" data-answer="${esc(m.id)}" data-value="${esc(o)}" ${busy ? 'disabled' : ''}>${busy ? 'Sending…' : esc(o)}</button>`).join('')}</div>` : ''}
         <div class="gate-reply-wrap">
           <input class="input gate-reply-input" type="text" data-reply="${esc(m.id)}" id="reply-${esc(m.id)}" value="${esc(draft)}" placeholder="Or reply in your own words…" aria-label="Custom reply" ${busy ? 'disabled' : ''} />
           <button class="btn btn-primary" type="button" data-reply-send="${esc(m.id)}" ${(busy || !draft.trim()) ? 'disabled' : ''}>${busy ? 'Sending…' : 'Send'}</button>

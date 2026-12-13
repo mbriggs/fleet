@@ -191,7 +191,7 @@ func (c *Client) SendNotification(ctx context.Context, agentID *fleet.AgentID, b
 
 // SendQuestion delivers a fleet ask question with optional inline keyboard buttons.
 func (c *Client) SendQuestion(ctx context.Context, questionID fleet.QuestionID, agentID *fleet.AgentID, body string, options []string) (string, error) {
-	html := FormatQuestionHTML(agentID, questionID.Short(), body)
+	html := FormatQuestionHTML(agentID, body)
 	var markup *inlineKeyboardMarkup
 	if len(options) > 0 {
 		rows := make([][]inlineKeyboardButton, 0, len(options))
