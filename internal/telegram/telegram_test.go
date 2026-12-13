@@ -140,9 +140,18 @@ func TestFormatNotificationsQuestionsSplittingAndStrip(t *testing.T) {
 		"<b>[gs]</b>\n• Finding 1\n• Finding 2"; got != want {
 		t.Fatalf("list notification mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
-	if got, want := FormatQuestionHTML(&gs, "q123", "Run `deploy` now?\n- Yes\n- No"),
-		"<b>[gs] Question (q123):</b>\nRun <code>deploy</code> now?\n• Yes\n• No"; got != want {
+	if got, want := FormatQuestionHTML(&gs, "Run `deploy` now?\n- Yes\n- No"),
+		"<b>[gs]</b> · <i>Question</i>\nRun <code>deploy</code> now?\n• Yes\n• No"; got != want {
 		t.Fatalf("question mismatch:\ngot:  %q\nwant: %q", got, want)
+	}
+	if got, want := FormatQuestionHTML(nil, "Proceed?"),
+		"<i>Question</i>\nProceed?"; got != want {
+		t.Fatalf("unscoped question mismatch:\ngot:  %q\nwant: %q", got, want)
+	}
+	longBulletQ := "**gs:infra can't read AWS**\n\n- **Error:** " + strings.Repeat("details ", 16) + "end.\n- **Needed:** unlock 1Password and retry."
+	gotLongQ := FormatQuestionHTML(&gs, longBulletQ)
+	if !strings.Contains(gotLongQ, "end.\n\n• <b>Needed:</b>") {
+		t.Fatalf("expected blank line between long list items:\n%s", gotLongQ)
 	}
 
 	// Balanced tag splitting inside <pre><code>.

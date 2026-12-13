@@ -44,7 +44,7 @@ components:
   field: {backgroundColor: "{colors.white}", rounded: "{rounded.control}", height: "36px", padding: "0 10px"}
   navigation-current: {backgroundColor: "{colors.bar-hover}", textColor: "{colors.white}", padding: "9px 12px"}
   command: {backgroundColor: "{colors.stone}", typography: "{typography.code}", padding: "4px 9px"}
-  question: {backgroundColor: "{colors.yellow}", padding: "24px 28px 24px 122px"}
+  question: {backgroundColor: "{colors.yellow}", padding: "22px 28px 24px 90px"}
   clip: {backgroundColor: "{colors.ink}", height: "14px"}
 ---
 

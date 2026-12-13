@@ -19,6 +19,7 @@ const (
 	truncationSuffix      = "\n…[truncated]"
 	truncationSuffixUTF16 = 13
 	inlineNotifyMaxUTF16  = 100
+	spaciousListItemRunes = 95
 )
 
 var telegramMarkdown = goldmark.New(
@@ -64,12 +65,11 @@ func FormatNotificationHTML(agentID *fleet.AgentID, body string) string {
 }
 
 // FormatQuestionHTML renders a fleet ask question header and Markdown body as Telegram HTML.
-func FormatQuestionHTML(agentID *fleet.AgentID, shortID, body string) string {
-	header := fmt.Sprintf("Question (%s):", shortID)
+func FormatQuestionHTML(agentID *fleet.AgentID, body string) string {
+	headerHTML := "<i>Question</i>"
 	if agentID != nil {
-		header = fmt.Sprintf("[%s] Question (%s):", agentID.String(), shortID)
+		headerHTML = "<b>[" + escapeHTML(agentID.String()) + "]</b> · <i>Question</i>"
 	}
-	headerHTML := "<b>" + escapeHTML(header) + "</b>"
 	bodyHTML := MarkdownToTelegramHTML(body)
 	if bodyHTML == "" {
 		return headerHTML
@@ -338,8 +338,9 @@ func (s inlineStyle) closeTag(b *strings.Builder) {
 }
 
 type listState struct {
-	ordered bool
-	nextNum int
+	ordered  bool
+	nextNum  int
+	spacious bool
 }
 
 type htmlRenderer struct {
@@ -519,7 +520,11 @@ func (r *htmlRenderer) renderList(node *ast.List) {
 	if len(r.listStack) > 0 && !r.atItemStart {
 		r.needsBlockSep = true
 	}
-	st := listState{ordered: node.IsOrdered(), nextNum: node.Start}
+	st := listState{
+		ordered:  node.IsOrdered(),
+		nextNum:  node.Start,
+		spacious: len(r.listStack) == 0 && listHasLongItem(node, r.src),
+	}
 	if st.ordered && st.nextNum == 0 {
 		st.nextNum = 1
 	}
@@ -530,11 +535,7 @@ func (r *htmlRenderer) renderList(node *ast.List) {
 }
 
 func (r *htmlRenderer) renderListItem(node *ast.ListItem) {
-	sepNode := ast.Node(node)
-	if parent, ok := node.Parent().(*ast.List); ok && node.PreviousSibling() == nil {
-		sepNode = parent
-	}
-	r.emitBlockSepFor(sepNode)
+	r.emitListItemSep(node)
 	depth := len(r.listStack) - 1
 	for i := 0; i < depth; i++ {
 		r.out.WriteString("  ")
@@ -554,6 +555,38 @@ func (r *htmlRenderer) renderListItem(node *ast.ListItem) {
 	r.pendingTaskBulletStart = -1
 	r.atItemStart = false
 	r.endBlock()
+}
+
+func (r *htmlRenderer) emitListItemSep(node *ast.ListItem) {
+	if parent, ok := node.Parent().(*ast.List); ok && node.PreviousSibling() == nil {
+		r.emitBlockSepFor(parent)
+		return
+	}
+	if len(r.listStack) > 0 && r.listStack[len(r.listStack)-1].spacious {
+		r.emitBlankSep()
+		return
+	}
+	r.emitBlockSepFor(node)
+}
+
+func (r *htmlRenderer) emitBlankSep() {
+	cur := r.out.String()
+	if !r.needsBlockSep || cur == "" || strings.HasSuffix(cur, "<blockquote>") {
+		r.needsBlockSep = false
+		return
+	}
+	r.closeAllEmittedInline()
+	r.out.WriteString("\n\n")
+	r.needsBlockSep = false
+}
+
+func listHasLongItem(node *ast.List, src []byte) bool {
+	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
+		if utf8.RuneCountInString(strings.TrimSpace(collectInlinePlain(child, src))) > spaciousListItemRunes {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *htmlRenderer) renderTable(node *extast.Table) {
