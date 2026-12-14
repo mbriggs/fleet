@@ -22,7 +22,7 @@ Once the agent exists, save project-wide trade-offs and accepted risks with thei
    - `fleet routine init <agent>:<routine> --template <default|issue-triage|perf-monitor|infra-monitor|retro> [--schedule "<cron>"]`
 3. Inspect or refine definitions (`fleet agent show <name>`, `fleet routine show <agent>:<routine>`, or edit in the dashboard Details panel):
    - Operational settings (`harness`, `repo`, `workspace`, `secrets`, `env`, `post_check`, `guardrails`, `extra_args`) live on the parent agent.
-   - Routines declare `schedule` (omit for manual-only), `pre_check`, and optional `delivery`, `permissions` (clamped to the parent), `model`, `effort`, `overlap`, `missed_schedule`, and `notify`.
+   - Routines declare `schedule` (omit for manual-only), `pre_check`, and optional `delivery`, `permissions` (clamped to the parent), `memory` (`read-write`, `append-only`, or `read-only`), `model`, `effort`, `overlap`, `missed_schedule`, and `notify`.
    - Add a `pre_check` command whenever a cheap shell check can exit non-zero to skip no-op runs without invoking an LLM.
    - Declare non-GitHub credentials by key name under `secrets: [...]` on the parent agent (stored in `$FLEET_HOME/secrets.toml`, never in agent or routine Markdown).
 4. Run a calibration baseline and apply guardrails to the parent agent:
@@ -42,6 +42,6 @@ Once the agent exists, save project-wide trade-offs and accepted risks with thei
 - `fleet logs <session-id> [--raw]`
 - `fleet resume <session-id> "<prompt>" [--wait]`
 - `fleet attach <session-id> [--rex]`
-- `fleet memory list|show|append|search`
+- `fleet memory list|show|append|write|search`
 - `fleet metric list [--agent <name>]`
 - `fleet secret sync` mirrors `op://` 1Password references from `secrets.toml` into macOS Login Keychain.

@@ -39,8 +39,10 @@ When `FLEET_RUN_ID` is set, the CLI automatically connects to `agent.sock` using
 
 ## Persist memory, metrics, and artifacts
 
-- Read your agent's notes or shared Markdown memory before acting (`fleet memory show [--agent|--long-term|--daily]` or `fleet memory search "<query>"`).
+- Read your agent's notes, topic/progress files, or shared Markdown memory before acting (`fleet memory list`, `fleet memory show [--agent|--long-term|--daily|<path>]`, or `fleet memory search "<query>"`).
 - Never write to harness-native memory files (`~/.claude/projects/.../memory/`). Persist cursors, triaged IDs, decisions, and notes via `fleet memory append "<note>" [--agent|--long-term|--daily]`.
+- Keep ongoing multi-session task state or topic notes in focused sub-files (`agents/<agent>/<topic>.md`) and compact/curate oversized notes with `fleet memory write [--agent|<path>] --stdin <<'EOF'`.
+- Routines with `memory: read-only` (or `append-only`) restrict memory writes accordingly.
 - Record numeric telemetry for dashboard charts (`fleet metric record <name> <value> [--unit <unit>]`).
 - Register PR URLs or generated reports (`fleet artifact add pr "<title>" "<url>"`).
 - Apply relevant global skills installed in your user skills directory (`ketchup` for end-of-run reports, `decisions` for `design` back-and-forth alignment, `standards-*`, `testing`, `debugging`, `prove-it-works`).

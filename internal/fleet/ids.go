@@ -399,6 +399,18 @@ func (id *OneShotID) UnmarshalText(text []byte) error {
 	return nil
 }
 
+type OutboundReplyID string
+
+func NewOutboundReplyID() OutboundReplyID { return OutboundReplyID(uuid.NewString()) }
+
+func ParseOutboundReplyID(raw string) (OutboundReplyID, error) {
+	s, err := validateOpaqueID(raw, "outbound reply id")
+	return OutboundReplyID(s), err
+}
+
+func (id OutboundReplyID) String() string { return string(id) }
+func (id OutboundReplyID) Short() string  { return shortID(string(id)) }
+
 // RelMemoryPath is a validated relative Markdown path under $FLEET_HOME/memory/.
 type RelMemoryPath string
 
@@ -464,16 +476,36 @@ func DailyMemoryPath(dateYMD string) (RelMemoryPath, error) {
 
 func (p RelMemoryPath) String() string { return string(p) }
 
+// AgentMemoryOwner returns the owning agent ID for agents/<id>.md or agents/<id>/<subpath>.md.
+func AgentMemoryOwner(p RelMemoryPath) (AgentID, bool) {
+	rest, ok := strings.CutPrefix(string(p), "agents/")
+	if !ok {
+		return "", false
+	}
+	var candidate string
+	if dir, _, hasSlash := strings.Cut(rest, "/"); hasSlash {
+		candidate = dir
+	} else if stem, hasExt := strings.CutSuffix(rest, ".md"); hasExt {
+		candidate = stem
+	}
+	if candidate == "" {
+		return "", false
+	}
+	aid, err := ParseAgentID(candidate)
+	if err != nil {
+		return "", false
+	}
+	return aid, true
+}
+
 // Scope derives the display scope: "long_term", "daily", "agent:<id>", or "custom".
 func (p RelMemoryPath) Scope() string {
 	s := string(p)
 	if s == "MEMORY.md" {
 		return "long_term"
 	}
-	if rest, ok := strings.CutPrefix(s, "agents/"); ok && !strings.Contains(rest, "/") {
-		if stem, ok := strings.CutSuffix(rest, ".md"); ok {
-			return "agent:" + stem
-		}
+	if owner, ok := AgentMemoryOwner(p); ok {
+		return "agent:" + string(owner)
 	}
 	if !strings.Contains(s, "/") {
 		if stem, ok := strings.CutSuffix(s, ".md"); ok && len(stem) == 10 {
@@ -544,6 +576,91 @@ func ClipChars(s string, maxChars int) string {
 		count++
 	}
 	return s
+}
+
+const memoryOmissionNotice = "\n…(earlier entries omitted; use `fleet memory show` or `fleet memory search` for full history)…\n"
+
+// ClipTailChars keeps the most recent tail of s within maxChars runes, snapping to a newline
+// boundary when doing so retains at least half of the tail budget.
+func ClipTailChars(s string, maxChars int) string {
+	if maxChars <= 0 {
+		if s == "" {
+			return ""
+		}
+		return "…"
+	}
+	runes := []rune(s)
+	if len(runes) <= maxChars {
+		return s
+	}
+	tail := string(runes[len(runes)-maxChars:])
+	if nl := strings.IndexByte(tail, '\n'); nl >= 0 && nl < len(tail)/2 {
+		tail = tail[nl+1:]
+	}
+	return strings.TrimPrefix(memoryOmissionNotice, "\n") + strings.TrimLeft(tail, "\n")
+}
+
+// ClipMemoryForBriefing keeps curated top context alongside the most recent appended entries
+// when a memory file exceeds maxChars runes, preventing append-only growth from dropping new notes.
+func ClipMemoryForBriefing(s string, maxChars int) string {
+	trimmed := strings.TrimSpace(s)
+	if maxChars <= 0 || utf8.RuneCountInString(trimmed) <= maxChars {
+		return trimmed
+	}
+	headBudget := maxChars / 3
+	if idx := firstTimestampBulletIndex(trimmed); idx > 0 {
+		preamble := strings.TrimSpace(trimmed[:idx])
+		rest := trimmed[idx:]
+		if utf8.RuneCountInString(preamble) > headBudget {
+			preamble = ClipChars(preamble, headBudget)
+		}
+		tailBudget := max(maxChars-utf8.RuneCountInString(preamble)-utf8.RuneCountInString(memoryOmissionNotice), maxChars/2)
+		tail := sliceTailClean(rest, tailBudget)
+		return preamble + memoryOmissionNotice + tail
+	}
+	head := strings.TrimRight(ClipChars(trimmed, headBudget), "\n")
+	tailBudget := max(maxChars-utf8.RuneCountInString(head)-utf8.RuneCountInString(memoryOmissionNotice), maxChars/2)
+	tail := sliceTailClean(trimmed, tailBudget)
+	return head + memoryOmissionNotice + tail
+}
+
+func firstTimestampBulletIndex(s string) int {
+	offset := 0
+	for offset < len(s) {
+		nl := strings.IndexByte(s[offset:], '\n')
+		line := s[offset:]
+		next := len(s)
+		if nl >= 0 {
+			line = s[offset : offset+nl]
+			next = offset + nl + 1
+		}
+		if isTimestampedBulletLine(line) {
+			return offset
+		}
+		offset = next
+	}
+	return -1
+}
+
+func isTimestampedBulletLine(line string) bool {
+	// Matches "- YYYY-MM-DD " produced by MemoryStore.Append.
+	if len(line) < 13 || line[0] != '-' || line[1] != ' ' || line[6] != '-' || line[9] != '-' || line[12] != ' ' {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", line[2:12])
+	return err == nil
+}
+
+func sliceTailClean(s string, maxChars int) string {
+	runes := []rune(s)
+	if len(runes) <= maxChars {
+		return strings.TrimLeft(s, "\n")
+	}
+	tail := string(runes[len(runes)-maxChars:])
+	if nl := strings.IndexByte(tail, '\n'); nl >= 0 && nl < len(tail)/2 {
+		tail = tail[nl+1:]
+	}
+	return strings.TrimLeft(tail, "\n")
 }
 
 func isASCIIAlpha(b byte) bool {

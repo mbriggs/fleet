@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,12 +26,15 @@ func (d *Daemon) Ask(ctx context.Context, caller fleet.Caller, body string, opti
 	}
 
 	questionID := fleet.NewQuestionID()
+	initStatus, nextAt := d.initialOutboxState(time.Now().UTC())
 	rec, err := d.db.CreateQuestion(ctx, store.NewQuestion{
-		ID:        questionID,
-		SessionID: sessionID,
-		AgentID:   agentID,
-		Body:      trimmed,
-		Options:   options,
+		ID:             questionID,
+		SessionID:      sessionID,
+		AgentID:        agentID,
+		Body:           trimmed,
+		Options:        options,
+		DeliveryStatus: initStatus,
+		NextDeliveryAt: nextAt,
 	})
 	if err != nil {
 		return fleet.AskOutcome{}, err
@@ -40,7 +42,7 @@ func (d *Daemon) Ask(ctx context.Context, caller fleet.Caller, body string, opti
 
 	waitCh := d.reg.registerInlineWaiter(questionID)
 	d.emit(fleet.DomainEvent{Type: fleet.DomainQuestionCreated, Question: &rec})
-	d.deliverQuestionOutbound(ctx, questionID, agentID, trimmed, options)
+	d.deliverQuestionOutbound(ctx, rec)
 
 	if ans, ok := waitForInlineAnswer(ctx, waitCh, d.effectiveAskWaitSecs(waitSecsOverride)); ok {
 		return fleet.AskAnswered(questionID, ans), nil
@@ -89,6 +91,10 @@ func (d *Daemon) effectiveAskWaitSecs(override *uint64) uint64 {
 		waitSecs = *override
 	}
 	return min(waitSecs, maxAskWaitSecs)
+}
+
+func (d *Daemon) effectiveApprovalWaitSecs() uint64 {
+	return min(d.Config().ApprovalInlineWaitSecs, maxAskWaitSecs)
 }
 
 func waitForInlineAnswer(ctx context.Context, waitCh <-chan string, waitSecs uint64) (string, bool) {
@@ -160,7 +166,7 @@ func (d *Daemon) AnswerQuestion(ctx context.Context, caller fleet.Caller, questi
 		Answer:     trimmed,
 	})
 
-	if d.reg.deliverAnswer(updated.ID, updated.SessionID, updated.Body, trimmed) {
+	if d.reg.deliverAnswer(updated.ID, updated.SessionID, updated.Body, trimmed, updated.ToolApproval) {
 		return updated, nil, nil
 	}
 	if updated.SessionID == nil {
@@ -172,13 +178,13 @@ func (d *Daemon) AnswerQuestion(ctx context.Context, caller fleet.Caller, questi
 		return updated, nil, err
 	}
 	if session.Status == fleet.StatusParked {
-		prompt := formatAnswerResumePrompt(updated.Body, trimmed)
+		prompt, preApproved := buildAnswerResume(updated.Body, trimmed, updated.ToolApproval)
 		resumed, err := d.resumeSessionInternal(ctx, session.ID, prompt, fleet.SessionEventKind{
 			Kind:       fleet.EventAnswer,
 			QuestionID: updated.ID,
 			Question:   updated.Body,
 			Answer:     trimmed,
-		})
+		}, resumeOpts{preApproved: preApproved})
 		if err != nil {
 			return updated, nil, err
 		}
@@ -213,90 +219,6 @@ func (d *Daemon) Notify(ctx context.Context, caller fleet.Caller, agentOverride 
 	return d.sendNotificationInternal(ctx, sessionID, agentID, fleet.NotifySourceAgent, trimmed)
 }
 
-func (d *Daemon) sendNotificationInternal(
-	ctx context.Context,
-	sessionID *fleet.SessionID,
-	agentID *fleet.AgentID,
-	source fleet.NotificationSource,
-	body string,
-) (fleet.NotificationID, error) {
-	id := fleet.NewNotificationID()
-	var externalID *string
-	deliveryStatus := fleet.DeliveryLocalOnly
-	var deliveryErr *string
-
-	if d.outbound != nil {
-		ext, err := d.outbound.SendNotification(ctx, agentID, body)
-		if err == nil {
-			externalID = ext
-			deliveryStatus = fleet.DeliveryDelivered
-			d.ReportTelegramDeliveryOK()
-		} else {
-			errStr := err.Error()
-			slog.Warn("outbound notification delivery failed", "error", errStr)
-			deliveryStatus = fleet.DeliveryFailed
-			deliveryErr = &errStr
-			d.ReportTelegramDeliveryFailure(errStr)
-		}
-	} else if d.Config().Telegram.Enabled {
-		errStr := "Telegram enabled in config.toml but client is unavailable (check secrets.toml)"
-		slog.Warn("outbound notification delivery failed", "error", errStr)
-		deliveryStatus = fleet.DeliveryFailed
-		deliveryErr = &errStr
-		d.ReportTelegramDeliveryFailure(errStr)
-	}
-
-	forceMacOS := shouldForceMacOSFallback(source, deliveryStatus)
-	if d.Config().MacOSNotifications || forceMacOS {
-		title := "fleet"
-		if agentID != nil {
-			title = fmt.Sprintf("fleet · %s", *agentID)
-		}
-		SendMacOSNotification(ctx, title, body)
-	}
-
-	notif, err := d.db.CreateNotification(ctx, store.NewNotification{
-		ID:             id,
-		SessionID:      sessionID,
-		AgentID:        agentID,
-		Source:         source,
-		DeliveryStatus: deliveryStatus,
-		DeliveryError:  deliveryErr,
-		Body:           body,
-		ExternalID:     externalID,
-	})
-	if err != nil {
-		return "", err
-	}
-	d.emit(fleet.DomainEvent{Type: fleet.DomainNotificationCreated, Notification: &notif})
-	return id, nil
-}
-
-func (d *Daemon) deliverQuestionOutbound(ctx context.Context, qid fleet.QuestionID, agentID *fleet.AgentID, body string, options []string) {
-	if d.outbound != nil {
-		ext, err := d.outbound.SendQuestion(ctx, qid, agentID, body, options)
-		if err == nil {
-			d.ReportTelegramDeliveryOK()
-			if ext != nil {
-				_ = d.db.SetQuestionExternalID(ctx, qid, *ext)
-			}
-		} else {
-			errStr := err.Error()
-			slog.Warn("outbound question delivery failed", "error", errStr)
-			d.ReportTelegramDeliveryFailure(errStr)
-		}
-	} else if d.Config().Telegram.Enabled {
-		d.ReportTelegramDeliveryFailure("Telegram enabled in config.toml but client is unavailable (check secrets.toml)")
-	}
-	if d.Config().MacOSNotifications {
-		title := "fleet question"
-		if agentID != nil {
-			title = fmt.Sprintf("fleet · %s", *agentID)
-		}
-		SendMacOSNotification(ctx, title, body)
-	}
-}
-
 func (d *Daemon) ListMemory(caller fleet.Caller) ([]fleet.MemoryFileSummary, error) {
 	if err := caller.Validate(); err != nil {
 		return nil, err
@@ -319,11 +241,23 @@ func (d *Daemon) ReadMemory(caller fleet.Caller, rel fleet.RelMemoryPath) (strin
 }
 
 func (d *Daemon) WriteMemory(ctx context.Context, caller fleet.Caller, rel fleet.RelMemoryPath, content string) error {
-	if err := caller.AuthorizeMemoryWrite(rel, time.Now().UTC()); err != nil {
+	if err := caller.AuthorizeMemoryOp(rel, fleet.MemoryWriteReplace, time.Now().UTC()); err != nil {
 		return err
+	}
+	if auth, ok := caller.AgentAuth(); ok {
+		if err := d.reg.checkQuota(auth.SessionID, quotaMemoryWrite); err != nil {
+			return err
+		}
 	}
 	if err := d.memory.Write(ctx, rel, content); err != nil {
 		return err
+	}
+	if auth, ok := caller.AgentAuth(); ok {
+		_, _ = d.db.AppendEvent(ctx, auth.SessionID, fleet.SessionEventKind{
+			Kind: fleet.EventMemory,
+			Path: string(rel),
+			Text: fmt.Sprintf("updated %s (%d bytes)", rel, len(content)),
+		})
 	}
 	d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeMemory})
 	return nil
@@ -342,7 +276,7 @@ func (d *Daemon) AppendMemory(ctx context.Context, caller fleet.Caller, target f
 	if err != nil {
 		return "", err
 	}
-	if err := caller.AuthorizeMemoryWrite(rel, time.Now().UTC()); err != nil {
+	if err := caller.AuthorizeMemoryOp(rel, fleet.MemoryWriteAppend, time.Now().UTC()); err != nil {
 		return "", err
 	}
 	if err := d.memory.Append(ctx, rel, note); err != nil {
@@ -584,4 +518,24 @@ func shouldForceMacOSFallback(source fleet.NotificationSource, deliveryStatus fl
 
 func formatAnswerResumePrompt(question, answer string) string {
 	return fmt.Sprintf("The user answered your question.\n\nQuestion: %s\nAnswer: %s\n\nContinue the task using this answer.", question, answer)
+}
+
+func buildAnswerResume(question, answer string, approval *fleet.ToolApprovalMeta) (string, *fleet.ToolApprovalMeta) {
+	if approval == nil {
+		return formatAnswerResumePrompt(question, answer), nil
+	}
+	decision := classifyApprovalAnswer(answer)
+	if decision.Allow {
+		prompt := fmt.Sprintf(
+			"The operator approved your deferred tool call.\n\nTool: %s\n\nProceed with that tool call and continue the task.",
+			approval.Summary,
+		)
+		copyMeta := *approval
+		return prompt, &copyMeta
+	}
+	prompt := fmt.Sprintf(
+		"The operator denied your deferred tool call.\n\nTool: %s\nResponse: %s\n\nDo not execute that tool call; adjust your approach accordingly.",
+		approval.Summary, strings.TrimSpace(answer),
+	)
+	return prompt, nil
 }

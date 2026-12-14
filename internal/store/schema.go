@@ -9,7 +9,7 @@ import (
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
-const schemaVersion = 6
+const schemaVersion = 7
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     rating INTEGER,
     feedback_note TEXT,
     log_path TEXT NOT NULL,
+    reply_channel TEXT,
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
@@ -70,6 +71,11 @@ CREATE TABLE IF NOT EXISTS questions (
     options_json TEXT NOT NULL DEFAULT '[]',
     answer TEXT,
     external_id TEXT,
+    delivery_status TEXT NOT NULL DEFAULT 'local_only',
+    delivery_attempts INTEGER NOT NULL DEFAULT 0,
+    next_delivery_at TEXT,
+    delivery_error TEXT,
+    approval_json TEXT,
     created_at TEXT NOT NULL,
     answered_at TEXT
 );
@@ -77,6 +83,7 @@ CREATE TABLE IF NOT EXISTS questions (
 CREATE INDEX IF NOT EXISTS idx_questions_status ON questions(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_questions_session ON questions(session_id);
 CREATE INDEX IF NOT EXISTS idx_questions_external ON questions(external_id);
+CREATE INDEX IF NOT EXISTS idx_questions_outbox_due ON questions(status, delivery_status, next_delivery_at);
 
 CREATE TABLE IF NOT EXISTS notifications (
     id TEXT PRIMARY KEY,
@@ -84,6 +91,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     agent_id TEXT,
     source TEXT NOT NULL DEFAULT 'agent',
     delivery_status TEXT NOT NULL DEFAULT 'local_only',
+    delivery_attempts INTEGER NOT NULL DEFAULT 0,
+    next_delivery_at TEXT,
     delivery_error TEXT,
     body TEXT NOT NULL,
     external_id TEXT,
@@ -93,6 +102,32 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_agent_created ON notifications(agent_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_delivery_created ON notifications(delivery_status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_outbox_due ON notifications(delivery_status, next_delivery_at);
+
+CREATE TABLE IF NOT EXISTS outbound_replies (
+    id TEXT PRIMARY KEY,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    agent_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    delivery_status TEXT NOT NULL DEFAULT 'pending',
+    delivery_attempts INTEGER NOT NULL DEFAULT 0,
+    next_delivery_at TEXT,
+    delivery_error TEXT,
+    external_id TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbound_replies_due ON outbound_replies(delivery_status, next_delivery_at);
+
+CREATE TABLE IF NOT EXISTS pending_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    reply_channel TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_messages_agent ON pending_messages(agent_id, id);
 
 CREATE TABLE IF NOT EXISTS metrics (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -229,6 +264,8 @@ func applyMigrationStep(ctx context.Context, db *sql.DB, fromVersion int64) erro
 		stepErr = migrateV4ToV5(ctx, tx)
 	case 5:
 		stepErr = migrateV5ToV6(ctx, tx)
+	case 6:
+		stepErr = migrateV6ToV7(ctx, tx)
 	default:
 		return fleet.StoreErr(fmt.Sprintf("no migration path from schema version %d to %d", fromVersion, schemaVersion), nil)
 	}
@@ -325,6 +362,75 @@ func migrateV5ToV6(ctx context.Context, tx *sql.Tx) error {
 			last_ok_at TEXT,
 			updated_at TEXT NOT NULL
 		);
+	`); err != nil {
+		return sqlErr(err)
+	}
+	return nil
+}
+
+func migrateV6ToV7(ctx context.Context, tx *sql.Tx) error {
+	if _, err := addColumnIfMissing(ctx, tx, "sessions", "reply_channel", "TEXT"); err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "notifications", "delivery_attempts", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "notifications", "next_delivery_at", "TEXT"); err != nil {
+		return err
+	}
+	addedQDelivery, err := addColumnIfMissing(ctx, tx, "questions", "delivery_status", "TEXT NOT NULL DEFAULT 'local_only'")
+	if err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "questions", "delivery_attempts", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "questions", "next_delivery_at", "TEXT"); err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "questions", "delivery_error", "TEXT"); err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "questions", "approval_json", "TEXT"); err != nil {
+		return err
+	}
+	if addedQDelivery {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE questions
+			SET delivery_status = 'delivered'
+			WHERE external_id IS NOT NULL AND TRIM(external_id) != ''
+		`); err != nil {
+			return sqlErr(err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_notifications_outbox_due
+			ON notifications(delivery_status, next_delivery_at);
+		CREATE INDEX IF NOT EXISTS idx_questions_outbox_due
+			ON questions(status, delivery_status, next_delivery_at);
+		CREATE TABLE IF NOT EXISTS outbound_replies (
+			id TEXT PRIMARY KEY,
+			session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+			agent_id TEXT NOT NULL,
+			body TEXT NOT NULL,
+			delivery_status TEXT NOT NULL DEFAULT 'pending',
+			delivery_attempts INTEGER NOT NULL DEFAULT 0,
+			next_delivery_at TEXT,
+			delivery_error TEXT,
+			external_id TEXT,
+			created_at TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_outbound_replies_due
+			ON outbound_replies(delivery_status, next_delivery_at);
+		CREATE TABLE IF NOT EXISTS pending_messages (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			agent_id TEXT NOT NULL,
+			body TEXT NOT NULL,
+			reply_channel TEXT,
+			created_at TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_pending_messages_agent
+			ON pending_messages(agent_id, id);
 	`); err != nil {
 		return sqlErr(err)
 	}

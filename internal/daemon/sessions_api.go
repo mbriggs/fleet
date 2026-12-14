@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,8 +14,14 @@ import (
 )
 
 type sessionOpening struct {
-	Message     *string
-	ResetReason *string
+	Message      *string
+	ResetReason  *string
+	ReplyChannel *string
+}
+
+type resumeOpts struct {
+	preApproved  *fleet.ToolApprovalMeta
+	replyChannel *string
 }
 
 func (d *Daemon) TriggerAgent(ctx context.Context, caller fleet.Caller, agentID fleet.AgentID, trigger fleet.TriggerKind, promptOverride *string) (fleet.SessionRecord, error) {
@@ -103,6 +110,24 @@ func (d *Daemon) triggerOneShot(ctx context.Context, oneShotID fleet.OneShotID, 
 }
 
 func (d *Daemon) SendMessage(ctx context.Context, caller fleet.Caller, agentID fleet.AgentID, text string, mode *fleet.HandoffMode) (fleet.SessionRecord, error) {
+	return d.sendMessageInternal(ctx, caller, agentID, text, mode, nil)
+}
+
+// SendTelegramMessage dispatches a Telegram message to a conversational agent (such as ops),
+// coalescing rapid follow-ups while busy and persisting durable Telegram reply delivery.
+func (d *Daemon) SendTelegramMessage(ctx context.Context, caller fleet.Caller, agentID fleet.AgentID, text string) (fleet.SessionRecord, error) {
+	ch := replyChannelTelegram
+	return d.sendMessageInternal(ctx, caller, agentID, text, nil, &ch)
+}
+
+func (d *Daemon) sendMessageInternal(
+	ctx context.Context,
+	caller fleet.Caller,
+	agentID fleet.AgentID,
+	text string,
+	mode *fleet.HandoffMode,
+	replyChannel *string,
+) (fleet.SessionRecord, error) {
 	if err := caller.RequireDispatch(); err != nil {
 		return fleet.SessionRecord{}, err
 	}
@@ -125,10 +150,40 @@ func (d *Daemon) SendMessage(ctx context.Context, caller fleet.Caller, agentID f
 		prompt := formatHandoffPrompt(handoffMode, trimmed)
 		snap := fleet.SnapshotFromAgent(agent, &handoffMode)
 		msgCopy := trimmed
-		return d.enqueueSession(ctx, agent, snap, agent.Meta.Overlap, fleet.TriggerHandoff, &handoffMode, prompt, sessionOpening{Message: &msgCopy}, nil)
+		return d.enqueueSession(ctx, agent, snap, agent.Meta.Overlap, fleet.TriggerHandoff, &handoffMode, prompt, sessionOpening{
+			Message:      &msgCopy,
+			ReplyChannel: replyChannel,
+		}, nil)
 	}
 
-	resumed, resetReason, err := d.tryResumeRecentThread(ctx, agentID, trimmed)
+	if agent.Meta.Overlap == fleet.OverlapQueue {
+		unlock := d.reg.lockAgentDispatch(agentID)
+		defer unlock()
+
+		active, err := d.db.FindExecutingConversationSession(ctx, agentID)
+		if err != nil {
+			return fleet.SessionRecord{}, err
+		}
+		if active != nil {
+			if _, err := d.db.EnqueuePendingMessage(ctx, agentID, trimmed, replyChannel); err != nil {
+				return fleet.SessionRecord{}, err
+			}
+			return *active, nil
+		}
+		pending, err := d.db.ClaimPendingMessages(ctx, agentID)
+		if err != nil {
+			return fleet.SessionRecord{}, err
+		}
+		if len(pending) > 0 {
+			trimmed, replyChannel = coalescePendingMessages(pending, &trimmed, replyChannel)
+		}
+	}
+
+	return d.dispatchConversationTurn(ctx, agent, trimmed, replyChannel)
+}
+
+func (d *Daemon) dispatchConversationTurn(ctx context.Context, agent fleet.AgentDef, text string, replyChannel *string) (fleet.SessionRecord, error) {
+	resumed, resetReason, err := d.tryResumeRecentThread(ctx, agent.Meta.Name, text, replyChannel)
 	if err != nil {
 		return fleet.SessionRecord{}, err
 	}
@@ -137,11 +192,108 @@ func (d *Daemon) SendMessage(ctx context.Context, caller fleet.Caller, agentID f
 	}
 
 	snap := fleet.SnapshotFromAgent(agent, nil)
-	msgCopy := trimmed
-	return d.enqueueSession(ctx, agent, snap, agent.Meta.Overlap, fleet.TriggerMessage, nil, trimmed, sessionOpening{
-		Message:     &msgCopy,
-		ResetReason: resetReason,
+	msgCopy := text
+	return d.enqueueSession(ctx, agent, snap, agent.Meta.Overlap, fleet.TriggerMessage, nil, text, sessionOpening{
+		Message:      &msgCopy,
+		ResetReason:  resetReason,
+		ReplyChannel: replyChannel,
 	}, nil)
+}
+
+func coalescePendingMessages(pending []fleet.PendingMessage, extraText *string, extraChannel *string) (string, *string) {
+	parts := make([]string, 0, len(pending)+1)
+	replyChan := extraChannel
+	for _, m := range pending {
+		if t := strings.TrimSpace(m.Body); t != "" {
+			parts = append(parts, t)
+		}
+		if m.ReplyChannel != nil && *m.ReplyChannel == replyChannelTelegram {
+			ch := replyChannelTelegram
+			replyChan = &ch
+		}
+	}
+	if extraText != nil {
+		if t := strings.TrimSpace(*extraText); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "\n\n"), replyChan
+}
+
+func (d *Daemon) drainPendingMessages(agentID fleet.AgentID, _ fleet.SessionID) {
+	if d.shutdownCtx.Err() != nil {
+		return
+	}
+	unlock := d.reg.lockAgentDispatch(agentID)
+	defer unlock()
+
+	ctx := d.shutdownCtx
+	active, err := d.db.FindExecutingConversationSession(ctx, agentID)
+	if err != nil || active != nil {
+		return
+	}
+	pending, err := d.db.ClaimPendingMessages(ctx, agentID)
+	if err != nil || len(pending) == 0 {
+		return
+	}
+	agent, err := d.agents.Get(agentID)
+	if err != nil {
+		slog.Warn("dropping pending messages for missing agent", "agent", agentID, "count", len(pending), "error", err)
+		return
+	}
+	text, replyChan := coalescePendingMessages(pending, nil, nil)
+	if text == "" {
+		return
+	}
+	if _, err := d.dispatchConversationTurn(ctx, agent, text, replyChan); err != nil {
+		slog.Warn("failed dispatching coalesced messages; re-enqueueing", "agent", agentID, "error", err)
+		_, _ = d.db.EnqueuePendingMessage(context.Background(), agentID, text, replyChan)
+	}
+}
+
+func (d *Daemon) drainOrphanedPendingMessages(ctx context.Context) {
+	agents, err := d.db.ListAgentsWithPendingMessages(ctx)
+	if err != nil {
+		slog.Warn("listing pending messages failed", "error", err)
+		return
+	}
+	for _, aid := range agents {
+		d.drainPendingMessages(aid, "")
+	}
+}
+
+// ReplayQueuedSessions launches any unstarted queued sessions left persisted across a daemon restart.
+func (d *Daemon) ReplayQueuedSessions(ctx context.Context) {
+	queued, err := d.db.ListUnstartedQueuedSessions(ctx)
+	if err != nil {
+		slog.Warn("listing unstarted queued sessions failed", "error", err)
+		return
+	}
+	for _, sess := range queued {
+		ctrl := NewSessionController(d.shutdownCtx, fleet.StatusQueued)
+		if err := d.reg.reserveSlot(sess.ID, ctrl); err != nil {
+			continue
+		}
+		overlap := fleet.OverlapQueue
+		if agent, err := d.agents.Get(sess.AgentID); err == nil {
+			overlap = agent.Meta.Overlap
+			if sess.RoutineID != nil {
+				if r := agent.Routine(*sess.RoutineID); r != nil {
+					overlap = r.Meta.Overlap
+				}
+			}
+		}
+		var opening sessionOpening
+		if sess.Trigger == fleet.TriggerMessage || sess.Trigger == fleet.TriggerHandoff {
+			msg := sess.Prompt
+			opening.Message = &msg
+		}
+		opening.ReplyChannel = sess.ReplyChannel
+		sessCopy := sess
+		d.spawnBackground(func() {
+			d.runSessionLifecycle(sessCopy, overlap, sessionRunMode{opening: opening}, ctrl)
+		})
+	}
 }
 
 func (d *Daemon) ResumeSession(ctx context.Context, caller fleet.Caller, idOrPrefix, prompt string) (fleet.SessionRecord, error) {
@@ -155,10 +307,10 @@ func (d *Daemon) ResumeSession(ctx context.Context, caller fleet.Caller, idOrPre
 	return d.resumeSessionInternal(ctx, existing.ID, prompt, fleet.SessionEventKind{
 		Kind: fleet.EventResume,
 		Text: prompt,
-	})
+	}, resumeOpts{})
 }
 
-func (d *Daemon) resumeSessionInternal(ctx context.Context, sessionID fleet.SessionID, followupPrompt string, openingEvent fleet.SessionEventKind) (fleet.SessionRecord, error) {
+func (d *Daemon) resumeSessionInternal(ctx context.Context, sessionID fleet.SessionID, followupPrompt string, openingEvent fleet.SessionEventKind, opts resumeOpts) (fleet.SessionRecord, error) {
 	existing, found, err := d.db.GetSession(ctx, sessionID)
 	if err != nil {
 		return fleet.SessionRecord{}, err
@@ -209,6 +361,11 @@ func (d *Daemon) resumeSessionInternal(ctx context.Context, sessionID fleet.Sess
 		return fleet.SessionRecord{}, err
 	}
 
+	if opts.replyChannel != nil {
+		_ = d.db.SetSessionReplyChannel(ctx, existing.ID, opts.replyChannel)
+		marked.ReplyChannel = opts.replyChannel
+		existing.ReplyChannel = opts.replyChannel
+	}
 	_, _ = d.db.AppendEvent(ctx, existing.ID, openingEvent)
 	d.emit(fleet.DomainEvent{
 		Type:      fleet.DomainSessionUpdated,
@@ -218,7 +375,12 @@ func (d *Daemon) resumeSessionInternal(ctx context.Context, sessionID fleet.Sess
 	})
 
 	d.spawnBackground(func() {
-		d.runSessionLifecycle(existing, overlap, sessionRunMode{isResume: true, resumePrompt: followupPrompt, needsQueue: needsQueue}, ctrl)
+		d.runSessionLifecycle(existing, overlap, sessionRunMode{
+			isResume:     true,
+			resumePrompt: followupPrompt,
+			needsQueue:   needsQueue,
+			preApproved:  opts.preApproved,
+		}, ctrl)
 	})
 	return marked, nil
 }
@@ -287,6 +449,7 @@ func (d *Daemon) enqueueSession(
 		WorkspaceMode: initialMode,
 		Prompt:        prompt,
 		LogPath:       logPath,
+		ReplyChannel:  opening.ReplyChannel,
 		OneShotID:     oneShotID,
 	}
 
@@ -400,7 +563,7 @@ func (d *Daemon) RateSession(ctx context.Context, caller fleet.Caller, idOrPrefi
 	return d.db.RateSession(ctx, session.ID, rating, note)
 }
 
-func (d *Daemon) tryResumeRecentThread(ctx context.Context, agentID fleet.AgentID, trimmed string) (*fleet.SessionRecord, *string, error) {
+func (d *Daemon) tryResumeRecentThread(ctx context.Context, agentID fleet.AgentID, trimmed string, replyChannel *string) (*fleet.SessionRecord, *string, error) {
 	cfg := d.Config()
 	idleDur := fleet.SafeMinutesDuration(cfg.ConversationIdleMinutes)
 	recent, err := d.db.ListSessions(ctx, &agentID, 10)
@@ -425,7 +588,7 @@ func (d *Daemon) tryResumeRecentThread(ctx context.Context, agentID fleet.AgentI
 		resumed, err := d.resumeSessionInternal(ctx, prev.ID, trimmed, fleet.SessionEventKind{
 			Kind: fleet.EventUser,
 			Text: trimmed,
-		})
+		}, resumeOpts{replyChannel: replyChannel})
 		if err == nil {
 			return &resumed, nil, nil
 		}

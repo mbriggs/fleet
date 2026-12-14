@@ -19,12 +19,13 @@ import (
 func newMemoryCmd(client *ipc.Client) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "memory",
-		Short: "Read, append to, or search Markdown memory",
+		Short: "Read, append to, curate, or search Markdown memory",
 	}
 	cmd.AddCommand(
 		newMemoryListCmd(client),
 		newMemoryShowCmd(client),
 		newMemoryAppendCmd(client),
+		newMemoryWriteCmd(client),
 		newMemorySearchCmd(client),
 	)
 	return cmd
@@ -221,6 +222,77 @@ func resolveMemoryAppendTarget(opts memoryAppendOpts) (fleet.MemoryTarget, error
 		return fleet.MemoryTarget{Target: "agent_self"}, nil
 	}
 	return fleet.MemoryTarget{Target: "daily", Date: opts.dailyValue}, nil
+}
+
+func newMemoryWriteCmd(client *ipc.Client) *cobra.Command {
+	var longTerm, daily, useStdin bool
+	var agentVal, jobVal, filePath string
+	cmd := &cobra.Command{
+		Use:   "write [path]",
+		Short: "Replace or create a Markdown memory file from --stdin or --file",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			opts := memoryShowOpts{
+				longTerm: longTerm,
+				daily:    daily,
+			}
+			if len(args) > 0 {
+				opts.path = &args[0]
+			}
+			if cmd.Flags().Changed("agent") {
+				opts.agentSet = true
+				if agentVal != noOptSentinel {
+					opts.agentValue = &agentVal
+				}
+			} else if cmd.Flags().Changed("job") {
+				opts.agentSet = true
+				if jobVal != noOptSentinel {
+					opts.agentValue = &jobVal
+				}
+			}
+			rel, err := resolveMemoryShowPath(opts, os.Getenv("FLEET_AGENT_ID"), time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			var content string
+			switch {
+			case useStdin && filePath != "":
+				return errors.New("pass either --stdin or --file, not both")
+			case useStdin:
+				content, err = readTextFrom(cmd.InOrStdin(), "memory content", 4*1024*1024)
+				if err != nil {
+					return err
+				}
+			case filePath != "":
+				raw, err := os.ReadFile(filePath)
+				if err != nil {
+					return err
+				}
+				content = string(raw)
+			default:
+				return errors.New("pass --stdin or --file <path> to write a memory file")
+			}
+			var resp map[string]fleet.RelMemoryPath
+			if err := client.Put(cmdCtx(cmd), "/api/memory/file", api.WriteMemoryRequest{
+				Path:    rel,
+				Content: content,
+			}, &resp); err != nil {
+				return err
+			}
+			fmt.Printf("Wrote %s\n", rel)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&longTerm, "long-term", false, "Write MEMORY.md")
+	cmd.Flags().BoolVar(&daily, "daily", false, "Write today's daily log")
+	cmd.Flags().StringVar(&agentVal, "agent", "", "Write agent notes (omit value inside a run for own agent)")
+	cmd.Flags().Lookup("agent").NoOptDefVal = noOptSentinel
+	cmd.Flags().StringVar(&jobVal, "job", "", "Alias for --agent")
+	cmd.Flags().Lookup("job").NoOptDefVal = noOptSentinel
+	_ = cmd.Flags().MarkHidden("job")
+	cmd.Flags().BoolVar(&useStdin, "stdin", false, "Read Markdown content from stdin")
+	cmd.Flags().StringVar(&filePath, "file", "", "Read Markdown content from a local file")
+	return cmd
 }
 
 func newMemorySearchCmd(client *ipc.Client) *cobra.Command {

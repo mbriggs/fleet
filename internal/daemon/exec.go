@@ -15,7 +15,6 @@ import (
 )
 
 const (
-	approvalTimeout        = 300 * time.Second
 	maxConcurrentApprovals = 8
 	preCheckTimeout        = 120 * time.Second
 	postCheckTimeout       = 300 * time.Second
@@ -28,6 +27,7 @@ type sessionRunMode struct {
 	resumePrompt string
 	needsQueue   bool
 	opening      sessionOpening
+	preApproved  *fleet.ToolApprovalMeta
 }
 
 type parsedAggregate struct {
@@ -71,7 +71,7 @@ func (d *Daemon) runSessionLifecycle(session fleet.SessionRecord, overlap fleet.
 		if mode.needsQueue {
 			state = resumeQueued
 		}
-		finalStatus, pipeErr = d.runPipelineResume(session, mode.resumePrompt, state, ctrl)
+		finalStatus, pipeErr = d.runPipelineResume(session, mode.resumePrompt, state, mode.preApproved, ctrl)
 	} else {
 		finalStatus, pipeErr = d.runPipelineNew(session, mode.opening, ctrl)
 	}
@@ -82,6 +82,14 @@ func (d *Daemon) runSessionLifecycle(session fleet.SessionRecord, overlap fleet.
 
 	qa := d.reg.cleanupSession(session.ID, finalStatus)
 	d.maybeResumeQueuedAnswer(session.ID, finalStatus, qa)
+	if finalStatus != fleet.StatusParked {
+		if finalRec, found, err := d.db.GetSession(dbCtx, session.ID); err == nil && found {
+			d.enqueueAndDeliverSessionReply(dbCtx, finalRec)
+		}
+		if d.shutdownCtx.Err() == nil && session.RoutineID == nil {
+			d.drainPendingMessages(session.AgentID, session.ID)
+		}
+	}
 }
 
 func (d *Daemon) handlePipelineError(ctx context.Context, sid fleet.SessionID, aid fleet.AgentID, snap fleet.ExecutionSnapshot, err error) fleet.SessionStatus {
@@ -109,13 +117,13 @@ func (d *Daemon) maybeResumeQueuedAnswer(sid fleet.SessionID, finalStatus fleet.
 	if d.shutdownCtx.Err() != nil || finalStatus != fleet.StatusParked || qa == nil {
 		return
 	}
-	prompt := formatAnswerResumePrompt(qa.QuestionBody, qa.Answer)
+	prompt, preApproved := buildAnswerResume(qa.QuestionBody, qa.Answer, qa.ToolApproval)
 	if _, err := d.resumeSessionInternal(d.shutdownCtx, sid, prompt, fleet.SessionEventKind{
 		Kind:       fleet.EventAnswer,
 		QuestionID: qa.QuestionID,
 		Question:   qa.QuestionBody,
 		Answer:     qa.Answer,
-	}); err != nil {
+	}, resumeOpts{preApproved: preApproved}); err != nil {
 		slog.Error("failed to auto-resume parked session with queued answer", "session", sid, "error", err)
 	}
 }
@@ -191,6 +199,7 @@ func (d *Daemon) runPipelineNew(session fleet.SessionRecord, opening sessionOpen
 		SessionID:    session.ID,
 		AgentID:      session.AgentID,
 		Capabilities: snap.Capabilities,
+		MemoryAccess: snap.MemoryAccess,
 	})
 
 	if _, err := d.db.TransitionSession(dbCtx, session.ID, fleet.StatusPreparing, nil); err != nil {
@@ -249,7 +258,7 @@ func (d *Daemon) runPipelineNew(session fleet.SessionRecord, opening sessionOpen
 		Message:        opening.Message,
 	}
 
-	return d.runHarnessAndFinalize(session.ID, session.AgentID, snap, lease, token, cfg, spec, harness.PriorUsage{}, session.LogPath, ctrl)
+	return d.runHarnessAndFinalize(session.ID, session.AgentID, snap, lease, token, cfg, spec, harness.PriorUsage{}, nil, session.LogPath, ctrl)
 }
 
 type resumeStartState uint8
@@ -259,7 +268,7 @@ const (
 	resumeQueued
 )
 
-func (d *Daemon) runPipelineResume(existing fleet.SessionRecord, followupPrompt string, startState resumeStartState, ctrl *SessionController) (fleet.SessionStatus, error) {
+func (d *Daemon) runPipelineResume(existing fleet.SessionRecord, followupPrompt string, startState resumeStartState, preApproved *fleet.ToolApprovalMeta, ctrl *SessionController) (fleet.SessionStatus, error) {
 	dbCtx := context.Background()
 	cfg := d.Config()
 	effectiveSnap := existing.Snapshot
@@ -274,6 +283,7 @@ func (d *Daemon) runPipelineResume(existing fleet.SessionRecord, followupPrompt 
 		SessionID:    existing.ID,
 		AgentID:      existing.AgentID,
 		Capabilities: effectiveSnap.Capabilities,
+		MemoryAccess: effectiveSnap.MemoryAccess,
 	})
 
 	fallbackBranch := fmt.Sprintf("fleet-%s-%s", existing.AgentID, existing.ID.Short())
@@ -374,7 +384,7 @@ func (d *Daemon) runPipelineResume(existing fleet.SessionRecord, followupPrompt 
 		Turns:        existing.Turns,
 	}
 
-	return d.runHarnessAndFinalize(existing.ID, existing.AgentID, effectiveSnap, lease, token, cfg, spec, prior, existing.LogPath, ctrl)
+	return d.runHarnessAndFinalize(existing.ID, existing.AgentID, effectiveSnap, lease, token, cfg, spec, prior, preApproved, existing.LogPath, ctrl)
 }
 
 func (d *Daemon) runHarnessAndFinalize(
@@ -386,6 +396,7 @@ func (d *Daemon) runHarnessAndFinalize(
 	cfg fleet.Config,
 	spec harness.RunSpec,
 	prior harness.PriorUsage,
+	preApproved *fleet.ToolApprovalMeta,
 	logPath string,
 	ctrl *SessionController,
 ) (fleet.SessionStatus, error) {
@@ -421,7 +432,7 @@ func (d *Daemon) runHarnessAndFinalize(
 	}
 	aggCh := make(chan parsedAggregate, 1)
 	go func() {
-		aggCh <- d.runOutputParser(sessionID, agentID, snap.Harness, maxTurns, snap.Guardrails.MaxBudgetUSD, prior, ctrl, lineCh, stdinCh)
+		aggCh <- d.runOutputParser(sessionID, agentID, snap.Harness, maxTurns, snap.Guardrails.MaxBudgetUSD, prior, preApproved, ctrl, lineCh, stdinCh)
 	}()
 
 	outcome, err := RunSupervised(procSpec, logPath, lineCh, ctrl, stdinCh, d.makePGIDCallback(sessionID))

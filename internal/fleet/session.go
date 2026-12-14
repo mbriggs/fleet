@@ -152,6 +152,7 @@ type ExecutionSnapshot struct {
 	WorkspacePolicy WorkspacePolicy   `json:"workspace_policy"`
 	Delivery        DeliveryPolicy    `json:"delivery"`
 	Permissions     PermissionMode    `json:"permissions"`
+	MemoryAccess    MemoryAccess      `json:"memory_access,omitempty"`
 	Notify          NotifyPolicy      `json:"notify"`
 	PreCheck        *string           `json:"pre_check"`
 	PostCheck       *string           `json:"post_check"`
@@ -205,6 +206,7 @@ func SnapshotFromAgent(agent AgentDef, handoffMode *HandoffMode) ExecutionSnapsh
 		WorkspacePolicy: ws,
 		Delivery:        delivery,
 		Permissions:     perms,
+		MemoryAccess:    MemoryReadWrite,
 		Notify:          agent.Meta.Notify,
 		PreCheck:        preCheck,
 		PostCheck:       postCheck,
@@ -222,6 +224,9 @@ func SnapshotFromRoutine(agent AgentDef, routine RoutineDef) ExecutionSnapshot {
 	snap := SnapshotFromAgent(agent, nil)
 	if routine.Meta.Permissions != nil {
 		snap.Permissions = restrictPermissionMode(agent.Meta.Permissions, *routine.Meta.Permissions)
+	}
+	if routine.Meta.Memory != nil {
+		snap.MemoryAccess = routine.Meta.Memory.Effective()
 	}
 	if routine.Meta.Model != nil {
 		snap.Model = cloneStrPtr(routine.Meta.Model)
@@ -317,6 +322,7 @@ type SessionRecord struct {
 	Rating          *int32                `json:"rating"`
 	FeedbackNote    *string               `json:"feedback_note"`
 	LogPath         string                `json:"log_path"`
+	ReplyChannel    *string               `json:"reply_channel,omitempty"`
 	CreatedAt       Timestamp             `json:"created_at"`
 	StartedAt       *Timestamp            `json:"started_at"`
 	FinishedAt      *Timestamp            `json:"finished_at"`

@@ -24,6 +24,7 @@ type NewSession struct {
 	WorkspaceMode fleet.ResolvedWorkspaceMode
 	Prompt        string
 	LogPath       string
+	ReplyChannel  *string
 	OneShotID     *fleet.OneShotID
 }
 
@@ -47,8 +48,11 @@ type InterruptedSession struct {
 	PGIDStartedAt *int64
 }
 
-// RecoverInterruptedSessions marks executing sessions from a prior crash as interrupted,
+const interruptedSessionWhereSQL = "status IN ('preparing', 'running', 'parking', 'finalizing') OR (status = 'queued' AND (pgid IS NOT NULL OR started_at IS NOT NULL))"
+
+// RecoverInterruptedSessions marks sessions that had already begun executing before a crash as interrupted,
 // expires their pending questions, and returns their saved PGIDs for orphan cleanup.
+// Unstarted queued sessions (status='queued' with pgid IS NULL and started_at IS NULL) are preserved for replay.
 func (d *Database) RecoverInterruptedSessions(ctx context.Context) ([]InterruptedSession, error) {
 	now := fleet.Now()
 	tx, err := d.db.BeginTx(ctx, nil)
@@ -57,27 +61,26 @@ func (d *Database) RecoverInterruptedSessions(ctx context.Context) ([]Interrupte
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	query := fmt.Sprintf("SELECT id, pgid, pgid_started_at FROM sessions WHERE status IN (%s)", fleet.ExecutingStatusesSQL)
+	query := "SELECT id, pgid, pgid_started_at FROM sessions WHERE " + interruptedSessionWhereSQL
 	interrupted, err := scanInterruptedSessions(ctx, tx, query)
 	if err != nil {
 		return nil, err
 	}
 
-	updateSQL := fmt.Sprintf(`
+	updateSQL := `
 		UPDATE sessions
 		SET status = 'interrupted',
 		    error = COALESCE(error, 'daemon restarted while session was active'),
 		    finished_at = COALESCE(finished_at, ?),
 		    pgid = NULL,
 		    pgid_started_at = NULL
-		WHERE status IN (%s)
-	`, fleet.ExecutingStatusesSQL)
+		WHERE ` + interruptedSessionWhereSQL
 	if _, err := tx.ExecContext(ctx, updateSQL, now); err != nil {
 		return nil, sqlErr(err)
 	}
 	for _, row := range interrupted {
 		if _, err := tx.ExecContext(ctx,
-			"UPDATE questions SET status = 'expired' WHERE session_id = ? AND status = 'pending'",
+			"UPDATE questions SET status = 'expired', next_delivery_at = NULL WHERE session_id = ? AND status = 'pending'",
 			string(row.SessionID),
 		); err != nil {
 			return nil, sqlErr(err)
@@ -87,6 +90,34 @@ func (d *Database) RecoverInterruptedSessions(ctx context.Context) ([]Interrupte
 		return nil, sqlErr(err)
 	}
 	return interrupted, nil
+}
+
+// ListUnstartedQueuedSessions returns queued sessions that never started executing before a restart.
+func (d *Database) ListUnstartedQueuedSessions(ctx context.Context) ([]fleet.SessionRecord, error) {
+	q := "SELECT " + sessionColumns + " FROM sessions WHERE status = 'queued' AND pgid IS NULL AND started_at IS NULL ORDER BY created_at ASC LIMIT 100"
+	return querySessions(ctx, d.db, q)
+}
+
+// FindExecutingConversationSession returns the latest executing non-routine session for agentID, if any.
+func (d *Database) FindExecutingConversationSession(ctx context.Context, agentID fleet.AgentID) (*fleet.SessionRecord, error) {
+	q := fmt.Sprintf(
+		"SELECT %s FROM sessions WHERE agent_id = ? AND routine_id IS NULL AND status IN (%s) ORDER BY created_at DESC LIMIT 1",
+		sessionColumns, fleet.ExecutingStatusesSQL,
+	)
+	rec, err := scanSession(d.db.QueryRowContext(ctx, q, string(agentID)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// SetSessionReplyChannel sets the outbound reply channel on an existing session (e.g., "telegram").
+func (d *Database) SetSessionReplyChannel(ctx context.Context, id fleet.SessionID, channel *string) error {
+	_, err := d.db.ExecContext(ctx, "UPDATE sessions SET reply_channel = ? WHERE id = ?", channel, string(id))
+	return sqlErr(err)
 }
 
 func scanInterruptedSessions(ctx context.Context, tx *sql.Tx, query string) ([]InterruptedSession, error) {
@@ -198,8 +229,8 @@ func (d *Database) insertSession(ctx context.Context, req NewSession, policy ses
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, agent_id, routine_id, trigger_kind, handoff_mode, status, snapshot_json,
-			harness, model, workdir, lane_branch, workspace_mode, prompt, log_path, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			harness, model, workdir, lane_branch, workspace_mode, prompt, log_path, reply_channel, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		string(req.ID),
 		string(req.AgentID),
@@ -215,6 +246,7 @@ func (d *Database) insertSession(ctx context.Context, req NewSession, policy ses
 		string(req.WorkspaceMode),
 		req.Prompt,
 		req.LogPath,
+		req.ReplyChannel,
 		createdAt,
 	); err != nil {
 		return fleet.SessionRecord{}, sqlErr(err)
@@ -255,6 +287,7 @@ func (d *Database) insertSession(ctx context.Context, req NewSession, policy ses
 		WorkspaceMode: req.WorkspaceMode,
 		Prompt:        req.Prompt,
 		LogPath:       req.LogPath,
+		ReplyChannel:  req.ReplyChannel,
 		CreatedAt:     createdAt,
 	}, nil
 }
@@ -662,7 +695,7 @@ func querySessions(ctx context.Context, q queryer, sqlStr string, args ...any) (
 func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 	var (
 		idStr, agentStr, triggerStr, statusStr, snapRaw, harnessStr, workdir, wsModeStr, prompt, logPath, createdStr string
-		routineStr, handoffStr, modelStr, nativeStr, laneStr, summaryStr, errStr, prStr, feedbackStr                 sql.NullString
+		routineStr, handoffStr, modelStr, nativeStr, laneStr, summaryStr, errStr, prStr, feedbackStr, replyChanStr   sql.NullString
 		startedStr, finishedStr                                                                                      sql.NullString
 		pgid, exitCode, rating                                                                                       sql.NullInt32
 		inputTokens, outputTokens, turns                                                                             int64
@@ -674,7 +707,7 @@ func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 		&harnessStr, &modelStr, &nativeStr, &workdir, &laneStr, &wsModeStr, &pgid,
 		&prompt, &summaryStr, &errStr, &exitCode,
 		&inputTokens, &outputTokens, &costUSD, &turns, &durationMS,
-		&postCheck, &prStr, &rating, &feedbackStr, &logPath, &createdStr, &startedStr, &finishedStr,
+		&postCheck, &prStr, &rating, &feedbackStr, &logPath, &replyChanStr, &createdStr, &startedStr, &finishedStr,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return fleet.SessionRecord{}, sql.ErrNoRows
@@ -774,6 +807,7 @@ func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 		Rating:          nullInt32Ptr(rating),
 		FeedbackNote:    nullStrPtr(feedbackStr),
 		LogPath:         logPath,
+		ReplyChannel:    nullStrPtr(replyChanStr),
 		CreatedAt:       createdAt,
 		StartedAt:       startedAt,
 		FinishedAt:      finishedAt,

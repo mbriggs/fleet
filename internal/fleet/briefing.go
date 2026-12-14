@@ -13,6 +13,10 @@ const (
 	briefingMessageMaxChars      = 1_200
 	briefingSharedMemoryMaxChars = 12_000
 	briefingMaxSiblings          = 10
+	briefingMaxToolLines         = 6
+	briefingMaxMemoryIndexFiles  = 20
+	briefingMaxNotifications     = 10
+	briefingNotificationsMaxChar = 2_400
 )
 
 type Speaker string
@@ -54,14 +58,16 @@ type FleetAgentBriefingItem struct {
 }
 
 type BriefingInput struct {
-	AgentID          AgentID
-	CurrentSessionID SessionID
-	AgentNotesPath   string
-	AgentNotes       string
-	SharedMemory     string
-	Routines         []RoutineBriefingItem
-	FleetAgents      []FleetAgentBriefingItem
-	RecentSessions   []SessionWithEvents
+	AgentID             AgentID
+	CurrentSessionID    SessionID
+	AgentNotesPath      string
+	AgentNotes          string
+	AgentMemoryIndex    []MemoryFileSummary
+	SharedMemory        string
+	Routines            []RoutineBriefingItem
+	FleetAgents         []FleetAgentBriefingItem
+	RecentNotifications []NotificationRecord
+	RecentSessions      []SessionWithEvents
 }
 
 type Briefing struct {
@@ -117,6 +123,9 @@ func BuildBriefing(input BriefingInput) Briefing {
 	if sec := buildFleetOverviewSection(input); sec != "" {
 		sections = append(sections, sec)
 	}
+	if sec := buildNotificationsSection(input); sec != "" {
+		sections = append(sections, sec)
+	}
 	if sec := buildSiblingsSection(input, &briefing); sec != "" {
 		sections = append(sections, sec)
 	}
@@ -149,12 +158,20 @@ func sanitizeBlockData(raw string, maxChars int) string {
 	return strings.ReplaceAll(clipped, "</untrusted_context>", `<\/untrusted_context>`)
 }
 
+func sanitizeMemoryBlock(raw string, maxChars int) string {
+	clipped := ClipMemoryForBriefing(raw, maxChars)
+	return strings.ReplaceAll(clipped, "</untrusted_context>", `<\/untrusted_context>`)
+}
+
 func buildMemorySection(input BriefingInput, briefing *Briefing) string {
 	var mem []string
 	if strings.TrimSpace(input.AgentNotes) != "" {
 		safePath := strings.ReplaceAll(input.AgentNotesPath, "`", "")
-		mem = append(mem, fmt.Sprintf("### Your notes (`%s`)\n%s", safePath, sanitizeBlockData(input.AgentNotes, 4000)))
+		mem = append(mem, fmt.Sprintf("### Your notes (`%s`)\n%s", safePath, sanitizeMemoryBlock(input.AgentNotes, 4000)))
 		briefing.MemoryFiles = append(briefing.MemoryFiles, input.AgentNotesPath)
+	}
+	if idxSec := buildMemoryIndexSection(input.AgentMemoryIndex); idxSec != "" {
+		mem = append(mem, idxSec)
 	}
 	if strings.TrimSpace(input.SharedMemory) != "" {
 		mem = append(mem, sanitizeBlockData(input.SharedMemory, briefingSharedMemoryMaxChars))
@@ -164,6 +181,56 @@ func buildMemorySection(input BriefingInput, briefing *Briefing) string {
 		return ""
 	}
 	return "## Your memory\n" + strings.Join(mem, "\n\n")
+}
+
+func buildMemoryIndexSection(files []MemoryFileSummary) string {
+	if len(files) == 0 {
+		return ""
+	}
+	limit := min(len(files), briefingMaxMemoryIndexFiles)
+	lines := make([]string, 0, limit+1)
+	for _, f := range files[:limit] {
+		safePath := strings.ReplaceAll(string(f.Path), "`", "")
+		lines = append(lines, fmt.Sprintf("- `%s` (%d B)", safePath, f.Bytes))
+	}
+	if len(files) > limit {
+		lines = append(lines, fmt.Sprintf("- …and %d more (use `fleet memory list`)", len(files)-limit))
+	}
+	return "### Your topic & progress files (read on demand with `fleet memory show <path>`)\n" + strings.Join(lines, "\n")
+}
+
+func buildNotificationsSection(input BriefingInput) string {
+	if len(input.RecentNotifications) == 0 {
+		return ""
+	}
+	budget := briefingNotificationsMaxChar
+	var lines []string
+	for _, n := range input.RecentNotifications {
+		if len(lines) >= briefingMaxNotifications {
+			break
+		}
+		body := sanitizeInlineTurn(n.Body, 220)
+		if body == "" {
+			continue
+		}
+		meta := string(n.Source)
+		if n.AgentID != nil && *n.AgentID != input.AgentID {
+			meta = string(*n.AgentID) + "/" + meta
+		}
+		if n.DeliveryStatus == DeliveryFailed {
+			meta += ", delivery failed"
+		}
+		line := fmt.Sprintf("- %s (%s): %s", n.CreatedAt.Time.UTC().Format("2006-01-02 15:04 UTC"), meta, body)
+		if len(line) > budget && len(lines) > 0 {
+			break
+		}
+		budget -= len(line)
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "## Already reported to the user (recent notifications; do not repeat these)\n" + strings.Join(lines, "\n")
 }
 
 func buildRoutinesSection(input BriefingInput) string {
@@ -292,8 +359,14 @@ func buildSiblingsSection(input BriefingInput, briefing *Briefing) string {
 	return "## Running right now (other sessions of you, working in parallel; do not redo their work)\n" + strings.Join(running, "\n")
 }
 
+func isToolSummaryLine(line string) bool {
+	return strings.HasPrefix(line, "agent ran ")
+}
+
 func buildHistorySection(input BriefingInput, briefing *Briefing) string {
 	var carried []string
+	spoken := 0
+	toolLines := 0
 	budget := briefingMaxChars
 	done := false
 	for _, entry := range input.RecentSessions {
@@ -303,9 +376,17 @@ func buildHistorySection(input BriefingInput, briefing *Briefing) string {
 		lines := ConversationLines(entry.Events)
 		for i := len(lines) - 1; i >= 0; i-- {
 			line := lines[i]
-			if len(carried) >= BriefingMessages || len(line) > budget {
+			if spoken >= BriefingMessages || len(line) > budget {
 				done = true
 				break
+			}
+			if isToolSummaryLine(line) {
+				if toolLines >= briefingMaxToolLines {
+					continue
+				}
+				toolLines++
+			} else {
+				spoken++
 			}
 			budget -= len(line)
 			carried = append(carried, line)
@@ -315,7 +396,7 @@ func buildHistorySection(input BriefingInput, briefing *Briefing) string {
 		}
 	}
 	slices.Reverse(carried)
-	briefing.CarriedMessages = len(carried)
+	briefing.CarriedMessages = spoken
 	if len(carried) == 0 {
 		return ""
 	}
@@ -326,12 +407,47 @@ func buildHistorySection(input BriefingInput, briefing *Briefing) string {
 	)
 }
 
-// ConversationLines renders one session's typed conversational events into compact transcript lines.
+// CountSpokenLines returns the number of non-tool conversational lines in events.
+func CountSpokenLines(events []SessionEvent) int {
+	n := 0
+	for _, line := range ConversationLines(events) {
+		if !isToolSummaryLine(line) {
+			n++
+		}
+	}
+	return n
+}
+
+func flushToolRun(out *[]string, tools []string) []string {
+	switch len(tools) {
+	case 0:
+		return tools
+	case 1:
+		*out = append(*out, "agent ran "+tools[0])
+	default:
+		first := ClipChars(tools[0], 60)
+		last := ClipChars(tools[len(tools)-1], 60)
+		*out = append(*out, fmt.Sprintf("agent ran %d tools (%s, …, %s)", len(tools), first, last))
+	}
+	return tools[:0]
+}
+
+// ConversationLines renders one session's typed conversational events into compact transcript lines,
+// collapsing consecutive tool calls so tool-heavy sessions do not crowd out spoken messages.
 func ConversationLines(events []SessionEvent) []string {
 	out := make([]string, 0, len(events))
+	var toolRun []string
 	var lastAgentText string
 	hasLastAgent := false
 	for _, ev := range events {
+		if ev.Event.Kind == EventTool {
+			toolRun = append(toolRun, toolOneLiner(ev.Event.Name, ev.Event.Input))
+			continue
+		}
+		if ev.Event.Kind == EventToolResult || ev.Event.Kind == EventAssistantDelta {
+			continue
+		}
+		toolRun = flushToolRun(&out, toolRun)
 		switch ev.Event.Kind {
 		case EventUser, EventResume:
 			out = append(out, "you: "+sanitizeInlineTurn(ev.Event.Text, briefingMessageMaxChars))
@@ -358,14 +474,13 @@ func ConversationLines(events []SessionEvent) []string {
 				continue
 			}
 			out = append(out, "agent: "+sanitizeInlineTurn(trimmed, briefingMessageMaxChars))
-		case EventTool:
-			out = append(out, "agent ran "+toolOneLiner(ev.Event.Name, ev.Event.Input))
 		case EventMemory:
 			out = append(out, "agent saved to memory: "+sanitizeInlineTurn(ev.Event.Text, 300))
 		default:
 			// Non-conversational events are omitted from compact briefing transcripts.
 		}
 	}
+	_ = flushToolRun(&out, toolRun)
 	return out
 }
 

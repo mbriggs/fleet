@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mbriggs/fleet/internal/fleet"
 )
@@ -208,6 +209,18 @@ func TestApplyMigrationStepFromV3ToV6(t *testing.T) {
 			id TEXT PRIMARY KEY,
 			agent_id TEXT NOT NULL
 		);
+		CREATE TABLE questions (
+			id TEXT PRIMARY KEY,
+			session_id TEXT,
+			agent_id TEXT,
+			status TEXT NOT NULL,
+			body TEXT NOT NULL,
+			options_json TEXT NOT NULL DEFAULT '[]',
+			answer TEXT,
+			external_id TEXT,
+			created_at TEXT NOT NULL,
+			answered_at TEXT
+		);
 		CREATE TABLE notifications (
 			id TEXT PRIMARY KEY,
 			agent_id TEXT,
@@ -224,6 +237,8 @@ func TestApplyMigrationStepFromV3ToV6(t *testing.T) {
 		);
 		INSERT INTO agent_runtime (agent_id, schedule_state, consecutive_failures, updated_at)
 		VALUES ('ops', 'paused', 0, '2026-01-01T00:00:00Z');
+		INSERT INTO questions (id, status, body, external_id, created_at)
+		VALUES ('q1', 'pending', 'ship?', 'ext-q1', '2026-01-01T00:00:00Z');
 		INSERT INTO notifications (id, agent_id, external_id, created_at)
 		VALUES ('n1', 'ops', 'ext-1', '2026-01-01T00:00:00Z');
 	`
@@ -242,6 +257,10 @@ func TestApplyMigrationStepFromV3ToV6(t *testing.T) {
 	var delivery string
 	if err := raw.QueryRowContext(ctx, "SELECT delivery_status FROM notifications WHERE id = 'n1'").Scan(&delivery); err != nil || delivery != "delivered" {
 		t.Fatalf("expected backfilled delivered status for notification with external_id, got %q err=%v", delivery, err)
+	}
+	var qDelivery string
+	if err := raw.QueryRowContext(ctx, "SELECT delivery_status FROM questions WHERE id = 'q1'").Scan(&qDelivery); err != nil || qDelivery != "delivered" {
+		t.Fatalf("expected backfilled delivered status for question with external_id, got %q err=%v", qDelivery, err)
 	}
 	_ = raw.Close()
 }
@@ -337,5 +356,126 @@ func TestNormalizeDaemonSearchPathMiseShims(t *testing.T) {
 	}
 	if gotUnsafe := normalizeDaemonSearchPathWith("/usr/bin", unsafeMise); strings.Contains(gotUnsafe, unsafeShims) {
 		t.Fatalf("world-writable shims must not be injected: %s", gotUnsafe)
+	}
+}
+
+func TestMemoryLoadSharedContextPreservesRecentEntries(t *testing.T) {
+	t.Parallel()
+	db, err := OpenInMemoryDB()
+	if err != nil {
+		t.Fatalf("OpenInMemoryDB: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	ms := NewMemoryStore(t.TempDir(), db)
+
+	var bigLT strings.Builder
+	bigLT.WriteString("# Long-term Memory\nCurated rule: always run tests.\n\n")
+	for range 90 {
+		bigLT.WriteString("- 2026-10-01 00:00 UTC — historical padding line for shared memory truncation test\n")
+	}
+	bigLT.WriteString("- 2026-12-13 21:00 UTC — LATEST_SHARED_FACT\n")
+	if err := ms.Write(ctx, fleet.LongTermMemoryPath(), bigLT.String()); err != nil {
+		t.Fatalf("Write big MEMORY.md: %v", err)
+	}
+	todayRel, err := fleet.DailyMemoryPath(time.Now().UTC().Format("2006-01-02"))
+	if err != nil {
+		t.Fatalf("DailyMemoryPath: %v", err)
+	}
+	bigDaily := strings.Repeat("- 2026-12-13 01:00 UTC — early daily padding entry\n", 90) + "- 2026-12-13 23:59 UTC — LATEST_DAILY_FACT\n"
+	if err := ms.Write(ctx, todayRel, bigDaily); err != nil {
+		t.Fatalf("Write big daily: %v", err)
+	}
+	sharedCtx, err := ms.LoadSharedContext()
+	if err != nil {
+		t.Fatalf("LoadSharedContext: %v", err)
+	}
+	for _, want := range []string{"Curated rule: always run tests.", "LATEST_SHARED_FACT", "LATEST_DAILY_FACT"} {
+		if !strings.Contains(sharedCtx, want) {
+			t.Fatalf("LoadSharedContext missing %q:\n%s", want, sharedCtx)
+		}
+	}
+}
+
+func TestOutboxPendingMessagesAndUnstartedQueuedRecovery(t *testing.T) {
+	t.Parallel()
+	db, err := OpenInMemoryDB()
+	if err != nil {
+		t.Fatalf("OpenInMemoryDB: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+
+	// Unstarted queued session (pgid=NULL, started_at=NULL) survives RecoverInterruptedSessions for replay.
+	queuedID := fleet.NewSessionID()
+	snap := fleet.ExecutionSnapshot{
+		Harness: fleet.HarnessScript, WorkspacePolicy: fleet.WorkspaceReadonly,
+		Delivery: fleet.DeliveryReport, Permissions: fleet.PermissionReadOnly,
+		Notify: fleet.NotifyQuiet, Guardrails: fleet.DefaultGuardrails(),
+	}
+	if _, err := db.InsertSession(ctx, NewSession{
+		ID: queuedID, AgentID: "ops", Trigger: fleet.TriggerManual,
+		Snapshot: snap, Workdir: "/tmp", WorkspaceMode: fleet.ResolvedReadonly, Prompt: "queued work", LogPath: "/tmp/q.log",
+	}); err != nil {
+		t.Fatalf("InsertSession queued: %v", err)
+	}
+	startedID := fleet.NewSessionID()
+	if _, err := db.InsertSession(ctx, NewSession{
+		ID: startedID, AgentID: "ops", Trigger: fleet.TriggerManual,
+		Snapshot: snap, Workdir: "/tmp", WorkspaceMode: fleet.ResolvedReadonly, Prompt: "running work", LogPath: "/tmp/r.log",
+	}); err != nil {
+		t.Fatalf("InsertSession running: %v", err)
+	}
+	if _, err := db.MarkSessionRunning(ctx, startedID, "/tmp", nil, fleet.ResolvedReadonly); err != nil {
+		t.Fatalf("MarkSessionRunning: %v", err)
+	}
+
+	recovered, err := db.RecoverInterruptedSessions(ctx)
+	if err != nil || len(recovered) != 1 || recovered[0].SessionID != startedID {
+		t.Fatalf("expected only started session interrupted, got %+v err=%v", recovered, err)
+	}
+	unstarted, err := db.ListUnstartedQueuedSessions(ctx)
+	if err != nil || len(unstarted) != 1 || unstarted[0].ID != queuedID {
+		t.Fatalf("expected unstarted queued session preserved, got %+v err=%v", unstarted, err)
+	}
+
+	// EnqueueSessionReply atomically clears reply_channel and avoids duplicates.
+	ch := "telegram"
+	if err := db.SetSessionReplyChannel(ctx, startedID, &ch); err != nil {
+		t.Fatalf("SetSessionReplyChannel: %v", err)
+	}
+	nowTS := fleet.Now()
+	reply, ok, err := db.EnqueueSessionReply(ctx, startedID, "ops", "telegram", "all green", fleet.DeliveryPending, &nowTS)
+	if err != nil || !ok || reply.Body != "all green" {
+		t.Fatalf("EnqueueSessionReply 1 = %+v ok=%v err=%v", reply, ok, err)
+	}
+	if _, ok2, err := db.EnqueueSessionReply(ctx, startedID, "ops", "telegram", "dup", fleet.DeliveryPending, &nowTS); err != nil || ok2 {
+		t.Fatalf("expected second EnqueueSessionReply to be a no-op, ok=%v err=%v", ok2, err)
+	}
+	dueReplies, err := db.ListDueOutboundReplies(ctx, fleet.NewTimestamp(time.Now().UTC().Add(time.Second)), 10)
+	if err != nil || len(dueReplies) != 1 || dueReplies[0].ID != reply.ID {
+		t.Fatalf("ListDueOutboundReplies = %+v err=%v", dueReplies, err)
+	}
+	if listed, err := db.ListOutboundRepliesForSession(ctx, startedID); err != nil || len(listed) != 1 {
+		t.Fatalf("ListOutboundRepliesForSession = %+v err=%v", listed, err)
+	}
+
+	// Pending inbound messages claim in FIFO order and clear atomically.
+	if _, err := db.EnqueuePendingMessage(ctx, "ops", "first", &ch); err != nil {
+		t.Fatalf("EnqueuePendingMessage 1: %v", err)
+	}
+	if _, err := db.EnqueuePendingMessage(ctx, "ops", "second", nil); err != nil {
+		t.Fatalf("EnqueuePendingMessage 2: %v", err)
+	}
+	agents, err := db.ListAgentsWithPendingMessages(ctx)
+	if err != nil || len(agents) != 1 || agents[0] != "ops" {
+		t.Fatalf("ListAgentsWithPendingMessages = %+v err=%v", agents, err)
+	}
+	claimed, err := db.ClaimPendingMessages(ctx, "ops")
+	if err != nil || len(claimed) != 2 || claimed[0].Body != "first" || claimed[1].Body != "second" {
+		t.Fatalf("ClaimPendingMessages = %+v err=%v", claimed, err)
+	}
+	if again, err := db.ClaimPendingMessages(ctx, "ops"); err != nil || len(again) != 0 {
+		t.Fatalf("expected empty second claim, got %+v err=%v", again, err)
 	}
 }

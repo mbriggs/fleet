@@ -13,6 +13,7 @@ type RoutineMeta struct {
 	Schedule       *string              `yaml:"schedule,omitempty" json:"schedule"`
 	Delivery       *DeliveryPolicy      `yaml:"delivery,omitempty" json:"delivery"`
 	Permissions    *PermissionMode      `yaml:"permissions,omitempty" json:"permissions"`
+	Memory         *MemoryAccess        `yaml:"memory,omitempty" json:"memory,omitempty"`
 	Model          *string              `yaml:"model,omitempty" json:"model"`
 	Effort         *string              `yaml:"effort,omitempty" json:"effort"`
 	Overlap        OverlapPolicy        `yaml:"overlap" json:"overlap"`
@@ -201,7 +202,7 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 			"Record telemetry with `fleet metric record` and notify only on actionable degradation."
 	case RoutineTemplateRetro:
 		if meta.Description == "" {
-			meta.Description = "Weekly retrospective analyzing recent fleet sessions"
+			meta.Description = "Weekly retrospective analyzing recent fleet sessions and curating memory"
 		}
 		if meta.Schedule == nil {
 			meta.Schedule = strPtr("0 10 * * SUN")
@@ -209,9 +210,13 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 		meta.Permissions = permPtr(PermissionReadOnly)
 		meta.Delivery = delivPtr(DeliveryReport)
 		meta.Notify = notifyPtr(NotifyQuiet)
-		instructions = "Review recent sessions and pending/answered questions across agents.\n\n" +
-			"Identify recurring failures, timeouts, and guardrail outliers, and propose concrete\n" +
-			"improvements to agent instructions or pre-checks."
+		instructions = "Review recent sessions, answered questions, and memory files across agents.\n\n" +
+			"1. Identify recurring failures, timeouts, noisy alerts, and guardrail outliers, and propose\n" +
+			"   concrete improvements to agent instructions or pre-checks.\n" +
+			"2. Curate durable memory (`fleet memory list`, `fleet memory show <path>`): compact oversized\n" +
+			"   or stale notes in `MEMORY.md` and `agents/*.md` with `fleet memory write <path> --stdin`,\n" +
+			"   removing superseded entries while preserving active cursors, preferences, and lessons.\n" +
+			"3. Notify only with actionable proposals or meaningful memory cleanup."
 	case RoutineTemplatePatrol:
 		if meta.Description == "" {
 			meta.Description = "Scheduled fleet health check across all agents, sessions, and notifications"

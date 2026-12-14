@@ -220,13 +220,16 @@ func TestE2EAgentSocketIsolationPGIDExclusionAndGuardrails(t *testing.T) {
 python3 - <<'PY' > %q
 import json, os, socket, urllib.request
 
-def uds_get(sock_path, req_path, token=None):
+def uds_req(method, sock_path, req_path, token=None, payload=None):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.connect(sock_path)
-    hdrs = f"GET {req_path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+    body_bytes = payload.encode() if payload is not None else b""
+    hdrs = f"{method} {req_path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
     if token:
         hdrs += f"Authorization: Bearer {token}\r\n"
-    s.sendall((hdrs + "\r\n").encode())
+    if payload is not None:
+        hdrs += f"Content-Type: application/json\r\nContent-Length: {len(body_bytes)}\r\n"
+    s.sendall((hdrs + "\r\n").encode() + body_bytes)
     chunks = []
     while True:
         b = s.recv(65536)
@@ -245,13 +248,15 @@ admin_sock = %q
 victim_id = %q
 
 res = {}
-res["admin_pgid"] = uds_get(admin_sock, "/api/health")[0]
-res["victim_detail"] = uds_get(agent_sock, f"/api/sessions/{victim_id}", tok)[0]
-res["victim_raw"] = uds_get(agent_sock, f"/api/sessions/{victim_id}/raw", tok)[0]
-res["victim_list_filtered"] = uds_get(agent_sock, "/api/sessions?agent=victim", tok)[0]
-code_all, body_all = uds_get(agent_sock, "/api/sessions", tok)
+res["admin_pgid"] = uds_req("GET", admin_sock, "/api/health")[0]
+res["victim_detail"] = uds_req("GET", agent_sock, f"/api/sessions/{victim_id}", tok)[0]
+res["victim_raw"] = uds_req("GET", agent_sock, f"/api/sessions/{victim_id}/raw", tok)[0]
+res["victim_list_filtered"] = uds_req("GET", agent_sock, "/api/sessions?agent=victim", tok)[0]
+code_all, body_all = uds_req("GET", agent_sock, "/api/sessions", tok)
 res["unfiltered_code"] = code_all
 res["victim_leaked"] = (victim_id in body_all)
+res["own_mem_write"] = uds_req("PUT", agent_sock, "/api/memory/file", tok, json.dumps({"path": "agents/snooper/progress.md", "content": "# Progress\nStep 1\n"}))[0]
+res["victim_mem_write"] = uds_req("PUT", agent_sock, "/api/memory/file", tok, json.dumps({"path": "agents/victim.md", "content": "pwn"}))[0]
 print(json.dumps(res))
 PY
 echo "FLEET_SUMMARY=probed"
@@ -281,6 +286,8 @@ echo "FLEET_SUMMARY=probed"
 		VictimListFiltered int  `json:"victim_list_filtered"`
 		UnfilteredCode     int  `json:"unfiltered_code"`
 		VictimLeaked       bool `json:"victim_leaked"`
+		OwnMemWrite        int  `json:"own_mem_write"`
+		VictimMemWrite     int  `json:"victim_mem_write"`
 	}
 	if err := json.Unmarshal(rawProbe, &res); err != nil {
 		t.Fatalf("unmarshal probe %q: %v", string(rawProbe), err)
@@ -293,6 +300,9 @@ echo "FLEET_SUMMARY=probed"
 	}
 	if res.UnfilteredCode != 200 || res.VictimLeaked {
 		t.Fatalf("expected unfiltered /api/sessions to scope to own agent only, got %+v", res)
+	}
+	if res.OwnMemWrite != 200 || res.VictimMemWrite != 403 {
+		t.Fatalf("expected own topic memory write=200 and victim memory write=403, got %+v", res)
 	}
 
 	// Verify pre_check skip + circuit breaker trip after max_consecutive_failures=2 + post_check failure.

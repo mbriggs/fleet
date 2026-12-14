@@ -19,11 +19,12 @@ import (
 )
 
 const (
-	sessionColumns      = "id, agent_id, routine_id, trigger_kind, handoff_mode, status, snapshot_json, harness, model, native_session_id, workdir, lane_branch, workspace_mode, pgid, prompt, summary, error, exit_code, input_tokens, output_tokens, cost_usd, turns, duration_ms, post_check_passed, pr_url, rating, feedback_note, log_path, created_at, started_at, finished_at"
-	questionColumns     = "id, session_id, agent_id, status, body, options_json, answer, external_id, created_at, answered_at"
-	notificationColumns = "id, session_id, agent_id, source, delivery_status, delivery_error, body, external_id, created_at"
-	runtimeColumns      = "agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at"
-	oneShotColumns      = "id, agent_id, routine_id, prompt_override, run_at, status, session_id, created_at"
+	sessionColumns       = "id, agent_id, routine_id, trigger_kind, handoff_mode, status, snapshot_json, harness, model, native_session_id, workdir, lane_branch, workspace_mode, pgid, prompt, summary, error, exit_code, input_tokens, output_tokens, cost_usd, turns, duration_ms, post_check_passed, pr_url, rating, feedback_note, log_path, reply_channel, created_at, started_at, finished_at"
+	questionColumns      = "id, session_id, agent_id, status, body, options_json, answer, external_id, delivery_status, delivery_attempts, next_delivery_at, delivery_error, approval_json, created_at, answered_at"
+	notificationColumns  = "id, session_id, agent_id, source, delivery_status, delivery_attempts, next_delivery_at, delivery_error, body, external_id, created_at"
+	outboundReplyColumns = "id, session_id, agent_id, body, delivery_status, delivery_attempts, next_delivery_at, delivery_error, external_id, created_at"
+	runtimeColumns       = "agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at"
+	oneShotColumns       = "id, agent_id, routine_id, prompt_override, run_at, status, session_id, created_at"
 
 	failedNotificationsWindow = 24 * time.Hour
 )
@@ -96,7 +97,7 @@ func OpenDB(path string) (*Database, error) {
 	return &Database{db: sqldb}, nil
 }
 
-// OpenInMemoryDB opens an isolated in-memory SQLite database migrated to schema v6.
+// OpenInMemoryDB opens an isolated in-memory SQLite database migrated to schema v7.
 func OpenInMemoryDB() (*Database, error) {
 	q := url.Values{}
 	q.Set("mode", "memory")

@@ -59,7 +59,7 @@ Each workspace gets one logical agent with one roster row, one unified conversat
 
 To customize an agent’s image, click its icon in the conversation header or choose **Details → Edit image**. Choose a PNG, JPEG, WebP or GIF up to 10 MB. Zoom and drag to frame it, then select **Save image**. Fleet stores a single 160 × 160 PNG beside `agent.md` as `fleet-avatar.png`. **Use pixel icon** followed by **Save image** removes the custom file. If you track agent definitions in Git, include the PNG to share it or ignore it to keep it local.
 
-Agents live at `$FLEET_AGENTS_DIR/<name>/agent.md` with their routines at `$FLEET_AGENTS_DIR/<name>/routines/<routine>.md`. To track your agent definitions in git, set `agents_dir` in `$FLEET_HOME/config.toml` to a repository directory. Operational settings (`harness`, `repo`, `workspace`, `secrets`, `env`, `post_check`, `guardrails`, `extra_args`) stay on the parent agent; routines declare only schedule, prompt, `pre_check`, and light overrides (`delivery`, `permissions`, `model`, `effort`, `overlap`, `missed_schedule`, `notify`).
+Agents live at `$FLEET_AGENTS_DIR/<name>/agent.md` with their routines at `$FLEET_AGENTS_DIR/<name>/routines/<routine>.md`. To track your agent definitions in git, set `agents_dir` in `$FLEET_HOME/config.toml` to a repository directory. Operational settings (`harness`, `repo`, `workspace`, `secrets`, `env`, `post_check`, `guardrails`, `extra_args`) stay on the parent agent; routines declare only schedule, prompt, `pre_check`, and light overrides (`delivery`, `permissions`, `memory`, `model`, `effort`, `overlap`, `missed_schedule`, `notify`).
 
 ```markdown
 <!-- agents/my-app/routines/issue-triage.md -->
@@ -97,7 +97,7 @@ fleet send my-app "Add pagination to the events endpoint" --mode design
 
 ### Answer questions, resume, and take over sessions
 
-When an agent hits a judgment call, it calls `fleet ask`. If nobody answers within its short inline wait window, `fleet ask` parks the session and exits with code `75`. Answering from the dashboard, Telegram, or the CLI resumes the session automatically.
+When an agent hits a judgment call, it calls `fleet ask`. If nobody answers within its short inline wait window, `fleet ask` parks the session and exits with code `75`. Escalated harness tool approvals in `workspace-write` mode work the same way: if unanswered within the inline window (`approval_inline_wait_secs`), the session parks cleanly and resumes with a single-use pre-approval grant once you answer Allow from the dashboard, Telegram, or the CLI.
 
 ```sh
 fleet questions --pending
@@ -136,12 +136,13 @@ In Telegram, inline buttons and message replies answer parked `fleet ask` prompt
 
 ### Commands available inside an agent session
 
-Every new session receives a briefing assembled from shared memory, that agent's own notes, its routine list (plus a fleet overview for `ops`), sibling sessions running in parallel, and that agent's last 20 conversation messages. Inside a running session, `fleet` exposes scoped verbs for that session:
+Every new session receives a briefing assembled from shared memory, that agent's own notes (plus an index of any `agents/<name>/*.md` topic/progress files), recent notifications already sent to you, its routine list (plus a fleet overview for `ops`), sibling sessions running in parallel, and that agent's last 20 spoken conversation messages. Inside a running session, `fleet` exposes scoped verbs for that session:
 
 - `fleet ask "<question>" --option A --option B` (or `--stdin`) requests a decision from the operator.
-- `fleet notify "<message>"` (or `--stdin <<'EOF'`) sends a fire-and-forget Markdown update to the dashboard and Telegram.
+- `fleet notify "<message>"` (or `--stdin <<'EOF'`) sends a fire-and-forget Markdown update to the dashboard and Telegram (backed by a retrying outbox for transient Telegram failures).
 - `fleet routine list|init|show|edit|delete` and `fleet run|pause|unpause <agent:routine>` let a workspace agent manage its own routines (and `ops` manage routines across any agent) within the parent agent's permission bounds.
-- `fleet memory list|show|append|search` reads and writes Markdown notes under `$FLEET_HOME/memory/` with SQLite FTS5 search.
+- `fleet memory list|show|append|write|search` reads, appends, curates, and searches Markdown notes under `$FLEET_HOME/memory/` with SQLite FTS5 search.
+- `fleet schedule add <agent[:routine]> --at <+30m|RFC3339> [--prompt "<text>"]` schedules a one-shot follow-up run.
 - `fleet metric record <name> <value> --unit <unit>` records numeric time-series points that render as charts in the dashboard.
 - `fleet artifact add <kind> <label> <url-or-path>` attaches pull requests or report links to the session.
 

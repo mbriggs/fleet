@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
@@ -21,6 +22,8 @@ func (d *Daemon) RunSchedulerLoop() {
 	bootTime := time.Now().UTC()
 	lastWatchdog := time.Now()
 	lastPrune := time.Now()
+
+	d.ReplayQueuedSessions(d.shutdownCtx)
 
 	ticker := time.NewTicker(schedulerTickInterval)
 	defer ticker.Stop()
@@ -65,6 +68,12 @@ func (d *Daemon) tickOnce(ctx context.Context, bootTime, now time.Time) error {
 			firstErr = err
 		}
 	}
+
+	if err := d.FlushOutboxAt(ctx, now); err != nil {
+		slog.Warn("outbox flush failed", "error", err)
+		recordErr(err)
+	}
+	d.drainOrphanedPendingMessages(ctx)
 
 	if err := d.fireDueOneShots(ctx, now); err != nil {
 		slog.Warn("one-shot scheduling pass failed", "error", err)
@@ -184,6 +193,8 @@ func (d *Daemon) evaluateCronRoutine(ctx context.Context, agent fleet.AgentDef, 
 	switch {
 	case err == nil:
 		_ = d.db.SetLastScheduledAt(ctx, agent.Meta.Name, &rid, fleet.NewTimestamp(now))
+	case errors.Is(err, errMaxConcurrentSessions):
+		slog.Debug("scheduled routine deferred at global session capacity", "agent", agent.Meta.Name, "routine", rid)
 	case fleet.IsKind(err, fleet.ErrConflict):
 		slog.Debug("scheduled routine skipped", "agent", agent.Meta.Name, "routine", rid, "reason", err.Error())
 		_ = d.db.SetLastScheduledAt(ctx, agent.Meta.Name, &rid, fleet.NewTimestamp(now))

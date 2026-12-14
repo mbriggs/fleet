@@ -1,0 +1,306 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/mbriggs/fleet/internal/fleet"
+	"github.com/mbriggs/fleet/internal/store"
+)
+
+const (
+	outboxMaxAttempts      = 6
+	outboxFlushBatchLimit  = 50
+	replyChannelTelegram   = "telegram"
+	telegramUnavailMessage = "Telegram enabled in config.toml but client is unavailable (check secrets.toml)"
+)
+
+var outboxBackoffScheduleSecs = []uint64{10, 30, 90, 240, 600}
+
+func outboxNextRetryAt(now time.Time, attempts int) *fleet.Timestamp {
+	if attempts >= outboxMaxAttempts {
+		return nil
+	}
+	idx := attempts - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(outboxBackoffScheduleSecs) {
+		idx = len(outboxBackoffScheduleSecs) - 1
+	}
+	ts := fleet.NewTimestamp(now.UTC().Add(fleet.SafeSecondsDuration(outboxBackoffScheduleSecs[idx])))
+	return &ts
+}
+
+func (d *Daemon) initialOutboxState(now time.Time) (fleet.DeliveryStatus, *fleet.Timestamp) {
+	if d.outbound != nil {
+		ts := fleet.NewTimestamp(now.UTC())
+		return fleet.DeliveryPending, &ts
+	}
+	if d.Config().Telegram.Enabled {
+		return fleet.DeliveryFailed, nil
+	}
+	return fleet.DeliveryLocalOnly, nil
+}
+
+func (d *Daemon) sendNotificationInternal(
+	ctx context.Context,
+	sessionID *fleet.SessionID,
+	agentID *fleet.AgentID,
+	source fleet.NotificationSource,
+	body string,
+) (fleet.NotificationID, error) {
+	id := fleet.NewNotificationID()
+	now := time.Now().UTC()
+	initStatus, nextAt := d.initialOutboxState(now)
+	var initErr *string
+	if initStatus == fleet.DeliveryFailed {
+		msg := telegramUnavailMessage
+		initErr = &msg
+		slog.Warn("outbound notification delivery failed", "error", msg)
+		d.ReportTelegramDeliveryFailure(msg)
+	}
+
+	notif, err := d.db.CreateNotification(ctx, store.NewNotification{
+		ID:             id,
+		SessionID:      sessionID,
+		AgentID:        agentID,
+		Source:         source,
+		DeliveryStatus: initStatus,
+		NextDeliveryAt: nextAt,
+		DeliveryError:  initErr,
+		Body:           body,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	if d.outbound != nil {
+		notif = d.attemptNotificationDelivery(ctx, notif, now)
+	}
+
+	forceMacOS := shouldForceMacOSFallback(source, notif.DeliveryStatus)
+	if d.Config().MacOSNotifications || forceMacOS {
+		title := "fleet"
+		if agentID != nil {
+			title = fmt.Sprintf("fleet · %s", *agentID)
+		}
+		SendMacOSNotification(ctx, title, body)
+	}
+
+	d.emit(fleet.DomainEvent{Type: fleet.DomainNotificationCreated, Notification: &notif})
+	return id, nil
+}
+
+func (d *Daemon) attemptNotificationDelivery(ctx context.Context, notif fleet.NotificationRecord, now time.Time) fleet.NotificationRecord {
+	attempts := notif.DeliveryAttempts + 1
+	ext, err := d.outbound.SendNotification(ctx, notif.AgentID, notif.Body)
+	if err == nil {
+		d.ReportTelegramDeliveryOK()
+		upd := store.OutboxDeliveryUpdate{
+			Status:     fleet.DeliveryDelivered,
+			Attempts:   attempts,
+			ExternalID: ext,
+		}
+		if uerr := d.db.UpdateNotificationDelivery(ctx, notif.ID, upd); uerr != nil {
+			slog.Warn("failed updating delivered notification", "id", notif.ID, "error", uerr)
+		}
+		notif.DeliveryStatus = fleet.DeliveryDelivered
+		notif.DeliveryAttempts = attempts
+		notif.NextDeliveryAt = nil
+		notif.DeliveryError = nil
+		notif.ExternalID = ext
+		return notif
+	}
+
+	errStr := err.Error()
+	slog.Warn("outbound notification delivery failed", "id", notif.ID, "attempt", attempts, "error", errStr)
+	d.ReportTelegramDeliveryFailure(errStr)
+	nextAt := outboxNextRetryAt(now, attempts)
+	upd := store.OutboxDeliveryUpdate{
+		Status:   fleet.DeliveryFailed,
+		Attempts: attempts,
+		NextAt:   nextAt,
+		ErrMsg:   &errStr,
+	}
+	if uerr := d.db.UpdateNotificationDelivery(ctx, notif.ID, upd); uerr != nil {
+		slog.Warn("failed updating notification retry state", "id", notif.ID, "error", uerr)
+	}
+	notif.DeliveryStatus = fleet.DeliveryFailed
+	notif.DeliveryAttempts = attempts
+	notif.NextDeliveryAt = nextAt
+	notif.DeliveryError = &errStr
+	return notif
+}
+
+func (d *Daemon) deliverQuestionOutbound(ctx context.Context, q fleet.QuestionRecord) {
+	now := time.Now().UTC()
+	if d.outbound != nil {
+		d.attemptQuestionDelivery(ctx, q, now)
+	} else if d.Config().Telegram.Enabled {
+		errStr := telegramUnavailMessage
+		d.ReportTelegramDeliveryFailure(errStr)
+		_ = d.db.UpdateQuestionDelivery(ctx, q.ID, store.OutboxDeliveryUpdate{
+			Status: fleet.DeliveryFailed,
+			ErrMsg: &errStr,
+		})
+	}
+	if d.Config().MacOSNotifications {
+		title := "fleet question"
+		if q.AgentID != nil {
+			title = fmt.Sprintf("fleet · %s", *q.AgentID)
+		}
+		SendMacOSNotification(ctx, title, q.Body)
+	}
+}
+
+func (d *Daemon) attemptQuestionDelivery(ctx context.Context, q fleet.QuestionRecord, now time.Time) {
+	attempts := q.DeliveryAttempts + 1
+	ext, err := d.outbound.SendQuestion(ctx, q.ID, q.AgentID, q.Body, q.Options)
+	if err == nil {
+		d.ReportTelegramDeliveryOK()
+		if uerr := d.db.UpdateQuestionDelivery(ctx, q.ID, store.OutboxDeliveryUpdate{
+			Status:     fleet.DeliveryDelivered,
+			Attempts:   attempts,
+			ExternalID: ext,
+		}); uerr != nil {
+			slog.Warn("failed updating delivered question", "id", q.ID, "error", uerr)
+		}
+		return
+	}
+
+	errStr := err.Error()
+	slog.Warn("outbound question delivery failed", "id", q.ID, "attempt", attempts, "error", errStr)
+	d.ReportTelegramDeliveryFailure(errStr)
+	nextAt := outboxNextRetryAt(now, attempts)
+	if uerr := d.db.UpdateQuestionDelivery(ctx, q.ID, store.OutboxDeliveryUpdate{
+		Status:   fleet.DeliveryFailed,
+		Attempts: attempts,
+		NextAt:   nextAt,
+		ErrMsg:   &errStr,
+	}); uerr != nil {
+		slog.Warn("failed updating question retry state", "id", q.ID, "error", uerr)
+	}
+}
+
+func (d *Daemon) enqueueAndDeliverSessionReply(ctx context.Context, done fleet.SessionRecord) {
+	if done.Status == fleet.StatusParked || done.ReplyChannel == nil || *done.ReplyChannel != replyChannelTelegram {
+		return
+	}
+	body := FormatTelegramReply(done)
+	if body == "" {
+		_ = d.db.SetSessionReplyChannel(ctx, done.ID, nil)
+		return
+	}
+	now := time.Now().UTC()
+	initStatus, nextAt := d.initialOutboxState(now)
+	rec, enqueued, err := d.db.EnqueueSessionReply(ctx, done.ID, done.AgentID, replyChannelTelegram, body, initStatus, nextAt)
+	if err != nil {
+		slog.Warn("failed enqueueing durable session reply", "session", done.ID, "error", err)
+		return
+	}
+	if !enqueued || d.outbound == nil {
+		return
+	}
+	d.attemptOutboundReplyDelivery(ctx, rec, now)
+}
+
+func (d *Daemon) attemptOutboundReplyDelivery(ctx context.Context, rec fleet.OutboundReplyRecord, now time.Time) {
+	attempts := rec.DeliveryAttempts + 1
+	ext, err := d.outbound.SendReply(ctx, rec.Body)
+	if err == nil {
+		d.ReportTelegramDeliveryOK()
+		if uerr := d.db.UpdateOutboundReplyDelivery(ctx, rec.ID, store.OutboxDeliveryUpdate{
+			Status:     fleet.DeliveryDelivered,
+			Attempts:   attempts,
+			ExternalID: ext,
+		}); uerr != nil {
+			slog.Warn("failed updating delivered outbound reply", "id", rec.ID, "error", uerr)
+		}
+		return
+	}
+
+	errStr := err.Error()
+	slog.Warn("outbound reply delivery failed", "id", rec.ID, "attempt", attempts, "error", errStr)
+	d.ReportTelegramDeliveryFailure(errStr)
+	nextAt := outboxNextRetryAt(now, attempts)
+	if uerr := d.db.UpdateOutboundReplyDelivery(ctx, rec.ID, store.OutboxDeliveryUpdate{
+		Status:   fleet.DeliveryFailed,
+		Attempts: attempts,
+		NextAt:   nextAt,
+		ErrMsg:   &errStr,
+	}); uerr != nil {
+		slog.Warn("failed updating outbound reply retry state", "id", rec.ID, "error", uerr)
+	}
+}
+
+// FlushOutboxAt delivers any due pending or retryable notifications, questions, and ops replies.
+func (d *Daemon) FlushOutboxAt(ctx context.Context, now time.Time) error {
+	if d.outbound == nil {
+		return nil
+	}
+	nowTS := fleet.NewTimestamp(now.UTC())
+	if err := d.db.ClearStaleQuestionDeliveries(ctx); err != nil {
+		slog.Warn("clearing stale question deliveries failed", "error", err)
+	}
+
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	if notifs, err := d.db.ListDueNotificationDeliveries(ctx, nowTS, outboxFlushBatchLimit); err != nil {
+		recordErr(err)
+	} else {
+		for _, n := range notifs {
+			d.attemptNotificationDelivery(ctx, n, now)
+		}
+	}
+
+	if questions, err := d.db.ListDueQuestionDeliveries(ctx, nowTS, outboxFlushBatchLimit); err != nil {
+		recordErr(err)
+	} else {
+		for _, q := range questions {
+			d.attemptQuestionDelivery(ctx, q, now)
+		}
+	}
+
+	if replies, err := d.db.ListDueOutboundReplies(ctx, nowTS, outboxFlushBatchLimit); err != nil {
+		recordErr(err)
+	} else {
+		for _, r := range replies {
+			d.attemptOutboundReplyDelivery(ctx, r, now)
+		}
+	}
+	return firstErr
+}
+
+// FormatTelegramReply renders the final reply sent back to Telegram for a completed or failed ops session.
+func FormatTelegramReply(done fleet.SessionRecord) string {
+	switch done.Status {
+	case fleet.StatusCompleted:
+		if done.Summary == nil {
+			return ""
+		}
+		if strings.TrimSpace(*done.Summary) == "" {
+			return ""
+		}
+		return *done.Summary
+	case fleet.StatusParked:
+		return ""
+	default:
+		detail := ""
+		if done.Error != nil {
+			detail = strings.TrimSpace(*done.Error)
+		}
+		if detail == "" {
+			detail = fmt.Sprintf("Ops session ended with status `%s`.", done.Status)
+		}
+		return fmt.Sprintf("Error (%s): %s", done.Status, detail)
+	}
+}

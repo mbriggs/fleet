@@ -13,10 +13,11 @@ import (
 	"github.com/mbriggs/fleet/internal/workspace"
 )
 
-// Outbound is the narrow outbound channel interface (implemented by internal/telegram.Client).
+// Outbound is the narrow outbound channel interface (implemented by internal/telegram.Outbound).
 type Outbound interface {
 	SendNotification(ctx context.Context, agentID *fleet.AgentID, body string) (*string, error)
 	SendQuestion(ctx context.Context, questionID fleet.QuestionID, agentID *fleet.AgentID, body string, options []string) (*string, error)
+	SendReply(ctx context.Context, body string) (*string, error)
 }
 
 // Daemon is the single authoritative capability facade owning every domain invariant,
@@ -40,7 +41,7 @@ type Daemon struct {
 	lockFile       *os.File
 }
 
-// Boot acquires the exclusive instance lock on $FLEET_HOME/daemon.lock, opens SQLite v6,
+// Boot acquires the exclusive instance lock on $FLEET_HOME/daemon.lock, opens SQLite v7,
 // syncs memory FTS, recovers interrupted sessions + reaps verified orphan PGIDs.
 func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config, outbound Outbound) (*Daemon, error) {
 	if err := store.EnsureOwnerDir(paths.Home); err != nil {

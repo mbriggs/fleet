@@ -351,11 +351,8 @@ func TestBridgeSlashCommandsOffsetPersistenceAndOpsReply(t *testing.T) {
 	client.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return jsonHTTPResp(200, `{"ok":true,"result":{"message_id":1}}`), nil
 	})
-	watchers := newWatcherGroup(ctx)
-	defer watchers.stop()
-
 	rawNext := int64(15)
-	next := processUpdateBatch(ctx, client, d, 10, PollBatch{NextOffset: &rawNext}, watchers)
+	next := processUpdateBatch(ctx, client, d, 10, PollBatch{NextOffset: &rawNext})
 	if next != 15 {
 		t.Fatalf("expected offset 15, got %d", next)
 	}
@@ -378,7 +375,7 @@ func TestBridgeSlashCommandsOffsetPersistenceAndOpsReply(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WaitForSession 1: %v", err)
 	}
-	if got := formatOpsReply(d1); got != "first-reply" {
+	if got := daemon.FormatTelegramReply(d1); got != "first-reply" {
 		t.Fatalf("expected first-reply, got %q", got)
 	}
 
@@ -390,7 +387,7 @@ func TestBridgeSlashCommandsOffsetPersistenceAndOpsReply(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WaitForSession 2: %v", err)
 	}
-	if got := formatOpsReply(d2); !strings.HasPrefix(got, "Error (failed):") || strings.Contains(got, "first-reply") {
+	if got := daemon.FormatTelegramReply(d2); !strings.HasPrefix(got, "Error (failed):") || strings.Contains(got, "first-reply") {
 		t.Fatalf("expected Error (failed) without stale summary, got %q", got)
 	}
 }
