@@ -280,6 +280,45 @@ func restrictPermissionMode(a, b PermissionMode) PermissionMode {
 	return b
 }
 
+// MemoryAccess controls whether a routine session can read, append, or replace memory files.
+type MemoryAccess string
+
+const (
+	MemoryReadWrite  MemoryAccess = "read-write"
+	MemoryAppendOnly MemoryAccess = "append-only"
+	MemoryReadOnly   MemoryAccess = "read-only"
+)
+
+func ParseMemoryAccess(raw string) (MemoryAccess, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "read-write", "rw":
+		return MemoryReadWrite, nil
+	case "append-only", "append":
+		return MemoryAppendOnly, nil
+	case "read-only", "ro":
+		return MemoryReadOnly, nil
+	default:
+		return "", InvalidInput(fmt.Sprintf("unknown memory access policy '%s'", raw))
+	}
+}
+
+func (m *MemoryAccess) UnmarshalText(text []byte) error {
+	parsed, err := ParseMemoryAccess(string(text))
+	if err != nil {
+		return err
+	}
+	*m = parsed
+	return nil
+}
+
+// Effective normalizes an unset zero value to MemoryReadWrite.
+func (m MemoryAccess) Effective() MemoryAccess {
+	if m == "" {
+		return MemoryReadWrite
+	}
+	return m
+}
+
 // OverlapPolicy controls concurrent runs for scheduled/manual routines.
 type OverlapPolicy string
 

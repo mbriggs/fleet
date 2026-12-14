@@ -26,6 +26,7 @@ type outputParserRunner struct {
 	parser          harness.OutputParser
 	maxTurns        *int64
 	maxBudgetUSD    *float64
+	preApproved     *fleet.ToolApprovalMeta
 	ctrl            *SessionController
 	stdinCh         chan string
 	stdinClosed     bool
@@ -46,6 +47,7 @@ func (d *Daemon) runOutputParser(
 	maxTurns *int64,
 	maxBudgetUSD *float64,
 	prior harness.PriorUsage,
+	preApproved *fleet.ToolApprovalMeta,
 	ctrl *SessionController,
 	lineCh <-chan OutputLine,
 	stdinCh chan string,
@@ -65,6 +67,7 @@ func (d *Daemon) runOutputParser(
 		parser:         adapter.NewParser(prior),
 		maxTurns:       maxTurns,
 		maxBudgetUSD:   maxBudgetUSD,
+		preApproved:    preApproved,
 		ctrl:           ctrl,
 		stdinCh:        stdinCh,
 		approvalDoneCh: make(chan struct{}, maxConcurrentApprovals),
@@ -196,6 +199,31 @@ func (r *outputParserRunner) accumulateUsage(delta fleet.UsageDelta) {
 	}
 }
 
+func canonicalToolSignature(toolName string, rawInput json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(rawInput))
+	if trimmed == "" {
+		return toolName + ":{}"
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+		if canon, err := json.Marshal(parsed); err == nil {
+			return toolName + ":" + string(canon)
+		}
+	}
+	return toolName + ":" + trimmed
+}
+
+func (r *outputParserRunner) consumePreApproved(req harness.ApprovalRequest) bool {
+	if r.preApproved == nil {
+		return false
+	}
+	if canonicalToolSignature(r.preApproved.ToolName, r.preApproved.ToolInput) != canonicalToolSignature(req.ToolName, req.ToolInput) {
+		return false
+	}
+	r.preApproved = nil
+	return true
+}
+
 func (r *outputParserRunner) dispatchApprovals(reqs []harness.ApprovalRequest) {
 	for _, req := range reqs {
 		if reason, blocked := checkApprovalPolicy(r.d.paths.Home, req); blocked {
@@ -209,6 +237,26 @@ func (r *outputParserRunner) dispatchApprovals(reqs []harness.ApprovalRequest) {
 			continue
 		}
 		if r.stdinCh == nil || r.stdinClosed {
+			continue
+		}
+		if r.consumePreApproved(req) {
+			r.pendingEvents = append(r.pendingEvents, fleet.SessionEventKind{
+				Kind:     fleet.EventAnswer,
+				Question: "Approve tool call?\n" + req.Summary,
+				Answer:   "Allow (pre-approved from deferred decision)",
+			})
+			if wire, ok := r.adapter.FormatApprovalResponse(req, harness.ApprovalDecision{Allow: true}); ok {
+				r.sendStdin(wire)
+			}
+			continue
+		}
+		if r.d.reg.isParkingForQuestion(r.sessionID) {
+			if wire, ok := r.adapter.FormatApprovalResponse(req, harness.ApprovalDecision{
+				Allow:  false,
+				Reason: "session is already parking for a pending operator decision",
+			}); ok {
+				r.sendStdin(wire)
+			}
 			continue
 		}
 		if r.activeApprovals >= maxConcurrentApprovals {
@@ -258,6 +306,41 @@ func (r *outputParserRunner) awaitPendingApprovals() {
 	}
 }
 
+type approvalWaitState uint8
+
+const (
+	approvalAnswered approvalWaitState = iota
+	approvalTimedOut
+	approvalAborted
+)
+
+const deferredApprovalDenyMessage = "Tool approval deferred — waiting for operator decision. " +
+	"This session is now parking; stop immediately and end your turn without retrying this tool call or making further edits. " +
+	"You will be resumed automatically once the operator responds."
+
+func waitForApprovalInline(
+	ctx context.Context,
+	shutdownCtx context.Context,
+	waitCh <-chan string,
+	waitSecs uint64,
+) (answer string, state approvalWaitState, abortReason string) {
+	if waitSecs == 0 {
+		return "", approvalTimedOut, ""
+	}
+	timer := time.NewTimer(fleet.SafeSecondsDuration(waitSecs))
+	defer timer.Stop()
+	select {
+	case ans := <-waitCh:
+		return ans, approvalAnswered, ""
+	case <-timer.C:
+		return "", approvalTimedOut, ""
+	case <-ctx.Done():
+		return "", approvalAborted, "session cancelled"
+	case <-shutdownCtx.Done():
+		return "", approvalAborted, "daemon shutting down"
+	}
+}
+
 func (d *Daemon) forwardToolApproval(
 	ctx context.Context,
 	sessionID fleet.SessionID,
@@ -271,64 +354,70 @@ func (d *Daemon) forwardToolApproval(
 	options := []string{"Allow", "Deny"}
 	sidCopy := sessionID
 	aidCopy := agentID
+	initStatus, nextAt := d.initialOutboxState(time.Now().UTC())
+	meta := &fleet.ToolApprovalMeta{
+		ToolName:  req.ToolName,
+		ToolInput: req.ToolInput,
+		Summary:   req.Summary,
+	}
 
 	rec, err := d.db.CreateQuestion(d.shutdownCtx, store.NewQuestion{
-		ID:        qid,
-		SessionID: &sidCopy,
-		AgentID:   &aidCopy,
-		Body:      body,
-		Options:   options,
+		ID:             qid,
+		SessionID:      &sidCopy,
+		AgentID:        &aidCopy,
+		Body:           body,
+		Options:        options,
+		DeliveryStatus: initStatus,
+		NextDeliveryAt: nextAt,
+		ToolApproval:   meta,
 	})
 	if err != nil {
 		slog.Error("failed to create approval gate question", "session", sessionID, "error", err)
-		if wire, ok := harness.For(harnessKind).FormatApprovalResponse(req, harness.ApprovalDecision{
+		d.writeApprovalDecision(ctx, harnessKind, req, harness.ApprovalDecision{
 			Allow:  false,
 			Reason: "failed to create operator approval gate",
-		}); ok {
-			select {
-			case stdinCh <- wire:
-			case <-ctx.Done():
-			}
-		}
+		}, stdinCh)
 		return
 	}
 
 	waitCh := d.reg.registerInlineWaiter(qid)
 	d.emit(fleet.DomainEvent{Type: fleet.DomainQuestionCreated, Question: &rec})
-	d.deliverQuestionOutbound(d.shutdownCtx, qid, &aidCopy, body, options)
+	d.deliverQuestionOutbound(d.shutdownCtx, rec)
 
-	timer := time.NewTimer(approvalTimeout)
-	defer timer.Stop()
-
-	var decision harness.ApprovalDecision
-	var answered bool
-	select {
-	case ans := <-waitCh:
-		decision = classifyApprovalAnswer(ans)
-		answered = true
-	case <-timer.C:
-		decision = harness.ApprovalDecision{
-			Allow:  false,
-			Reason: fmt.Sprintf("operator approval timed out after %ds", int(approvalTimeout.Seconds())),
+	ans, waitState, abortReason := waitForApprovalInline(ctx, d.shutdownCtx, waitCh, d.effectiveApprovalWaitSecs())
+	switch waitState {
+	case approvalAnswered:
+		decision := classifyApprovalAnswer(ans)
+		d.recordApprovalEvent(sessionID, agentID, qid, body, decision)
+		d.writeApprovalDecision(ctx, harnessKind, req, decision, stdinCh)
+	case approvalTimedOut:
+		outcome := d.parkAfterAskTimeout(d.shutdownCtx, qid, &sidCopy, &aidCopy)
+		if outcome.Outcome == "answered" && outcome.Answer != nil {
+			decision := classifyApprovalAnswer(*outcome.Answer)
+			d.recordApprovalEvent(sessionID, agentID, qid, body, decision)
+			d.writeApprovalDecision(ctx, harnessKind, req, decision, stdinCh)
+			return
 		}
-	case <-ctx.Done():
-		decision = harness.ApprovalDecision{
-			Allow:  false,
-			Reason: "session cancelled",
+		ev := fleet.SessionEventKind{
+			Kind: fleet.EventWarning,
+			Text: fmt.Sprintf("Tool approval deferred (%s); parking session until operator responds", req.Summary),
 		}
-	case <-d.shutdownCtx.Done():
-		decision = harness.ApprovalDecision{
+		_, _ = d.db.AppendEvent(context.Background(), sessionID, ev)
+		d.emit(fleet.DomainEvent{Type: fleet.DomainSessionOutput, SessionID: sessionID, AgentID: agentID, Event: &ev})
+		d.writeApprovalDecision(ctx, harnessKind, req, harness.ApprovalDecision{
 			Allow:  false,
-			Reason: "daemon shutting down",
-		}
-	}
-
-	if !answered {
-		// Always remove inline waiter and expire pending question on abort/timeout/shutdown.
+			Reason: deferredApprovalDenyMessage,
+		}, stdinCh)
+	case approvalAborted:
 		d.reg.removeInlineWaiter(qid)
 		_, _ = d.db.ExpireQuestion(context.Background(), qid)
+		decision := harness.ApprovalDecision{Allow: false, Reason: abortReason}
+		d.recordApprovalEvent(sessionID, agentID, qid, body, decision)
+		d.writeApprovalDecision(ctx, harnessKind, req, decision, stdinCh)
 	}
+}
 
+func (d *Daemon) recordApprovalEvent(sessionID fleet.SessionID, agentID fleet.AgentID, qid fleet.QuestionID, body string, decision harness.ApprovalDecision) {
 	answerLabel := "Allow"
 	if !decision.Allow {
 		answerLabel = fmt.Sprintf("Deny (%s)", decision.Reason)
@@ -341,13 +430,16 @@ func (d *Daemon) forwardToolApproval(
 	}
 	_, _ = d.db.AppendEvent(context.Background(), sessionID, ev)
 	d.emit(fleet.DomainEvent{Type: fleet.DomainSessionOutput, SessionID: sessionID, AgentID: agentID, Event: &ev})
+}
 
-	if ctx.Err() == nil {
-		if wire, ok := harness.For(harnessKind).FormatApprovalResponse(req, decision); ok {
-			select {
-			case stdinCh <- wire:
-			case <-ctx.Done():
-			}
+func (d *Daemon) writeApprovalDecision(ctx context.Context, harnessKind fleet.HarnessKind, req harness.ApprovalRequest, decision harness.ApprovalDecision, stdinCh chan<- string) {
+	if ctx.Err() != nil {
+		return
+	}
+	if wire, ok := harness.For(harnessKind).FormatApprovalResponse(req, decision); ok {
+		select {
+		case stdinCh <- wire:
+		case <-ctx.Done():
 		}
 	}
 }

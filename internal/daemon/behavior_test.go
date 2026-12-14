@@ -47,6 +47,16 @@ func (s *stubOutbound) SendQuestion(_ context.Context, qid fleet.QuestionID, _ *
 	return &id, nil
 }
 
+func (s *stubOutbound) SendReply(_ context.Context, _ string) (*string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failNext {
+		return nil, errors.New("outbound reply failed")
+	}
+	id := s.extID
+	return &id, nil
+}
+
 func TestDaemonConversationArtifactsQuestionsAndCancel(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -341,7 +351,7 @@ func TestDaemonOverlapQueueApprovalsAndGuardrails(t *testing.T) {
 	maxBudget := 1.0
 	aggCh := make(chan parsedAggregate, 1)
 	go func() {
-		aggCh <- d.runOutputParser(sid, aid, fleet.HarnessScript, &maxTurns, &maxBudget, harness.PriorUsage{}, ctrl, lineCh, stdinCh)
+		aggCh <- d.runOutputParser(sid, aid, fleet.HarnessScript, &maxTurns, &maxBudget, harness.PriorUsage{}, nil, ctrl, lineCh, stdinCh)
 	}()
 
 	// First request targets $FLEET_HOME -> auto-denied without creating a human question.

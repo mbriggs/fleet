@@ -105,6 +105,7 @@ func agentAPIMux(d *daemon.Daemon) *http.ServeMux {
 	mux.HandleFunc("GET /api/memory", h.apiListMemory)
 	mux.HandleFunc("GET /api/memory/charts", h.apiMemoryCharts)
 	mux.HandleFunc("GET /api/memory/file", h.apiReadMemory)
+	mux.HandleFunc("PUT /api/memory/file", h.apiWriteMemory)
 	mux.HandleFunc("POST /api/memory/append", h.apiAppendMemory)
 	mux.HandleFunc("GET /api/memory/search", h.apiSearchMemory)
 

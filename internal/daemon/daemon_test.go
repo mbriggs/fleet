@@ -40,6 +40,14 @@ func (m *mockOutbound) SendQuestion(_ context.Context, _ fleet.QuestionID, _ *fl
 	return &id, nil
 }
 
+func (m *mockOutbound) SendReply(_ context.Context, _ string) (*string, error) {
+	if m.fail.Load() {
+		return nil, fleet.InternalErr("simulated telegram 502", nil)
+	}
+	id := "tg-r-1"
+	return &id, nil
+}
+
 func bootTestDaemon(t *testing.T, cfg fleet.Config, out Outbound) *Daemon {
 	t.Helper()
 	paths := fleet.PathsFromRoot(t.TempDir(), 0)

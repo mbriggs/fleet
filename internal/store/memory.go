@@ -318,7 +318,7 @@ func (m *MemoryStore) LoadSharedContext() (string, error) {
 	if lt, ok, err := m.ReadOptional(fleet.LongTermMemoryPath()); err != nil {
 		return "", err
 	} else if ok && strings.TrimSpace(lt) != "" {
-		sections = append(sections, fmt.Sprintf("### Long-term memory (`MEMORY.md`)\n%s", fleet.ClipChars(strings.TrimSpace(lt), 4000)))
+		sections = append(sections, fmt.Sprintf("### Long-term memory (`MEMORY.md`)\n%s", fleet.ClipMemoryForBriefing(lt, 4000)))
 	}
 
 	now := time.Now().UTC()
@@ -331,7 +331,7 @@ func (m *MemoryStore) LoadSharedContext() (string, error) {
 		if body, ok, err := m.ReadOptional(rel); err != nil {
 			return "", err
 		} else if ok && strings.TrimSpace(body) != "" {
-			sections = append(sections, fmt.Sprintf("### Daily log (`%s`)\n%s", rel, fleet.ClipChars(strings.TrimSpace(body), 3000)))
+			sections = append(sections, fmt.Sprintf("### Daily log (`%s`)\n%s", rel, fleet.ClipTailChars(strings.TrimSpace(body), 3000)))
 		}
 	}
 	return strings.Join(sections, "\n\n"), nil

@@ -2,11 +2,13 @@ package fleet
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSuggestGuardrailsBehavior(t *testing.T) {
@@ -220,6 +222,152 @@ func TestBriefingOverviewRedactionToolOneLinerAndConversationLines(t *testing.T)
 		t.Fatalf("expected deduplicated result matching assistant text:\n%s", joined)
 	}
 	_ = aid
+}
+
+func TestBriefingTailClippingToolCollapsingIndexAndNotifications(t *testing.T) {
+	t.Parallel()
+	aid, _ := ParseAgentID("my-app")
+
+	// Build a >5000-char append-only notes file with a curated preamble + timestamped bullets.
+	var notes strings.Builder
+	notes.WriteString("# Agent Notes: my-app\nPinned rule: never mutate prod DB.\n\n")
+	for i := range 90 {
+		fmt.Fprintf(&notes, "- 2026-10-%02d 12:00 UTC — historical entry number %d with padding text to exceed four thousand characters\n", (i%28)+1, i)
+	}
+	notes.WriteString("- 2026-12-13 21:00 UTC — LATEST_CRITICAL_CURSOR_999\n")
+
+	// Build a purely curated doc > 4000 chars (no timestamped bullets).
+	curated := "TOP_CURATED_ANCHOR\n" + strings.Repeat("middle curated text line\n", 220) + "BOTTOM_CURATED_ANCHOR"
+	clippedCurated := ClipMemoryForBriefing(curated, 1200)
+	if !strings.Contains(clippedCurated, "TOP_CURATED_ANCHOR") || !strings.Contains(clippedCurated, "BOTTOM_CURATED_ANCHOR") {
+		t.Fatalf("curated briefing clip dropped head or tail:\n%s", clippedCurated)
+	}
+
+	// Daily log tail clipping retains newest entries.
+	daily := strings.Repeat("- 2026-12-13 01:00 UTC — old log entry\n", 120) + "- 2026-12-13 23:55 UTC — NEWEST_DAILY_ENTRY\n"
+	clippedDaily := ClipTailChars(daily, 400)
+	if !strings.Contains(clippedDaily, "NEWEST_DAILY_ENTRY") || strings.Contains(clippedDaily, "01:00 UTC — old log entry\n- 2026-12-13 01:00 UTC — old log entry\n- 2026-12-13 01:00 UTC — old log entry\n- 2026-12-13 01:00 UTC — old log entry\n- 2026-12-13 01:00 UTC — old log entry\n- 2026-12-13 01:00 UTC — old log entry\n- 2026-12-13 01:00 UTC — old log entry\n- 2026-12-13 01:00 UTC — old log entry\n- 2026-12-13 01:00 UTC — old log entry\n- 2026-12-13 01:00 UTC — old log entry\n") {
+		t.Fatalf("ClipTailChars did not preserve newest daily entry:\n%s", clippedDaily)
+	}
+
+	// Build a tool-heavy session with 25 consecutive tools between spoken messages.
+	var events []SessionEvent
+	for i := range 20 {
+		events = append(events, SessionEvent{Event: SessionEventKind{Kind: EventUser, Text: fmt.Sprintf("spoken-msg-%d", i)}})
+		if i == 10 {
+			for j := range 25 {
+				events = append(events, SessionEvent{Event: SessionEventKind{
+					Kind:  EventTool,
+					Name:  "Read",
+					Input: json.RawMessage(fmt.Sprintf(`{"file_path":"/tmp/f%d.go"}`, j)),
+				}})
+			}
+		}
+	}
+
+	otherAgent := AgentID("ops")
+	b := BuildBriefing(BriefingInput{
+		AgentID:          aid,
+		CurrentSessionID: NewSessionID(),
+		AgentNotesPath:   string(MemoryPathForAgent(aid)),
+		AgentNotes:       notes.String(),
+		AgentMemoryIndex: []MemoryFileSummary{
+			{Path: "agents/my-app/progress-auth.md", Scope: "agent:my-app", Bytes: 512},
+		},
+		RecentNotifications: []NotificationRecord{
+			{
+				ID:             NewNotificationID(),
+				AgentID:        &otherAgent,
+				Source:         NotifySourceDaemon,
+				DeliveryStatus: DeliveryFailed,
+				Body:           "Already alerted about disk usage",
+				CreatedAt:      NewTimestamp(time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)),
+			},
+		},
+		RecentSessions: []SessionWithEvents{{
+			Session: SessionRecord{ID: NewSessionID(), AgentID: aid, Status: StatusCompleted},
+			Events:  events,
+		}},
+	})
+
+	for _, want := range []string{
+		"Pinned rule: never mutate prod DB.",
+		"LATEST_CRITICAL_CURSOR_999",
+		"### Your topic & progress files",
+		"`agents/my-app/progress-auth.md` (512 B)",
+		"## Already reported to the user",
+		"Already alerted about disk usage",
+		"delivery failed",
+		"agent ran 25 tools (Read: /tmp/f0.go, …, Read: /tmp/f24.go)",
+		"you: spoken-msg-0",
+		"you: spoken-msg-19",
+	} {
+		if !strings.Contains(b.Text, want) {
+			t.Fatalf("briefing missing %q:\n%s", want, b.Text)
+		}
+	}
+	if b.CarriedMessages != BriefingMessages {
+		t.Fatalf("expected %d carried spoken messages despite 25 tool calls, got %d", BriefingMessages, b.CarriedMessages)
+	}
+	if got := CountSpokenLines(events); got != 20 {
+		t.Fatalf("CountSpokenLines = %d, want 20", got)
+	}
+}
+
+func TestMemoryAccessPoliciesAndTopicSubfileAuth(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+
+	if m, err := ParseMemoryAccess("read-only"); err != nil || m != MemoryReadOnly {
+		t.Fatalf("ParseMemoryAccess read-only = %q, %v", m, err)
+	}
+	if m, err := ParseMemoryAccess("append-only"); err != nil || m != MemoryAppendOnly {
+		t.Fatalf("ParseMemoryAccess append-only = %q, %v", m, err)
+	}
+	if _, err := ParseMemoryAccess("bogus"); !IsKind(err, ErrInvalidInput) {
+		t.Fatalf("expected invalid input for bogus memory access, got %v", err)
+	}
+
+	subPath, err := ParseRelMemoryPath("agents/my-app/progress-auth.md")
+	if err != nil {
+		t.Fatalf("ParseRelMemoryPath subfile: %v", err)
+	}
+	if subPath.Scope() != "agent:my-app" {
+		t.Fatalf("expected scope agent:my-app, got %q", subPath.Scope())
+	}
+	if owner, ok := AgentMemoryOwner(subPath); !ok || owner != "my-app" {
+		t.Fatalf("AgentMemoryOwner = %q, %v", owner, ok)
+	}
+
+	appRW := AgentCaller(SessionAuth{SessionID: NewSessionID(), AgentID: "my-app", MemoryAccess: MemoryReadWrite})
+	if err := appRW.AuthorizeMemoryOp(subPath, MemoryWriteReplace, now); err != nil {
+		t.Fatalf("own topic subfile replace failed: %v", err)
+	}
+	if err := appRW.AuthorizeMemoryOp(MemoryPathForAgent("other"), MemoryWriteReplace, now); !IsKind(err, ErrForbidden) {
+		t.Fatalf("other agent memory write should be forbidden, got %v", err)
+	}
+
+	appAppend := AgentCaller(SessionAuth{SessionID: NewSessionID(), AgentID: "my-app", MemoryAccess: MemoryAppendOnly})
+	if err := appAppend.AuthorizeMemoryOp(MemoryPathForAgent("my-app"), MemoryWriteAppend, now); err != nil {
+		t.Fatalf("append-only session should allow append: %v", err)
+	}
+	if err := appAppend.AuthorizeMemoryOp(MemoryPathForAgent("my-app"), MemoryWriteReplace, now); !IsKind(err, ErrForbidden) {
+		t.Fatalf("append-only session must forbid replace, got %v", err)
+	}
+
+	appRO := AgentCaller(SessionAuth{SessionID: NewSessionID(), AgentID: "my-app", MemoryAccess: MemoryReadOnly})
+	if err := appRO.AuthorizeMemoryOp(MemoryPathForAgent("my-app"), MemoryWriteAppend, now); !IsKind(err, ErrForbidden) {
+		t.Fatalf("read-only session must forbid append, got %v", err)
+	}
+
+	opsCurator := AgentCaller(SessionAuth{
+		SessionID:    NewSessionID(),
+		AgentID:      "ops",
+		Capabilities: []AgentCapability{CapDispatchAgents, CapWriteSharedMemory},
+	})
+	if err := opsCurator.AuthorizeMemoryOp(subPath, MemoryWriteReplace, now); err != nil {
+		t.Fatalf("ops curator should curate workspace agent memory: %v", err)
+	}
 }
 
 func TestAgentValidationRoutineTemplatesAndSessionEvents(t *testing.T) {

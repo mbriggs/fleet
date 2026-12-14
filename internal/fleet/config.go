@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	DefaultWebPort              uint16 = 7420
-	DefaultAskInlineWaitSecs    uint64 = 45
-	DefaultConversationIdleMins uint64 = 720
-	DefaultTelegramTokenSecret         = "TELEGRAM_BOT_TOKEN" //nolint:gosec // G101: secret key name, not a credential value
+	DefaultWebPort                uint16 = 7420
+	DefaultAskInlineWaitSecs      uint64 = 45
+	DefaultApprovalInlineWaitSecs uint64 = 120
+	DefaultConversationIdleMins   uint64 = 720
+	DefaultTelegramTokenSecret           = "TELEGRAM_BOT_TOKEN" //nolint:gosec // G101: secret key name, not a credential value
 )
 
 // Paths holds resolved filesystem locations and listen port for one fleet instance.
@@ -176,6 +177,7 @@ type Config struct {
 	DefaultHarness          HarnessKind    `toml:"default_harness" json:"default_harness"`
 	DaemonPath              *string        `toml:"daemon_path,omitempty" json:"daemon_path,omitempty"`
 	AskInlineWaitSecs       uint64         `toml:"ask_inline_wait_secs" json:"ask_inline_wait_secs"`
+	ApprovalInlineWaitSecs  uint64         `toml:"approval_inline_wait_secs" json:"approval_inline_wait_secs"`
 	ConversationIdleMinutes uint64         `toml:"conversation_idle_minutes" json:"conversation_idle_minutes"`
 	MacOSNotifications      bool           `toml:"macos_notifications" json:"macos_notifications"`
 	Telegram                TelegramConfig `toml:"telegram" json:"telegram"`
@@ -202,6 +204,7 @@ func DefaultConfig() Config {
 		BindHost:                "127.0.0.1",
 		DefaultHarness:          HarnessClaude,
 		AskInlineWaitSecs:       DefaultAskInlineWaitSecs,
+		ApprovalInlineWaitSecs:  DefaultApprovalInlineWaitSecs,
 		ConversationIdleMinutes: DefaultConversationIdleMins,
 		Telegram: TelegramConfig{
 			TokenSecret: DefaultTelegramTokenSecret,

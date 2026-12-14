@@ -219,24 +219,7 @@ func TestPollingLoopCallbacksHandoffAndUnpark(t *testing.T) {
 		t.Fatalf("answered question = %q", msg)
 	}
 
-	// Test waitForSessionUnpark via event channel, closed channel, and context cancellation.
-	sid := fleet.NewSessionID()
-	evCh := make(chan fleet.DomainEvent, 2)
-	evCh <- fleet.DomainEvent{Type: fleet.DomainSessionUpdated, SessionID: sid, Status: fleet.StatusRunning}
-	if !waitForSessionUnpark(ctx, d, sid, evCh) {
-		t.Fatal("expected waitForSessionUnpark=true on non-parked update event")
-	}
-	close(evCh)
-	if waitForSessionUnpark(ctx, d, sid, evCh) {
-		t.Fatal("expected waitForSessionUnpark=false on closed channel")
-	}
-	canceledCtx, cancel := context.WithCancel(ctx)
-	cancel()
-	if waitForSessionUnpark(canceledCtx, d, sid, make(chan fleet.DomainEvent)) {
-		t.Fatal("expected waitForSessionUnpark=false on cancelled context")
-	}
-
-	// Exercise RunPollingLoop end-to-end: /status + freeform ops reply, then clean shutdown.
+	// Exercise RunPollingLoop end-to-end: /status + freeform ops reply (delivered via durable outbox), then clean shutdown.
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
@@ -265,5 +248,59 @@ func TestPollingLoopCallbacksHandoffAndUnpark(t *testing.T) {
 	case <-loopDone:
 	case <-time.After(3 * time.Second):
 		t.Fatal("RunPollingLoop did not exit after daemon shutdown")
+	}
+}
+
+func TestProcessUpdateBatchCoalescesConsecutiveFreeformMessages(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	client, err := NewClient("123456:ABCDEF_valid_token", 42, "https://api.telegram.org")
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	client.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return jsonHTTPResp(200, `{"ok":true,"result":{"message_id":700}}`), nil
+	})
+
+	paths := fleet.PathsFromRoot(t.TempDir(), 0)
+	d, err := daemon.Boot(ctx, paths, fleet.DefaultConfig(), NewOutbound(client))
+	if err != nil {
+		t.Fatalf("daemon.Boot: %v", err)
+	}
+	defer d.Shutdown()
+
+	opsID, _ := fleet.ParseAgentID("ops")
+	scriptH := fleet.HarnessScript
+	if _, err := d.CreateAgent(fleet.OperatorCaller(), daemon.CreateAgentInput{
+		Name: opsID, Template: fleet.TemplateOps, Harness: &scriptH,
+	}); err != nil {
+		t.Fatalf("CreateAgent ops: %v", err)
+	}
+	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\noverlap: queue\n---\necho \"FLEET_SUMMARY=got:$FLEET_MESSAGE\"\n"
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), opsID, opsMD); err != nil {
+		t.Fatalf("UpdateAgentSource ops: %v", err)
+	}
+
+	next := processUpdateBatch(ctx, client, d, 0, PollBatch{
+		Updates: []VerifiedUpdate{
+			{UpdateID: 10, Event: InboundEvent{Kind: InboundFreeformMessage, Text: "part one"}},
+			{UpdateID: 11, Event: InboundEvent{Kind: InboundFreeformMessage, Text: "part two"}},
+		},
+	})
+	if next != 12 {
+		t.Fatalf("expected next offset 12, got %d", next)
+	}
+	storedOffset, err := d.GetTelegramOffset(ctx)
+	if err != nil || storedOffset != 12 {
+		t.Fatalf("expected persisted offset 12, got %d err=%v", storedOffset, err)
+	}
+	sessions, err := d.ListSessions(ctx, fleet.OperatorCaller(), &opsID, 10)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("expected 1 coalesced session from 2 consecutive freeform messages, got %d err=%v", len(sessions), err)
+	}
+	done, err := d.WaitForSession(ctx, sessions[0].ID)
+	if err != nil || done.Prompt != "part one\n\npart two" {
+		t.Fatalf("expected coalesced prompt 'part one\\n\\npart two', got %q err=%v", done.Prompt, err)
 	}
 }

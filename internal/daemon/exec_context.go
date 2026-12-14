@@ -7,13 +7,17 @@ import (
 	"maps"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/mbriggs/fleet/internal/fleet"
 	"github.com/mbriggs/fleet/internal/store"
 	"github.com/mbriggs/fleet/internal/workspace"
 )
 
-const maxNotificationOutputChars = 900
+const (
+	maxNotificationOutputChars  = 900
+	briefingNotificationsWindow = 7 * 24 * time.Hour
+)
 
 func formatNotificationTarget(aid fleet.AgentID, routineID *fleet.RoutineID) string {
 	if routineID != nil {
@@ -172,8 +176,15 @@ func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.Sessi
 	if content, ok, err := d.memory.ReadOptional(notesPath); err == nil && ok {
 		agentNotes = content
 	}
+	agentIndex := d.listAgentMemorySubfiles(session.AgentID, notesPath)
 	sharedMemory, _ := d.memory.LoadSharedContext()
 	routines, fleetAgents := d.loadBriefingTopology(ctx, session.AgentID)
+	var notifFilter *fleet.AgentID
+	if len(fleetAgents) == 0 {
+		a := session.AgentID
+		notifFilter = &a
+	}
+	recentNotifs := d.loadBriefingNotifications(ctx, notifFilter)
 
 	aid := session.AgentID
 	recent, _ := d.db.ListSessions(ctx, &aid, 40)
@@ -188,14 +199,16 @@ func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.Sessi
 	}
 
 	briefing := fleet.BuildBriefing(fleet.BriefingInput{
-		AgentID:          session.AgentID,
-		CurrentSessionID: session.ID,
-		AgentNotesPath:   string(notesPath),
-		AgentNotes:       agentNotes,
-		SharedMemory:     sharedMemory,
-		Routines:         routines,
-		FleetAgents:      fleetAgents,
-		RecentSessions:   bundled,
+		AgentID:             session.AgentID,
+		CurrentSessionID:    session.ID,
+		AgentNotesPath:      string(notesPath),
+		AgentNotes:          agentNotes,
+		AgentMemoryIndex:    agentIndex,
+		SharedMemory:        sharedMemory,
+		Routines:            routines,
+		FleetAgents:         fleetAgents,
+		RecentNotifications: recentNotifs,
+		RecentSessions:      bundled,
 	})
 	if briefing.Text != "" {
 		b.WriteString("\n\n")
@@ -244,12 +257,35 @@ func (d *Daemon) loadBriefingEvents(ctx context.Context, currentID fleet.Session
 		}
 		for _, sid := range chunk {
 			if evs, ok := batch[sid]; ok {
-				collected += len(fleet.ConversationLines(evs))
+				collected += fleet.CountSpokenLines(evs)
 			}
 		}
 		maps.Copy(out, batch)
 	}
 	return out
+}
+
+func (d *Daemon) listAgentMemorySubfiles(agentID fleet.AgentID, notesPath fleet.RelMemoryPath) []fleet.MemoryFileSummary {
+	all := d.memory.List()
+	var subfiles []fleet.MemoryFileSummary
+	for _, f := range all {
+		if f.Path == notesPath {
+			continue
+		}
+		if owner, ok := fleet.AgentMemoryOwner(f.Path); ok && owner == agentID {
+			subfiles = append(subfiles, f)
+		}
+	}
+	return subfiles
+}
+
+func (d *Daemon) loadBriefingNotifications(ctx context.Context, filterAgent *fleet.AgentID) []fleet.NotificationRecord {
+	since := fleet.NewTimestamp(time.Now().UTC().Add(-briefingNotificationsWindow))
+	notifs, err := d.db.ListNotifications(ctx, filterAgent, &since, 10)
+	if err != nil {
+		return nil
+	}
+	return notifs
 }
 
 func (d *Daemon) loadBriefingTopology(ctx context.Context, agentID fleet.AgentID) ([]fleet.RoutineBriefingItem, []fleet.FleetAgentBriefingItem) {
@@ -326,17 +362,18 @@ func buildBaseRuntimeContext(agentID fleet.AgentID, snap fleet.ExecutionSnapshot
 		"You are running inside `fleet` as the `%s` agent.\n"+
 			"%s%s\n"+
 			"%s\n"+
-			"Your own notes live in `memory/agents/%s.md`.\n"+
-			"Always store durable facts, cursors, and decisions via `fleet memory append \"<note>\" [--agent|--long-term|--daily]` rather than harness-native memory.\n\n"+
+			"Your own notes live in `memory/agents/%s.md`, and you can keep topic or task-progress files under `memory/agents/%s/<topic>.md`.\n"+
+			"Always store durable facts, cursors, and decisions via `fleet memory append|write` rather than harness-native memory.\n\n"+
 			"Available `fleet` CLI commands (automatically scoped to this session):\n"+
 			"- `fleet ask '<question>' [--option A --option B]` (or `fleet ask --stdin ... <<'EOF'`) — ask the human when judgment is required; if it prints PARKED (exit 75), end your turn immediately.\n"+
 			"- `fleet notify '<message>'` (or `fleet notify --stdin <<'EOF'`) — send an async update on actionable findings. Notifications render Markdown in Telegram and the dashboard: for multi-part updates, pass Markdown via `--stdin <<'EOF'` with a bold 1-line headline, a blank line, short `-` bullets with bold lead-ins, and backticks for commands and paths.\n"+
-			"- `fleet memory show|append|search ...` — read, append, or search Markdown memory.\n"+
+			"- `fleet memory list|show|append|write|search ...` — read, append, rewrite/curate, or search Markdown memory (including `agents/%s/<topic>.md` progress files).\n"+
 			"- `fleet routine list|init|show|edit|delete ...` — manage routine definitions.\n"+
 			"- `fleet run|pause|unpause <agent>[:<routine>]` — trigger, pause, or resume routines.\n"+
+			"- `fleet schedule add <agent>[:<routine>] --at <+30m|RFC3339> [--prompt '<text>']` — schedule a one-shot follow-up.\n"+
 			"- `fleet metric record <name> <value> [--unit <unit>]` — record time-series metrics.\n"+
 			"- `fleet artifact add <kind> <label> <url-or-path>` — attach PR URLs or reports.",
-		agentID, routineLine, laneHint, deliveryHint, agentID,
+		agentID, routineLine, laneHint, deliveryHint, agentID, agentID, agentID,
 	)
 }
 

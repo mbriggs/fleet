@@ -217,6 +217,33 @@ func TestE2ECLIStatusDoctorRoutinesSecretsAndAttachErrors(t *testing.T) {
 	if code, err := executeArgs([]string{"ask", "--stdin", "duplicate arg"}, h.paths); err == nil || code == 0 {
 		t.Fatal("expected error when ask receives both --stdin and positional arg")
 	}
+
+	// Memory write via --stdin and --file, plus invalid flag combinations.
+	memWriteCmd := newRootCommand(h.paths)
+	memWriteCmd.SetIn(strings.NewReader("# Curated Ops\n- Keep clean\n"))
+	memWriteCmd.SetArgs(normalizeArgs([]string{"memory", "write", "--agent", "ops", "--stdin"}))
+	if err := memWriteCmd.Execute(); err != nil {
+		t.Fatalf("memory write --stdin: %v", err)
+	}
+	gotNotes, err := h.daemon.ReadMemory(fleet.OperatorCaller(), fleet.MemoryPathForAgent("ops"))
+	if err != nil || !strings.Contains(gotNotes, "Curated Ops") {
+		t.Fatalf("expected curated ops memory, got %q err=%v", gotNotes, err)
+	}
+	memFile := filepath.Join(t.TempDir(), "progress.md")
+	if err := os.WriteFile(memFile, []byte("# Progress\nStep 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runOK("memory", "write", "agents/ops/progress-auth.md", "--file", memFile)
+	gotSub, err := h.daemon.ReadMemory(fleet.OperatorCaller(), "agents/ops/progress-auth.md")
+	if err != nil || !strings.Contains(gotSub, "Step 1") {
+		t.Fatalf("expected written topic subfile, got %q err=%v", gotSub, err)
+	}
+	if code, err := executeArgs([]string{"memory", "write", "--agent", "ops"}, h.paths); err == nil || code == 0 {
+		t.Fatal("expected error when memory write omits both --stdin and --file")
+	}
+	if code, err := executeArgs([]string{"memory", "write", "--agent", "ops", "--stdin", "--file", memFile}, h.paths); err == nil || code == 0 {
+		t.Fatal("expected error when memory write passes both --stdin and --file")
+	}
 }
 
 func TestResolveBodyInput(t *testing.T) {

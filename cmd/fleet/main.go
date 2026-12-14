@@ -137,8 +137,8 @@ func normalizeArgs(args []string) []string {
 	}
 	if args[0] == "memory" && len(args) >= 2 {
 		switch args[1] {
-		case "show":
-			return append([]string{"memory", "show"}, normalizeOptionalFlags(args[2:], 0, map[string]bool{
+		case "show", "write":
+			return append([]string{"memory", args[1]}, normalizeOptionalFlags(args[2:], 0, map[string]bool{
 				"--agent": true,
 				"--job":   true,
 			})...)

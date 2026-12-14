@@ -6,18 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 
 	"github.com/mbriggs/fleet/internal/daemon"
 	"github.com/mbriggs/fleet/internal/fleet"
-)
-
-const (
-	maxOpsWatchers  = 8
-	opsWatchTimeout = 15 * time.Minute
 )
 
 // Outbound adapts *Client to daemon.Outbound.
@@ -52,40 +45,15 @@ func (o *Outbound) SendQuestion(ctx context.Context, questionID fleet.QuestionID
 	return &msgID, nil
 }
 
-type watcherGroup struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	active atomic.Int32
-}
-
-func newWatcherGroup(parent context.Context) *watcherGroup {
-	ctx, cancel := context.WithCancel(parent)
-	return &watcherGroup{ctx: ctx, cancel: cancel}
-}
-
-func (g *watcherGroup) trySpawn(fn func(ctx context.Context)) bool {
-	for {
-		cur := g.active.Load()
-		if cur >= maxOpsWatchers {
-			return false
-		}
-		if g.active.CompareAndSwap(cur, cur+1) {
-			break
-		}
+func (o *Outbound) SendReply(ctx context.Context, body string) (*string, error) {
+	msgID, err := o.client.SendMessage(ctx, body)
+	if err != nil {
+		return nil, err
 	}
-	g.wg.Add(1)
-	go func() {
-		defer g.wg.Done()
-		defer g.active.Add(-1)
-		fn(g.ctx)
-	}()
-	return true
-}
-
-func (g *watcherGroup) stop() {
-	g.cancel()
-	g.wg.Wait()
+	if msgID == "" {
+		return nil, nil
+	}
+	return &msgID, nil
 }
 
 // RunPollingLoop runs the long-polling Telegram inbound loop until the daemon shuts down.
@@ -95,8 +63,6 @@ func RunPollingLoop(client *Client, d *daemon.Daemon) {
 	if err != nil {
 		offset = 0
 	}
-	watchers := newWatcherGroup(shutdownCtx)
-	defer watchers.stop()
 
 	backoff := 2 * time.Second
 	for {
@@ -126,7 +92,7 @@ func RunPollingLoop(client *Client, d *daemon.Daemon) {
 
 		backoff = 2 * time.Second
 		d.ReportTelegramPollOK()
-		offset = processUpdateBatch(shutdownCtx, client, d, offset, batch, watchers)
+		offset = processUpdateBatch(shutdownCtx, client, d, offset, batch)
 	}
 }
 
@@ -136,16 +102,40 @@ func processUpdateBatch(
 	d *daemon.Daemon,
 	offset int64,
 	batch PollBatch,
-	watchers *watcherGroup,
 ) int64 {
-	for _, update := range batch.Updates {
+	i := 0
+	for i < len(batch.Updates) {
+		update := batch.Updates[i]
+		if update.Event.Kind == InboundFreeformMessage {
+			texts := []string{update.Event.Text}
+			maxID := update.UpdateID
+			j := i + 1
+			for j < len(batch.Updates) && batch.Updates[j].Event.Kind == InboundFreeformMessage {
+				texts = append(texts, batch.Updates[j].Event.Text)
+				if batch.Updates[j].UpdateID > maxID {
+					maxID = batch.Updates[j].UpdateID
+				}
+				j++
+			}
+			forwardToOps(ctx, client, d, strings.Join(texts, "\n\n"))
+			if next := maxID + 1; next > offset {
+				offset = next
+				if err := d.SetTelegramOffset(ctx, offset); err != nil {
+					slog.Warn("failed to persist Telegram offset", "error", err)
+				}
+			}
+			i = j
+			continue
+		}
+
+		handleInboundEvent(ctx, client, d, update.Event)
 		if next := update.UpdateID + 1; next > offset {
 			offset = next
+			if err := d.SetTelegramOffset(ctx, offset); err != nil {
+				slog.Warn("failed to persist Telegram offset", "error", err)
+			}
 		}
-		if err := d.SetTelegramOffset(ctx, offset); err != nil {
-			slog.Warn("failed to persist Telegram offset", "error", err)
-		}
-		handleInboundEvent(ctx, client, d, update.Event, watchers)
+		i++
 	}
 	if batch.NextOffset != nil && *batch.NextOffset > offset {
 		offset = *batch.NextOffset
@@ -156,17 +146,17 @@ func processUpdateBatch(
 	return offset
 }
 
-func handleInboundEvent(ctx context.Context, client *Client, d *daemon.Daemon, ev InboundEvent, watchers *watcherGroup) {
+func handleInboundEvent(ctx context.Context, client *Client, d *daemon.Daemon, ev InboundEvent) {
 	switch ev.Kind {
 	case InboundCallbackAnswer:
 		handleCallbackAnswer(ctx, client, d, ev.CallbackID, ev.QuestionID, ev.OptionIndex)
 	case InboundReplyToMessage:
-		handleReplyMessage(ctx, client, d, ev.ReplyToExternalID, ev.Text, watchers)
+		handleReplyMessage(ctx, client, d, ev.ReplyToExternalID, ev.Text)
 	case InboundSlashCommand:
 		reply := HandleSlashCommand(ctx, d, ev.Command, ev.Args)
 		_, _ = client.SendMessage(ctx, reply)
 	case InboundFreeformMessage:
-		forwardToOps(ctx, client, d, ev.Text, watchers)
+		forwardToOps(ctx, client, d, ev.Text)
 	}
 }
 
@@ -214,7 +204,7 @@ func resolveCallbackOption(ctx context.Context, d *daemon.Daemon, questionID fle
 	return q.Options[optionIndex], ""
 }
 
-func handleReplyMessage(ctx context.Context, client *Client, d *daemon.Daemon, replyToExternalID, text string, watchers *watcherGroup) {
+func handleReplyMessage(ctx context.Context, client *Client, d *daemon.Daemon, replyToExternalID, text string) {
 	q, err := d.FindQuestionByExternalID(ctx, fleet.OperatorCaller(), replyToExternalID)
 	if err == nil && q != nil && q.Status == fleet.QuestionPending {
 		reply := answerQuestionReply(ctx, d, q.ID, text)
@@ -227,7 +217,7 @@ func handleReplyMessage(ctx context.Context, client *Client, d *daemon.Daemon, r
 		_, _ = client.SendMessage(ctx, reply)
 		return
 	}
-	forwardToOps(ctx, client, d, text, watchers)
+	forwardToOps(ctx, client, d, text)
 }
 
 func answerQuestionReply(ctx context.Context, d *daemon.Daemon, questionID fleet.QuestionID, text string) string {
@@ -379,92 +369,14 @@ func cmdMemory(ctx context.Context, d *daemon.Daemon, query string) string {
 	return strings.Join(lines, "\n")
 }
 
-func forwardToOps(ctx context.Context, client *Client, d *daemon.Daemon, text string, watchers *watcherGroup) {
+func forwardToOps(ctx context.Context, client *Client, d *daemon.Daemon, text string) {
 	ops, err := d.FindTelegramOps(fleet.OperatorCaller())
 	if err != nil || ops == nil {
 		_, _ = client.SendMessage(ctx, "No ops agent configured (create one with `fleet agent init ops --template ops`).")
 		return
 	}
-	sess, err := d.SendMessage(ctx, fleet.OperatorCaller(), ops.Meta.Name, text, nil)
-	if err != nil {
+	if _, err := d.SendTelegramMessage(ctx, fleet.OperatorCaller(), ops.Meta.Name, text); err != nil {
 		_, _ = client.SendMessage(ctx, "Error: "+safeTelegramError(err))
 		return
-	}
-	sid := sess.ID
-	if !watchers.trySpawn(func(wctx context.Context) {
-		watchCtx, cancel := context.WithTimeout(wctx, opsWatchTimeout)
-		defer cancel()
-		watchOpsReply(watchCtx, client, d, sid)
-	}) {
-		slog.Warn("max concurrent Telegram ops watchers reached; skipping reply watcher")
-	}
-}
-
-func watchOpsReply(ctx context.Context, client *Client, d *daemon.Daemon, sid fleet.SessionID) {
-	events, unsub := d.SubscribeEvents()
-	defer unsub()
-
-	for {
-		done, err := d.WaitForSession(ctx, sid)
-		if err != nil {
-			return
-		}
-		if done.Status != fleet.StatusParked {
-			if msg := formatOpsReply(done); msg != "" {
-				_, _ = client.SendMessage(ctx, msg)
-			}
-			return
-		}
-		if !waitForSessionUnpark(ctx, d, sid, events) {
-			return
-		}
-	}
-}
-
-func waitForSessionUnpark(ctx context.Context, d *daemon.Daemon, sid fleet.SessionID, events <-chan fleet.DomainEvent) bool {
-	// Also poll periodically in case an event was dropped on a full broadcast channel.
-	ticker := time.NewTicker(1 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case ev, ok := <-events:
-			if !ok {
-				return false
-			}
-			if ev.Type == fleet.DomainSessionUpdated && ev.SessionID == sid && ev.Status != fleet.StatusParked {
-				return true
-			}
-		case <-ticker.C:
-			sess, _, _, err := d.GetSessionDetail(ctx, fleet.OperatorCaller(), sid.String())
-			if err == nil && sess.Status != fleet.StatusParked {
-				return true
-			}
-		}
-	}
-}
-
-func formatOpsReply(done fleet.SessionRecord) string {
-	switch done.Status {
-	case fleet.StatusCompleted:
-		if done.Summary == nil {
-			return ""
-		}
-		if strings.TrimSpace(*done.Summary) == "" {
-			return ""
-		}
-		return *done.Summary
-	case fleet.StatusParked:
-		return ""
-	default:
-		detail := ""
-		if done.Error != nil {
-			detail = strings.TrimSpace(*done.Error)
-		}
-		if detail == "" {
-			detail = fmt.Sprintf("Ops session ended with status `%s`.", done.Status)
-		}
-		return fmt.Sprintf("Error (%s): %s", done.Status, detail)
 	}
 }

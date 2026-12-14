@@ -11,7 +11,16 @@ type SessionAuth struct {
 	SessionID    SessionID         `json:"session_id"`
 	AgentID      AgentID           `json:"agent_id"`
 	Capabilities []AgentCapability `json:"capabilities"`
+	MemoryAccess MemoryAccess      `json:"memory_access,omitempty"`
 }
+
+// MemoryWriteOp distinguishes append-only writes from full-file replacement/curation.
+type MemoryWriteOp uint8
+
+const (
+	MemoryWriteAppend MemoryWriteOp = iota
+	MemoryWriteReplace
+)
 
 func (a SessionAuth) Has(cap AgentCapability) bool {
 	return slices.Contains(a.Capabilities, cap)
@@ -100,19 +109,39 @@ func (c Caller) AuthorizeAgentScope(target AgentID) error {
 	return Forbidden(fmt.Sprintf("agent '%s' is not authorized to manage agent '%s'", c.agent.AgentID, target))
 }
 
-// AuthorizeMemoryWrite enforces memory write scoping at timestamp `now`.
+// AuthorizeMemoryWrite enforces append memory write scoping at timestamp `now`.
 func (c Caller) AuthorizeMemoryWrite(path RelMemoryPath, now time.Time) error {
+	return c.AuthorizeMemoryOp(path, MemoryWriteAppend, now)
+}
+
+// AuthorizeMemoryOp enforces memory access policy and path scoping for append or replace writes.
+func (c Caller) AuthorizeMemoryOp(path RelMemoryPath, op MemoryWriteOp, now time.Time) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
 	if c.kind == callerOperator {
 		return nil
 	}
-	ownNotes := MemoryPathForAgent(c.agent.AgentID)
+	access := c.agent.MemoryAccess.Effective()
+	if access == MemoryReadOnly {
+		return Forbidden(fmt.Sprintf("agent '%s' session has read-only memory access", c.agent.AgentID))
+	}
+	if access == MemoryAppendOnly && op == MemoryWriteReplace {
+		return Forbidden(fmt.Sprintf("agent '%s' session has append-only memory access", c.agent.AgentID))
+	}
+	if owner, ok := AgentMemoryOwner(path); ok {
+		if owner == c.agent.AgentID {
+			return nil
+		}
+		if c.agent.Has(CapWriteSharedMemory) && c.agent.Has(CapDispatchAgents) {
+			return nil
+		}
+		return Forbidden(fmt.Sprintf("agent '%s' cannot write memory path '%s'", c.agent.AgentID, path))
+	}
 	todayPath, err := DailyMemoryPath(now.UTC().Format("2006-01-02"))
 	isToday := err == nil && path == todayPath
 	isShared := path == LongTermMemoryPath() || isToday
-	if path == ownNotes || (isShared && c.agent.Has(CapWriteSharedMemory)) {
+	if isShared && c.agent.Has(CapWriteSharedMemory) {
 		return nil
 	}
 	return Forbidden(fmt.Sprintf("agent '%s' cannot write memory path '%s'", c.agent.AgentID, path))

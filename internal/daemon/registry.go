@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -13,25 +14,29 @@ import (
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
+var errMaxConcurrentSessions = errors.New("maximum concurrent sessions reached")
+
 const (
-	maxConcurrentSessions  = 16
-	maxAskWaitSecs         = 600
-	maxMessageBytes        = 16 * 1024
-	maxQuestionOptions     = 20
-	maxQuestionOptionChars = 200
-	maxNotifPerSession     = 50
-	maxAskPerSession       = 20
-	maxMetricsPerSession   = 200
-	maxArtifactsPerSession = 50
-	webAuthNonceTTL        = 30 * time.Second
-	maxWebAuthNonces       = 64
-	eventBusSubBuffer      = 512
+	maxConcurrentSessions     = 16
+	maxAskWaitSecs            = 600
+	maxMessageBytes           = 16 * 1024
+	maxQuestionOptions        = 20
+	maxQuestionOptionChars    = 200
+	maxNotifPerSession        = 50
+	maxAskPerSession          = 20
+	maxMetricsPerSession      = 200
+	maxArtifactsPerSession    = 50
+	maxMemoryWritesPerSession = 30
+	webAuthNonceTTL           = 30 * time.Second
+	maxWebAuthNonces          = 64
+	eventBusSubBuffer         = 512
 )
 
 type queuedAnswer struct {
 	QuestionID   fleet.QuestionID
 	QuestionBody string
 	Answer       string
+	ToolApproval *fleet.ToolApprovalMeta
 }
 
 type activeSessionHandle struct {
@@ -45,6 +50,7 @@ type sessionQuota struct {
 	asks          uint32
 	metrics       uint32
 	artifacts     uint32
+	memoryWrites  uint32
 }
 
 type quotaKind int
@@ -54,6 +60,7 @@ const (
 	quotaAsk
 	quotaMetric
 	quotaArtifact
+	quotaMemoryWrite
 )
 
 type queueKey struct {
@@ -89,6 +96,9 @@ type sessionRegistry struct {
 	queuesMu sync.Mutex
 	queues   map[queueKey]*queueSlotEntry
 
+	dispatchMu  sync.Mutex
+	dispatchers map[fleet.AgentID]*sync.Mutex
+
 	noncesMu sync.Mutex
 	nonces   map[string]time.Time
 }
@@ -101,8 +111,21 @@ func newSessionRegistry() *sessionRegistry {
 		pgids:         map[fleet.SessionID]int32{},
 		tokens:        map[string]fleet.SessionAuth{},
 		queues:        map[queueKey]*queueSlotEntry{},
+		dispatchers:   map[fleet.AgentID]*sync.Mutex{},
 		nonces:        map[string]time.Time{},
 	}
+}
+
+func (r *sessionRegistry) lockAgentDispatch(agentID fleet.AgentID) func() {
+	r.dispatchMu.Lock()
+	mu, ok := r.dispatchers[agentID]
+	if !ok {
+		mu = &sync.Mutex{}
+		r.dispatchers[agentID] = mu
+	}
+	r.dispatchMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 // reserveSlot atomically enforces the global 16-session cap BEFORE any DB insert/update.
@@ -113,7 +136,11 @@ func (r *sessionRegistry) reserveSlot(sid fleet.SessionID, ctrl *SessionControll
 		return fleet.Conflict(fmt.Sprintf("session '%s' is already executing", sid))
 	}
 	if len(r.active) >= maxConcurrentSessions {
-		return fleet.Conflict(fmt.Sprintf("maximum concurrent sessions (%d) reached", maxConcurrentSessions))
+		return &fleet.Error{
+			Kind:    fleet.ErrConflict,
+			Message: fmt.Sprintf("conflict: maximum concurrent sessions (%d) reached", maxConcurrentSessions),
+			Cause:   errMaxConcurrentSessions,
+		}
 	}
 	r.active[sid] = &activeSessionHandle{ctrl: ctrl}
 	return nil
@@ -194,6 +221,8 @@ func (r *sessionRegistry) checkQuota(sid fleet.SessionID, kind quotaKind) error 
 		counter, limit, label = &q.metrics, maxMetricsPerSession, "metrics"
 	case quotaArtifact:
 		counter, limit, label = &q.artifacts, maxArtifactsPerSession, "artifacts"
+	case quotaMemoryWrite:
+		counter, limit, label = &q.memoryWrites, maxMemoryWritesPerSession, "memory writes"
 	}
 	if *counter >= limit {
 		return fleet.Forbidden(fmt.Sprintf("session exceeded per-session quota of %d %s", limit, label))
@@ -308,7 +337,7 @@ func (r *sessionRegistry) transitionAskToParking(qid fleet.QuestionID, sid *flee
 // deliverAnswer atomically delivers an answer inline OR queues it onto a Parking session
 // waiting on this exact question (fixed lock order waitersMu -> sessionsMu).
 // Returns true if handled inline or queued onto an active Parking session.
-func (r *sessionRegistry) deliverAnswer(qid fleet.QuestionID, sid *fleet.SessionID, body, answer string) bool {
+func (r *sessionRegistry) deliverAnswer(qid fleet.QuestionID, sid *fleet.SessionID, body, answer string, approval *fleet.ToolApprovalMeta) bool {
 	r.waitersMu.Lock()
 	defer r.waitersMu.Unlock()
 
@@ -328,6 +357,7 @@ func (r *sessionRegistry) deliverAnswer(qid fleet.QuestionID, sid *fleet.Session
 				QuestionID:   qid,
 				QuestionBody: body,
 				Answer:       answer,
+				ToolApproval: approval,
 			}
 			r.sessionsMu.Unlock()
 			return true
