@@ -177,6 +177,7 @@ async function startDaemon(reuse) {
     FLEET_ADMIN_SOCKET: path.join(home, 'admin.sock'),
     FLEET_AGENT_SOCKET: path.join(home, 'agent.sock'),
     FLEET_PORT: String(port),
+    FLEET_DISABLE_MACOS_NOTIFICATIONS: '1',
     RUST_LOG: process.env.RUST_LOG || 'warn',
   };
   const proc = spawn(FLEET_BIN, ['daemon'], { env, stdio: ['ignore', 'pipe', 'pipe'] });

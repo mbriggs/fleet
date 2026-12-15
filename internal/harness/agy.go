@@ -198,10 +198,18 @@ func (p *agyParser) parseResult(root map[string]json.RawMessage, out *ParsedOutp
 	if resp, ok := jsonString(res, "response"); ok {
 		if trimmed := strings.TrimSpace(resp); trimmed != "" {
 			out.FinalSummary = &trimmed
+			if jsonBool(res, "is_error") {
+				out.ErrorMessage = &trimmed
+			}
 			out.Events = append(out.Events, fleet.SessionEventKind{
 				Kind: fleet.EventResult,
 				Text: trimmed,
 			})
+		}
+	}
+	if errMsg, ok := jsonString(res, "error"); ok {
+		if trimmed := strings.TrimSpace(errMsg); trimmed != "" {
+			out.ErrorMessage = &trimmed
 		}
 	}
 	if cumTurns, ok := jsonInt64(res, "num_turns"); ok {

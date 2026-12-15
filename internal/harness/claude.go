@@ -179,6 +179,9 @@ func (p *claudeParser) parseResult(root map[string]json.RawMessage, out *ParsedO
 	if res, ok := jsonString(root, "result"); ok {
 		if trimmed := strings.TrimSpace(res); trimmed != "" {
 			out.FinalSummary = &trimmed
+			if jsonBool(root, "is_error") {
+				out.ErrorMessage = &trimmed
+			}
 			out.Events = append(out.Events, fleet.SessionEventKind{
 				Kind: fleet.EventResult,
 				Text: trimmed,

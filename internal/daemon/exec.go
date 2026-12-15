@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	maxConcurrentApprovals = 8
-	preCheckTimeout        = 120 * time.Second
-	postCheckTimeout       = 300 * time.Second
-	eventFlushInterval     = 50 * time.Millisecond
-	eventFlushBatchSize    = 32
+	maxConcurrentApprovals       = 8
+	preCheckTimeout              = 120 * time.Second
+	postCheckTimeout             = 300 * time.Second
+	eventFlushInterval           = 50 * time.Millisecond
+	eventFlushBatchSize          = 32
+	maxHarnessFailureDetailChars = 1200
 )
 
 type sessionRunMode struct {
@@ -31,9 +32,11 @@ type sessionRunMode struct {
 }
 
 type parsedAggregate struct {
-	SessionID  *string
-	Summary    *string
-	UsageDelta fleet.UsageDelta
+	SessionID    *string
+	Summary      *string
+	ErrorMessage *string
+	StderrTail   *string
+	UsageDelta   fleet.UsageDelta
 }
 
 func (d *Daemon) runSessionLifecycle(session fleet.SessionRecord, overlap fleet.OverlapPolicy, mode sessionRunMode, ctrl *SessionController) {
@@ -482,7 +485,7 @@ func (d *Daemon) runHarnessAndFinalize(
 		}
 	}
 
-	if status == fleet.StatusCompleted && lease.EffectiveMode == fleet.ResolvedLane && lease.PrimaryRepo != nil && lease.LaneBranch != nil {
+	if status != fleet.StatusParked && lease.EffectiveMode == fleet.ResolvedLane && lease.PrimaryRepo != nil && lease.LaneBranch != nil {
 		tornDown, tdErr := d.workspaces.TeardownLaneIfUnchanged(ctx, *lease.PrimaryRepo, lease.Workdir, *lease.LaneBranch, cfg.DaemonPath)
 		if tdErr != nil {
 			slog.Warn("lane teardown failed", "session", sessionID, "branch", *lease.LaneBranch, "error", tdErr)
@@ -505,6 +508,14 @@ func (d *Daemon) runHarnessAndFinalize(
 		PostCheckPassed: postCheckPassed,
 	}); err != nil {
 		return "", err
+	}
+
+	if status.IsFailure() {
+		errText := ""
+		if errMsg != nil {
+			errText = *errMsg
+		}
+		slog.Error("session failed", "session", sessionID, "agent", agentID, "status", status, "error", errText)
 	}
 
 	d.emit(fleet.DomainEvent{
@@ -560,7 +571,7 @@ func classifyStopReason(reason StopReason, agg parsedAggregate, snap fleet.Execu
 			}
 			return fleet.StatusCompleted, &code, nil
 		}
-		msg := fmt.Sprintf("harness exited with status %d", code)
+		msg := formatHarnessExitError(code, agg)
 		return fleet.StatusFailed, &code, &msg
 	case StopTimedOut:
 		msg := fmt.Sprintf("session exceeded timeout of %ds", snap.Guardrails.TimeoutSecs)
@@ -580,6 +591,27 @@ func classifyStopReason(reason StopReason, agg parsedAggregate, snap fleet.Execu
 		msg := "unknown stop reason"
 		return fleet.StatusFailed, nil, &msg
 	}
+}
+
+func formatHarnessExitError(code int32, agg parsedAggregate) string {
+	headline := fmt.Sprintf("harness exited with status %d", code)
+	detail := harnessFailureDetail(agg)
+	if detail == "" {
+		return headline
+	}
+	return headline + "\n" + detail
+}
+
+func harnessFailureDetail(agg parsedAggregate) string {
+	for _, cand := range []*string{agg.ErrorMessage, agg.StderrTail, agg.Summary} {
+		if cand == nil {
+			continue
+		}
+		if trimmed := strings.TrimSpace(*cand); trimmed != "" {
+			return fleet.ClipChars(trimmed, maxHarnessFailureDetailChars)
+		}
+	}
+	return ""
 }
 
 func resolveRepoPath(repo *string) (*string, error) {

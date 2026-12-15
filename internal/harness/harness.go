@@ -65,6 +65,7 @@ type ParsedOutput struct {
 	Events           []fleet.SessionEventKind
 	UsageDelta       fleet.UsageDelta
 	FinalSummary     *string
+	ErrorMessage     *string
 	ApprovalRequests []ApprovalRequest
 	TurnCompleted    bool
 }

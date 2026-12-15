@@ -687,3 +687,183 @@ func TestReportRoutineOnLaneAgentSkipsWorktreeProvision(t *testing.T) {
 		t.Fatalf("bin/worktree was invoked for a delivery:report routine")
 	}
 }
+
+func setupLaneGitRepo(t *testing.T) (primaryRepo, lanesRoot string) {
+	t.Helper()
+	tmp := t.TempDir()
+	primaryRepo = filepath.Join(tmp, "repo")
+	lanesRoot = filepath.Join(tmp, "lanes")
+	if err := os.MkdirAll(filepath.Join(primaryRepo, "bin"), 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), "git", append([]string{"-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = primaryRepo
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=Fleet Test",
+			"GIT_AUTHOR_EMAIL=test@fleet.local",
+			"GIT_COMMITTER_NAME=Fleet Test",
+			"GIT_COMMITTER_EMAIL=test@fleet.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(primaryRepo, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "initial")
+
+	script := `#!/bin/sh
+set -eu
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+  next)
+    branch="${1:?}"
+    dir="` + lanesRoot + `/$branch"
+    mkdir -p "` + lanesRoot + `"
+    git worktree add -b "$branch" "$dir" main >/dev/null 2>&1
+    gitdir="$(sed 's/^gitdir: //' "$dir/.git")"
+    printf 'LANE_PORT=4001\n' > "$dir/worktree.env"
+    printf 'LANE_PORT=4001\n' > "$gitdir/worktree.env"
+    printf '%s\n' "$dir"
+    ;;
+  teardown)
+    branch="${1:-}"
+    if [ "$branch" = "--prune-merged" ]; then
+      exit 0
+    fi
+    dir="` + lanesRoot + `/$branch"
+    git worktree remove --force "$dir" >/dev/null 2>&1 || true
+    git branch -D "$branch" >/dev/null 2>&1 || true
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(primaryRepo, "bin", "worktree"), []byte(script), 0o700); err != nil {
+		t.Fatalf("write bin/worktree: %v", err)
+	}
+	return primaryRepo, lanesRoot
+}
+
+func TestFailedSessionSurfacesHarnessErrorAndTearsDownCleanLane(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	paths := fleet.PathsFromRoot(filepath.Join(tmp, "home"), 0)
+	primaryRepo, _ := setupLaneGitRepo(t)
+
+	d, err := Boot(ctx, paths, fleet.DefaultConfig(), nil)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	defer d.Shutdown()
+
+	aid, _ := fleet.ParseAgentID("gs")
+	scriptH := fleet.HarnessScript
+	if _, err := d.CreateAgent(fleet.OperatorCaller(), CreateAgentInput{
+		Name: aid, Template: fleet.TemplateWorkspace, Harness: &scriptH, Repo: &primaryRepo,
+	}); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// 1. Clean lane that fails on stderr: error is surfaced in session + notification, clean lane is torn down.
+	cleanFailMD := "---\nname: gs\ndescription: GS\nharness: script\nrepo: " + primaryRepo + "\nworkspace: lane\ndelivery: pr\nnotify: quiet\n---\necho 'billing payment past due' >&2\nexit 1\n"
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, cleanFailMD); err != nil {
+		t.Fatalf("UpdateAgentSource clean fail: %v", err)
+	}
+	s1, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), aid, fleet.TriggerManual, nil)
+	if err != nil {
+		t.Fatalf("TriggerAgent clean fail: %v", err)
+	}
+	done1, err := d.WaitForSession(ctx, s1.ID)
+	if err != nil {
+		t.Fatalf("WaitForSession clean fail: %v", err)
+	}
+	if done1.Status != fleet.StatusFailed || done1.Error == nil {
+		t.Fatalf("expected failed session with error, got status=%s err=%v", done1.Status, done1.Error)
+	}
+	if !strings.Contains(*done1.Error, "harness exited with status 1") || !strings.Contains(*done1.Error, "billing payment past due") {
+		t.Fatalf("expected harness error detail in session.Error, got %q", *done1.Error)
+	}
+	if _, statErr := os.Stat(done1.Workdir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected clean unchanged lane %s to be torn down after failure, stat err=%v", done1.Workdir, statErr)
+	}
+	notifs, err := d.ListNotifications(ctx, fleet.OperatorCaller(), &aid, nil, 10)
+	if err != nil || len(notifs) == 0 {
+		t.Fatalf("expected failure notification, got %d err=%v", len(notifs), err)
+	}
+	if !strings.Contains(notifs[0].Body, "billing payment past due") {
+		t.Fatalf("expected failure notification body to include harness error, got:\n%s", notifs[0].Body)
+	}
+
+	// 2. Dirty lane that fails after editing a file: worktree must be preserved.
+	dirtyFailMD := "---\nname: gs\ndescription: GS\nharness: script\nrepo: " + primaryRepo + "\nworkspace: lane\ndelivery: pr\nnotify: quiet\n---\necho 'wip' > dirty.txt\necho 'failed mid-task' >&2\nexit 1\n"
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, dirtyFailMD); err != nil {
+		t.Fatalf("UpdateAgentSource dirty fail: %v", err)
+	}
+	s2, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), aid, fleet.TriggerManual, nil)
+	if err != nil {
+		t.Fatalf("TriggerAgent dirty fail: %v", err)
+	}
+	done2, err := d.WaitForSession(ctx, s2.ID)
+	if err != nil {
+		t.Fatalf("WaitForSession dirty fail: %v", err)
+	}
+	if done2.Status != fleet.StatusFailed || done2.Error == nil || !strings.Contains(*done2.Error, "failed mid-task") {
+		t.Fatalf("expected dirty fail error detail, got status=%s err=%v", done2.Status, done2.Error)
+	}
+	if _, statErr := os.Stat(filepath.Join(done2.Workdir, "dirty.txt")); statErr != nil {
+		t.Fatalf("expected dirty lane %s to be preserved after failure, stat err=%v", done2.Workdir, statErr)
+	}
+}
+
+func TestFormatHarnessExitErrorAndStderrTail(t *testing.T) {
+	t.Parallel()
+	strPtr := func(s string) *string { return &s }
+
+	// Priority: ErrorMessage > StderrTail > Summary > bare exit status.
+	if got := formatHarnessExitError(1, parsedAggregate{
+		ErrorMessage: strPtr("oauth_not_allowed"),
+		StderrTail:   strPtr("stderr noise"),
+		Summary:      strPtr("earlier assistant text"),
+	}); got != "harness exited with status 1\noauth_not_allowed" {
+		t.Fatalf("ErrorMessage priority mismatch: %q", got)
+	}
+	if got := formatHarnessExitError(2, parsedAggregate{
+		StderrTail: strPtr("fatal: panic"),
+		Summary:    strPtr("earlier assistant text"),
+	}); got != "harness exited with status 2\nfatal: panic" {
+		t.Fatalf("StderrTail priority mismatch: %q", got)
+	}
+	if got := formatHarnessExitError(1, parsedAggregate{
+		Summary: strPtr("Not logged in · Please run /login"),
+	}); got != "harness exited with status 1\nNot logged in · Please run /login" {
+		t.Fatalf("Summary fallback mismatch: %q", got)
+	}
+	if got := formatHarnessExitError(1, parsedAggregate{}); got != "harness exited with status 1" {
+		t.Fatalf("empty detail mismatch: %q", got)
+	}
+
+	// Notification formatter turns multiline harness exit error into headline + fenced block.
+	errMsg := formatHarnessExitError(1, parsedAggregate{ErrorMessage: strPtr("payment past due")})
+	wantNotif := "**gs:issues failed**\n\nharness exited with status 1\n\n```\npayment past due\n```"
+	if got := formatFailureNotification("gs:issues", fleet.StatusFailed, &errMsg); got != wantNotif {
+		t.Fatalf("notification format mismatch:\ngot:\n%s\n\nwant:\n%s", got, wantNotif)
+	}
+
+	// Stderr tail buffer trims blanks and evicts oldest lines past cap.
+	var r outputParserRunner
+	r.appendStderrTail("   ")
+	for i := 0; i < stderrTailLineCap+3; i++ {
+		r.appendStderrTail("line-" + string(rune('a'+i)))
+	}
+	if len(r.stderrLines) != stderrTailLineCap || r.stderrLines[0] != "line-d" {
+		t.Fatalf("unexpected stderr tail eviction: len=%d first=%q", len(r.stderrLines), r.stderrLines[0])
+	}
+}

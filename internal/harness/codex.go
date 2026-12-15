@@ -119,6 +119,10 @@ func (p *codexParser) ParseLine(line string) ParsedOutput {
 		p.parseItem(root, &out)
 	case "turn.completed":
 		parseCodexTurnUsage(root, &out)
+	case "error":
+		parseCodexTopError(root, &out)
+	case "turn.failed":
+		parseCodexTurnFailed(root, &out)
 	}
 	return out
 }
@@ -165,6 +169,9 @@ func (p *codexParser) parseItem(root map[string]json.RawMessage, out *ParsedOutp
 		}
 	case "error":
 		if msg, ok := jsonString(item, "message"); ok {
+			if trimmed := strings.TrimSpace(msg); trimmed != "" {
+				out.ErrorMessage = &trimmed
+			}
 			out.Events = append(out.Events, fleet.SessionEventKind{
 				Kind: fleet.EventWarning,
 				Text: msg,
@@ -198,4 +205,32 @@ func parseCodexTurnUsage(root map[string]json.RawMessage, out *ParsedOutput) {
 	reasoning, _ := jsonInt64(usage, "reasoning_output_tokens")
 	out.UsageDelta.InputTokens = max(baseIn, 0) + max(cacheWrite, 0)
 	out.UsageDelta.OutputTokens = max(baseOut, 0) + max(reasoning, 0)
+}
+
+func parseCodexTopError(root map[string]json.RawMessage, out *ParsedOutput) {
+	msg, ok := jsonString(root, "message")
+	if !ok {
+		return
+	}
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return
+	}
+	out.ErrorMessage = &trimmed
+	out.Events = append(out.Events, fleet.SessionEventKind{
+		Kind: fleet.EventError,
+		Text: trimmed,
+	})
+}
+
+func parseCodexTurnFailed(root map[string]json.RawMessage, out *ParsedOutput) {
+	rawErr, ok := root["error"]
+	if !ok {
+		return
+	}
+	var errObj map[string]json.RawMessage
+	if err := json.Unmarshal(rawErr, &errObj); err != nil || errObj == nil {
+		return
+	}
+	parseCodexTopError(errObj, out)
 }

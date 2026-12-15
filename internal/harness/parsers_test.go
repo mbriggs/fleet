@@ -161,3 +161,49 @@ func TestCodexAndScriptParserBranches(t *testing.T) {
 		t.Fatalf("unexpected plain script output: %+v", plain)
 	}
 }
+
+func TestHarnessParsersCaptureErrors(t *testing.T) {
+	t.Parallel()
+
+	// Claude result: is_error=true captures ErrorMessage; normal result leaves it nil.
+	cp := For(fleet.HarnessClaude).NewParser(PriorUsage{})
+	okRes := cp.ParseLine(`{"type":"result","is_error":false,"result":"all good"}`)
+	if okRes.ErrorMessage != nil || okRes.FinalSummary == nil || *okRes.FinalSummary != "all good" {
+		t.Fatalf("normal claude result should not set ErrorMessage: %+v", okRes)
+	}
+	errRes := cp.ParseLine(`{"type":"result","is_error":true,"result":"Claude Code can't use your Claude subscription"}`)
+	if errRes.ErrorMessage == nil || *errRes.ErrorMessage != "Claude Code can't use your Claude subscription" {
+		t.Fatalf("expected claude is_error result to set ErrorMessage, got %+v", errRes)
+	}
+
+	// Codex: item error, top-level error, and turn.failed all populate ErrorMessage.
+	xp := For(fleet.HarnessCodex).NewParser(PriorUsage{})
+	itemErr := xp.ParseLine(`{"type":"item.completed","item":{"type":"error","message":"rate limited"}}`)
+	if itemErr.ErrorMessage == nil || *itemErr.ErrorMessage != "rate limited" {
+		t.Fatalf("expected codex item error to set ErrorMessage, got %+v", itemErr)
+	}
+	topErr := xp.ParseLine(`{"type":"error","message":"auth expired"}`)
+	if topErr.ErrorMessage == nil || *topErr.ErrorMessage != "auth expired" || len(topErr.Events) != 1 || topErr.Events[0].Kind != fleet.EventError {
+		t.Fatalf("expected codex top-level error to set ErrorMessage and EventError, got %+v", topErr)
+	}
+	turnFail := xp.ParseLine(`{"type":"turn.failed","error":{"message":"context limit exceeded"}}`)
+	if turnFail.ErrorMessage == nil || *turnFail.ErrorMessage != "context limit exceeded" || len(turnFail.Events) != 1 || turnFail.Events[0].Kind != fleet.EventError {
+		t.Fatalf("expected codex turn.failed to set ErrorMessage and EventError, got %+v", turnFail)
+	}
+	// Malformed or empty error events are ignored safely.
+	_ = xp.ParseLine(`{"type":"error","message":"   "}`)
+	_ = xp.ParseLine(`{"type":"error"}`)
+	_ = xp.ParseLine(`{"type":"turn.failed"}`)
+	_ = xp.ParseLine(`{"type":"turn.failed","error":"not-an-object"}`)
+
+	// Agy: result with is_error=true or explicit error string sets ErrorMessage.
+	ap := For(fleet.HarnessAgy).NewParser(PriorUsage{})
+	agyFlag := ap.ParseLine(`{"type":"result","result":{"is_error":true,"response":"quota exceeded"}}`)
+	if agyFlag.ErrorMessage == nil || *agyFlag.ErrorMessage != "quota exceeded" {
+		t.Fatalf("expected agy is_error result to set ErrorMessage, got %+v", agyFlag)
+	}
+	agyErr := ap.ParseLine(`{"type":"result","result":{"error":"upstream unavailable"}}`)
+	if agyErr.ErrorMessage == nil || *agyErr.ErrorMessage != "upstream unavailable" {
+		t.Fatalf("expected agy error field to set ErrorMessage, got %+v", agyErr)
+	}
+}
