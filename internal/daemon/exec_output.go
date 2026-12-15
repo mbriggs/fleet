@@ -15,6 +15,11 @@ import (
 	"github.com/mbriggs/fleet/internal/store"
 )
 
+const (
+	stderrTailLineCap  = 12
+	stderrTailMaxBytes = 4096
+)
+
 type outputParserRunner struct {
 	d               *Daemon
 	ctx             context.Context
@@ -31,6 +36,8 @@ type outputParserRunner struct {
 	stdinCh         chan string
 	stdinClosed     bool
 	agg             parsedAggregate
+	stderrLines     []string
+	stderrBytes     int
 	runTurns        int64
 	runCost         float64
 	turnCompleted   bool
@@ -99,6 +106,10 @@ func (d *Daemon) runOutputParser(
 	if r.agg.Summary == nil {
 		r.agg.Summary = r.parser.FallbackSummary()
 	}
+	if len(r.stderrLines) > 0 {
+		joined := strings.Join(r.stderrLines, "\n")
+		r.agg.StderrTail = &joined
+	}
 	return r.agg
 }
 
@@ -137,8 +148,23 @@ func (r *outputParserRunner) flushEvents() {
 	}
 }
 
+func (r *outputParserRunner) appendStderrTail(text string) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return
+	}
+	clipped := fleet.ClipChars(trimmed, stderrTailMaxBytes)
+	for len(r.stderrLines) >= stderrTailLineCap || (r.stderrBytes+len(clipped) > stderrTailMaxBytes && len(r.stderrLines) > 0) {
+		r.stderrBytes -= len(r.stderrLines[0])
+		r.stderrLines = r.stderrLines[1:]
+	}
+	r.stderrLines = append(r.stderrLines, clipped)
+	r.stderrBytes += len(clipped)
+}
+
 func (r *outputParserRunner) handleLine(item OutputLine) {
 	if item.IsStderr {
+		r.appendStderrTail(item.Text)
 		r.pendingEvents = append(r.pendingEvents, fleet.SessionEventKind{Kind: fleet.EventStderr, Text: item.Text})
 	} else {
 		r.applyParsedLine(r.parser.ParseLine(item.Text))
@@ -158,6 +184,11 @@ func (r *outputParserRunner) applyParsedLine(parsed harness.ParsedOutput) {
 	if parsed.FinalSummary != nil {
 		s := *parsed.FinalSummary
 		r.agg.Summary = &s
+	}
+	if parsed.ErrorMessage != nil {
+		if trimmed := strings.TrimSpace(*parsed.ErrorMessage); trimmed != "" {
+			r.agg.ErrorMessage = &trimmed
+		}
 	}
 	for i := range parsed.Events {
 		ev := parsed.Events[i]

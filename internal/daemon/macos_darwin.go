@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -20,12 +21,28 @@ const (
 	maxNotifBody     = 256
 )
 
+var runMacOSNotificationScript = executeMacOSNotificationScript
+
 // SendMacOSNotification displays a best-effort native macOS Notification Center banner.
 func SendMacOSNotification(ctx context.Context, title, body string) {
+	script := buildMacOSNotificationScript(title, body)
+	if shouldSkipMacOSNotification() {
+		return
+	}
+	runMacOSNotificationScript(ctx, script)
+}
+
+func shouldSkipMacOSNotification() bool {
+	return os.Getenv("FLEET_DISABLE_MACOS_NOTIFICATIONS") == "1"
+}
+
+func buildMacOSNotificationScript(title, body string) string {
 	clippedTitle := fleet.ClipChars(title, maxNotifTitle)
 	clippedBody := fleet.ClipChars(body, maxNotifBody)
-	script := `display notification "` + escapeAppleScript(clippedBody) + `" with title "` + escapeAppleScript(clippedTitle) + `"`
+	return `display notification "` + escapeAppleScript(clippedBody) + `" with title "` + escapeAppleScript(clippedTitle) + `"`
+}
 
+func executeMacOSNotificationScript(ctx context.Context, script string) {
 	tctx, cancel := context.WithTimeout(ctx, osascriptTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, "/usr/bin/osascript", "-e", script)
