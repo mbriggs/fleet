@@ -95,7 +95,27 @@ func (d *Daemon) sendNotificationInternal(
 	return id, nil
 }
 
+// The immediate sender and scheduler can observe the same pending row.
+// Boot enforces one daemon per database. Reserve just this ID during I/O.
+func (d *Daemon) reserveDelivery(ctx context.Context, id any, attempts int) bool {
+	if _, busy := d.delivering.LoadOrStore(id, struct{}{}); busy {
+		return false
+	}
+	current, err := d.db.DeliveryCurrent(ctx, id, attempts)
+	if err != nil {
+		slog.Warn("checking pending delivery", "id", id, "error", err)
+	}
+	if !current {
+		d.delivering.Delete(id)
+	}
+	return current
+}
+
 func (d *Daemon) attemptNotificationDelivery(ctx context.Context, notif fleet.NotificationRecord, now time.Time) fleet.NotificationRecord {
+	if !d.reserveDelivery(ctx, notif.ID, notif.DeliveryAttempts) {
+		return notif
+	}
+	defer d.delivering.Delete(notif.ID)
 	attempts := notif.DeliveryAttempts + 1
 	ext, err := d.outbound.SendNotification(ctx, notif.AgentID, notif.Body)
 	if err == nil {
@@ -158,6 +178,10 @@ func (d *Daemon) deliverQuestionOutbound(ctx context.Context, q fleet.QuestionRe
 }
 
 func (d *Daemon) attemptQuestionDelivery(ctx context.Context, q fleet.QuestionRecord, now time.Time) {
+	if !d.reserveDelivery(ctx, q.ID, q.DeliveryAttempts) {
+		return
+	}
+	defer d.delivering.Delete(q.ID)
 	attempts := q.DeliveryAttempts + 1
 	ext, err := d.outbound.SendQuestion(ctx, q.ID, q.AgentID, q.Body, q.Options)
 	if err == nil {
@@ -209,6 +233,10 @@ func (d *Daemon) enqueueAndDeliverSessionReply(ctx context.Context, done fleet.S
 }
 
 func (d *Daemon) attemptOutboundReplyDelivery(ctx context.Context, rec fleet.OutboundReplyRecord, now time.Time) {
+	if !d.reserveDelivery(ctx, rec.ID, rec.DeliveryAttempts) {
+		return
+	}
+	defer d.delivering.Delete(rec.ID)
 	attempts := rec.DeliveryAttempts + 1
 	ext, err := d.outbound.SendReply(ctx, rec.Body)
 	if err == nil {
@@ -294,13 +322,6 @@ func FormatTelegramReply(done fleet.SessionRecord) string {
 	case fleet.StatusParked:
 		return ""
 	default:
-		detail := ""
-		if done.Error != nil {
-			detail = strings.TrimSpace(*done.Error)
-		}
-		if detail == "" {
-			detail = fmt.Sprintf("Ops session ended with status `%s`.", done.Status)
-		}
-		return fmt.Sprintf("Error (%s): %s", done.Status, detail)
+		return "I couldn’t finish that request. I saved the details in Fleet."
 	}
 }

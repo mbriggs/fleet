@@ -18,7 +18,7 @@ import (
 const (
 	truncationSuffix      = "\n…[truncated]"
 	truncationSuffixUTF16 = 13
-	inlineNotifyMaxUTF16  = 100
+
 	spaciousListItemRunes = 95
 )
 
@@ -45,36 +45,17 @@ func MarkdownToTelegramHTML(markdown string) string {
 	return rendered
 }
 
-// FormatNotificationHTML renders an agent-prefixed notification as Telegram HTML without letting
-// the prefix interfere with block-level Markdown or crowd multiline/long messages.
+// FormatNotificationHTML leaves the operator's voice unadorned.
 func FormatNotificationHTML(agentID *fleet.AgentID, body string) string {
-	bodyHTML := MarkdownToTelegramHTML(body)
-	if agentID == nil {
-		return bodyHTML
+	rendered := MarkdownToTelegramHTML(body)
+	if agentID == nil || *agentID == "ops" {
+		return rendered
 	}
-	prefix := "<b>[" + escapeHTML(agentID.String()) + "]</b>"
-	if bodyHTML == "" {
-		return prefix
-	}
-	if startsWithBlockElement(body, bodyHTML) ||
-		strings.ContainsRune(bodyHTML, '\n') ||
-		totalVisibleUTF16(tokenizeTelegramHTML(bodyHTML)) > inlineNotifyMaxUTF16 {
-		return prefix + "\n" + bodyHTML
-	}
-	return prefix + " " + bodyHTML
+	return strings.TrimSpace(rendered + "\n\n<i>— " + escapeHTML(agentID.String()) + "</i>")
 }
 
-// FormatQuestionHTML renders a fleet ask question header and Markdown body as Telegram HTML.
 func FormatQuestionHTML(agentID *fleet.AgentID, body string) string {
-	headerHTML := "<i>Question</i>"
-	if agentID != nil {
-		headerHTML = "<b>[" + escapeHTML(agentID.String()) + "]</b> · <i>Question</i>"
-	}
-	bodyHTML := MarkdownToTelegramHTML(body)
-	if bodyHTML == "" {
-		return headerHTML
-	}
-	return headerHTML + "\n" + bodyHTML
+	return FormatNotificationHTML(agentID, body)
 }
 
 // StripTelegramHTML strips Telegram HTML tags and decodes basic entities for the plain-text fallback path.
@@ -221,27 +202,6 @@ func escapeAttr(value string) string {
 		}
 	}
 	return b.String()
-}
-
-func startsWithBlockElement(rawMarkdown, renderedHTML string) bool {
-	if strings.HasPrefix(renderedHTML, "<pre") ||
-		strings.HasPrefix(renderedHTML, "<blockquote") ||
-		strings.HasPrefix(renderedHTML, "• ") ||
-		strings.HasPrefix(renderedHTML, "☑ ") ||
-		strings.HasPrefix(renderedHTML, "☐ ") ||
-		strings.HasPrefix(renderedHTML, "———") {
-		return true
-	}
-	first := strings.TrimLeft(rawMarkdown, " \t\n\r")
-	return strings.HasPrefix(first, "#") || startsWithOrderedListMarker(first)
-}
-
-func startsWithOrderedListMarker(s string) bool {
-	i := 0
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		i++
-	}
-	return i > 0 && i+2 <= len(s) && (s[i:i+2] == ". " || s[i:i+2] == ") ")
 }
 
 func sanitizeCodeLang(info string) string {

@@ -375,3 +375,25 @@ func (d *Database) ListAgentsWithPendingMessages(ctx context.Context) ([]fleet.A
 	}
 	return out, nil
 }
+
+// DeliveryCurrent rechecks a due row after the daemon reserves its ID.
+// The scheduler may have read the row before another sender finished.
+func (d *Database) DeliveryCurrent(ctx context.Context, id any, attempts int) (bool, error) {
+	var query string
+	switch id.(type) {
+	case fleet.NotificationID:
+		query = "SELECT 1 FROM notifications WHERE id = ?"
+	case fleet.QuestionID:
+		query = "SELECT 1 FROM questions WHERE id = ? AND status = 'pending'"
+	case fleet.OutboundReplyID:
+		query = "SELECT 1 FROM outbound_replies WHERE id = ?"
+	default:
+		return false, fmt.Errorf("unknown delivery ID %T", id)
+	}
+	var one int
+	err := d.db.QueryRowContext(ctx, query+" AND delivery_attempts = ? AND next_delivery_at IS NOT NULL AND delivery_status IN ('pending','failed')", id, attempts).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, sqlErr(err)
+}

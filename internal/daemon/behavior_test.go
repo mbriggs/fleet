@@ -562,65 +562,33 @@ func TestDaemonNotificationFormatters(t *testing.T) {
 		t.Fatalf("failed verb = %q", got)
 	}
 
-	// Workspace failure with multiline stderr separates headline and fenced stderr block.
-	worktreeErr := "workspace error: bin/worktree next fleet-gs-0bfed3d1 failed (exit 1): " +
-		"/Users/matt/src/gs/.claude/worktrees/fleet-gs-0bfed3d1/bin/worktree.lane: line 103: pnpm: command not found\n" +
-		"bin/worktree: lane_provision 0 failed (exit 127); worktree.env not written"
-	gotFail := formatFailureNotification("gs:infra", fleet.StatusFailed, &worktreeErr)
-	wantFail := "**gs:infra failed**\n\n" +
-		"workspace error: bin/worktree next fleet-gs-0bfed3d1 failed (exit 1)\n\n" +
-		"```\n/Users/matt/src/gs/.claude/worktrees/fleet-gs-0bfed3d1/bin/worktree.lane: line 103: pnpm: command not found\n" +
-		"bin/worktree: lane_provision 0 failed (exit 127); worktree.env not written\n```"
-	if gotFail != wantFail {
-		t.Fatalf("formatFailureNotification mismatch:\ngot:\n%s\n\nwant:\n%s", gotFail, wantFail)
+	workspaceErr := "workspace error: bin/worktree next failed (exit 1): /private/path"
+	guardrail := "session exceeded max_turns guardrail (31 > 30)"
+	for _, tc := range []struct {
+		status fleet.SessionStatus
+		err    *string
+		want   string
+	}{
+		{fleet.StatusFailed, &workspaceErr, "workspace ready"},
+		{fleet.StatusFailed, &guardrail, "run limit"},
+		{fleet.StatusTimedOut, nil, "timed out"},
+	} {
+		got := formatCompletionNotification("gs:infra", tc.status, nil, tc.err)
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "/private") || strings.Contains(got, "**") {
+			t.Fatal(got)
+		}
 	}
-
-	// Single-line guardrail error stays concise with no code fence.
-	guardrailErr := "session exceeded max_turns guardrail (31 > 30)"
-	if got := formatFailureNotification("gs:infra", fleet.StatusFailed, &guardrailErr); got != "**gs:infra failed**\n\nsession exceeded max_turns guardrail (31 > 30)" {
-		t.Fatalf("guardrail failure = %q", got)
+	sum := "All 35 prod alarms look good."
+	if got := formatCompletionNotification("gs:infra", fleet.StatusCompleted, &sum, nil); got != sum {
+		t.Fatal(got)
 	}
-	if got := formatFailureNotification("gs", fleet.StatusTimedOut, nil); got != "**gs timed out**\n\nunknown failure" {
-		t.Fatalf("nil err failure = %q", got)
+	if got := formatCompletionNotification("gs:infra", fleet.StatusCompleted, nil, nil); !strings.Contains(got, "without a summary") {
+		t.Fatal(got)
 	}
-
-	// Edge cases in splitErrorSummaryAndOutput and formatCodeFence.
-	if s, raw := splitErrorSummaryAndOutput("post_check failed (exit 2):   "); s != "post_check failed (exit 2)" || raw != "" {
-		t.Fatalf("empty exit tail = %q, %q", s, raw)
-	}
-	if s, raw := splitErrorSummaryAndOutput("first line\n   "); s != "first line" || raw != "" {
-		t.Fatalf("blank second line = %q, %q", s, raw)
-	}
-	if s, raw := splitErrorSummaryAndOutput("short summary\nline 2\nline 3"); s != "short summary" || raw != "line 2\nline 3" {
-		t.Fatalf("short multiline = %q, %q", s, raw)
-	}
-	longFirst := strings.Repeat("x", 150) + "\nsecond line"
-	if s, raw := splitErrorSummaryAndOutput(longFirst); s != "" || raw != longFirst {
-		t.Fatalf("long first line = %q, %q", s, raw)
-	}
-	if fenced := formatCodeFence("contains ``` triple"); !strings.HasPrefix(fenced, "````\n") || !strings.HasSuffix(fenced, "\n````") {
-		t.Fatalf("backtick collision fence = %q", fenced)
-	}
-
-	// Completion notifications (success with summary, success without summary, failure delegation).
-	sum := "All 35 prod alarms OK."
-	if got := formatCompletionNotification("gs:infra", fleet.StatusCompleted, &sum, nil); got != "**gs:infra completed**\n\nAll 35 prod alarms OK." {
-		t.Fatalf("completed with summary = %q", got)
-	}
-	if got := formatCompletionNotification("gs:infra", fleet.StatusCompleted, nil, nil); got != "**gs:infra completed**" {
-		t.Fatalf("completed without summary = %q", got)
-	}
-	if got := formatCompletionNotification("gs:infra", fleet.StatusFailed, nil, &guardrailErr); !strings.HasPrefix(got, "**gs:infra failed**") {
-		t.Fatalf("completed failure delegation = %q", got)
-	}
-
-	// Circuit breaker notification keeps cause readable and fences raw stderr.
-	gotTrip := formatCircuitTrippedNotification("gs:infra", "Routine", 3, &worktreeErr)
-	if !strings.Contains(gotTrip, "**gs:infra paused (circuit breaker)**") ||
-		!strings.Contains(gotTrip, "Routine auto-paused after 3 consecutive failures.") ||
-		!strings.Contains(gotTrip, "Latest error: workspace error: bin/worktree next fleet-gs-0bfed3d1 failed (exit 1)") ||
-		!strings.Contains(gotTrip, "```\n/Users/matt/src/gs/") {
-		t.Fatalf("unexpected circuit breaker notification:\n%s", gotTrip)
+	for _, n := range []uint32{1, 3} {
+		if got := formatCircuitTrippedNotification("gs:infra", n); !strings.Contains(got, "I paused gs:infra") {
+			t.Fatal(got)
+		}
 	}
 }
 
@@ -798,8 +766,8 @@ func TestFailedSessionSurfacesHarnessErrorAndTearsDownCleanLane(t *testing.T) {
 	if err != nil || len(notifs) == 0 {
 		t.Fatalf("expected failure notification, got %d err=%v", len(notifs), err)
 	}
-	if !strings.Contains(notifs[0].Body, "billing payment past due") {
-		t.Fatalf("expected failure notification body to include harness error, got:\n%s", notifs[0].Body)
+	if strings.Contains(notifs[0].Body, "billing payment past due") || !strings.Contains(notifs[0].Body, "failed") {
+		t.Fatalf("expected raw harness error to stay local, got:\n%s", notifs[0].Body)
 	}
 
 	// 2. Dirty lane that fails after editing a file: worktree must be preserved.
@@ -850,9 +818,9 @@ func TestFormatHarnessExitErrorAndStderrTail(t *testing.T) {
 		t.Fatalf("empty detail mismatch: %q", got)
 	}
 
-	// Notification formatter turns multiline harness exit error into headline + fenced block.
+	// Keep harness diagnostics local.
 	errMsg := formatHarnessExitError(1, parsedAggregate{ErrorMessage: strPtr("payment past due")})
-	wantNotif := "**gs:issues failed**\n\nharness exited with status 1\n\n```\npayment past due\n```"
+	wantNotif := "The gs:issues run failed. I saved the details in Fleet."
 	if got := formatFailureNotification("gs:issues", fleet.StatusFailed, &errMsg); got != wantNotif {
 		t.Fatalf("notification format mismatch:\ngot:\n%s\n\nwant:\n%s", got, wantNotif)
 	}

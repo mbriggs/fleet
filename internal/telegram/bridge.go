@@ -217,7 +217,26 @@ func handleReplyMessage(ctx context.Context, client *Client, d *daemon.Daemon, r
 		_, _ = client.SendMessage(ctx, reply)
 		return
 	}
+	// Identify the referenced alert without elevating its untrusted body
+	// into an instruction from the operator.
+	if recent, err := d.ListNotifications(ctx, fleet.OperatorCaller(), nil, nil, 100); err == nil {
+		text = withAlertReference(recent, replyToExternalID, text)
+	}
 	forwardToOps(ctx, client, d, text)
+}
+
+func withAlertReference(recent []fleet.NotificationRecord, externalID, text string) string {
+	for _, n := range recent {
+		if externalID == "" || n.ExternalID == nil || *n.ExternalID != externalID {
+			continue
+		}
+		ref := fmt.Sprintf("Fleet notification %s at %s", n.ID, n.CreatedAt)
+		if n.SessionID != nil {
+			ref += " from session " + string(*n.SessionID)
+		}
+		return "(Reply to " + ref + ". Check the notification and current state.)\n" + text
+	}
+	return text
 }
 
 func answerQuestionReply(ctx context.Context, d *daemon.Daemon, questionID fleet.QuestionID, text string) string {
@@ -226,9 +245,9 @@ func answerQuestionReply(ctx context.Context, d *daemon.Daemon, questionID fleet
 		return "Could not answer: " + safeTelegramError(err)
 	}
 	if resumed != nil {
-		return fmt.Sprintf("Answered %s; resumed session %s.", questionID.Short(), resumed.ID.Short())
+		return "Got it. I’ve resumed the work."
 	}
-	return fmt.Sprintf("Answered %s.", questionID.Short())
+	return "Got it. I’ve saved your answer."
 }
 
 // HandleSlashCommand executes a Telegram DM slash command against Daemon and returns Markdown reply text.

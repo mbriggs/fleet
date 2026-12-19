@@ -15,10 +15,7 @@ import (
 	"github.com/mbriggs/fleet/internal/workspace"
 )
 
-const (
-	maxNotificationOutputChars  = 900
-	briefingNotificationsWindow = 7 * 24 * time.Hour
-)
+const briefingNotificationsWindow = 7 * 24 * time.Hour
 
 func formatNotificationTarget(aid fleet.AgentID, routineID *fleet.RoutineID) string {
 	if routineID != nil {
@@ -40,96 +37,34 @@ func failureStatusVerb(status fleet.SessionStatus) string {
 	}
 }
 
-func splitErrorSummaryAndOutput(detail string) (summary, rawOutput string) {
-	trimmed := strings.TrimSpace(detail)
-	if trimmed == "" {
-		return "unknown failure", ""
-	}
-	if exitIdx := strings.Index(trimmed, "failed (exit "); exitIdx >= 0 {
-		if closeOffset := strings.Index(trimmed[exitIdx:], "):"); closeOffset >= 0 {
-			splitAt := exitIdx + closeOffset + 1 // keep closing ')'
-			head := strings.TrimSpace(trimmed[:splitAt])
-			tail := strings.TrimSpace(trimmed[splitAt+1:])
-			if tail != "" {
-				return head, fleet.ClipChars(tail, maxNotificationOutputChars)
-			}
-			return head, ""
+// Full errors stay on the session. They can include local paths and command output.
+func formatFailureNotification(target string, status fleet.SessionStatus, errMsg *string) string {
+	if errMsg != nil {
+		switch {
+		case strings.HasPrefix(*errMsg, "workspace error:"):
+			return "I couldn’t get the workspace ready for " + target + ", so the job never started."
+		case strings.Contains(*errMsg, "guardrail"):
+			return "I stopped " + target + " because it reached a run limit. The details are in Fleet."
 		}
 	}
-	firstLine, rest, hasRest := strings.Cut(trimmed, "\n")
-	if !hasRest {
-		return trimmed, ""
-	}
-	firstTrimmed := strings.TrimSpace(firstLine)
-	restTrimmed := strings.TrimSpace(rest)
-	if restTrimmed == "" {
-		return firstTrimmed, ""
-	}
-	if len(firstTrimmed) <= 140 {
-		return firstTrimmed, fleet.ClipChars(restTrimmed, maxNotificationOutputChars)
-	}
-	return "", fleet.ClipChars(trimmed, maxNotificationOutputChars)
-}
-
-func formatCodeFence(text string) string {
-	fence := "```"
-	for strings.Contains(text, fence) {
-		fence += "`"
-	}
-	return fence + "\n" + text + "\n" + fence
-}
-
-func formatFailureNotification(target string, status fleet.SessionStatus, errMsg *string) string {
-	detail := ""
-	if errMsg != nil {
-		detail = *errMsg
-	}
-	summary, rawOutput := splitErrorSummaryAndOutput(detail)
-	var b strings.Builder
-	fmt.Fprintf(&b, "**%s %s**", target, failureStatusVerb(status))
-	if summary != "" {
-		b.WriteString("\n\n")
-		b.WriteString(summary)
-	}
-	if rawOutput != "" {
-		b.WriteString("\n\n")
-		b.WriteString(formatCodeFence(rawOutput))
-	}
-	return b.String()
+	return fmt.Sprintf("The %s run %s. I saved the details in Fleet.", target, failureStatusVerb(status))
 }
 
 func formatCompletionNotification(target string, status fleet.SessionStatus, summary, errMsg *string) string {
 	if status.IsFailure() || status == fleet.StatusCancelled {
 		return formatFailureNotification(target, status, errMsg)
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "**%s %s**", target, status)
-	if summary != nil {
-		if body := strings.TrimSpace(*summary); body != "" {
-			b.WriteString("\n\n")
-			b.WriteString(body)
-		}
+	if summary != nil && strings.TrimSpace(*summary) != "" {
+		return strings.TrimSpace(*summary)
 	}
-	return b.String()
+	return fmt.Sprintf("The %s run ended without a summary.", target)
 }
 
-func formatCircuitTrippedNotification(target, kind string, consecutiveFailures uint32, errMsg *string) string {
-	detail := ""
-	if errMsg != nil {
-		detail = *errMsg
+func formatCircuitTrippedNotification(target string, consecutiveFailures uint32) string {
+	if consecutiveFailures == 1 {
+		return "I paused " + target + " after it failed. It’ll stay paused until you resume it."
 	}
-	summary, rawOutput := splitErrorSummaryAndOutput(detail)
-	var b strings.Builder
-	fmt.Fprintf(&b, "**%s paused (circuit breaker)**\n\n%s auto-paused after %d consecutive failures.", target, kind, consecutiveFailures)
-	if summary != "" {
-		b.WriteString("\n\nLatest error: ")
-		b.WriteString(summary)
-	}
-	if rawOutput != "" {
-		b.WriteString("\n\n")
-		b.WriteString(formatCodeFence(rawOutput))
-	}
-	return b.String()
+	return fmt.Sprintf("I paused %s after %d failed runs in a row. It’ll stay paused until you resume it.", target, consecutiveFailures)
 }
 
 func (d *Daemon) dispatchCompletionNotification(
@@ -142,6 +77,11 @@ func (d *Daemon) dispatchCompletionNotification(
 	summary *string,
 	errMsg *string,
 ) {
+	if routineID == nil {
+		if s, found, err := d.db.GetSession(ctx, sid); err == nil && found && s.ReplyChannel != nil && *s.ReplyChannel == replyChannelTelegram {
+			return // The conversation already has a durable reply.
+		}
+	}
 	sidCopy := sid
 	aidCopy := aid
 	target := formatNotificationTarget(aid, routineID)
@@ -158,6 +98,9 @@ func (d *Daemon) dispatchCompletionNotification(
 func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.SessionRecord, lease *workspace.Lease, opening sessionOpening) string {
 	var b strings.Builder
 	b.WriteString(buildBaseRuntimeContext(session.AgentID, session.Snapshot, lease))
+	if session.ReplyChannel != nil && *session.ReplyChannel == replyChannelTelegram {
+		b.WriteString("\nYour final answer goes directly to this Telegram chat. Do not repeat it with fleet notify.\n")
+	}
 
 	if trimmed := strings.TrimSpace(session.Snapshot.Instructions); trimmed != "" {
 		switch session.Trigger {
@@ -369,7 +312,7 @@ func buildBaseRuntimeContext(agentID fleet.AgentID, snap fleet.ExecutionSnapshot
 	fmt.Fprintf(&b, "Fleet agent %s. %s\n%s\n", agentID, laneHint, deliveryHint)
 	fmt.Fprintf(&b, "Fleet memory (%s) supports fleet memory list|show|append|write|search within your access. Keep decisions in Fleet and measurements in fleet metric record.\n", snap.MemoryAccess.Effective())
 	b.WriteString("Use fleet schedule add <agent>[:<routine>] --at +30m for an authorized one-shot follow-up.\n")
-	b.WriteString("Where alerts are authorized, use fleet notify for actionable changes. For urgent warnings send impact, urgency and next action immediately. Keep diagnostics local. If refused, record the unsent warning locally and finish without waiting. Never use fleet ask for warnings.\n")
+	b.WriteString("Write Telegram messages like a teammate. Answer directly, say what you checked or did and what happens next. Skip headings, status labels and raw errors. Only promise scheduled follow-up. Where alerts are authorized, use fleet notify for actionable changes. For urgent warnings send impact, urgency and next action immediately. Keep diagnostics local. If refused, record the unsent warning locally and finish without waiting. Never use fleet ask for warnings.\n")
 	b.WriteString("Use fleet ask for a decision that must precede action. If it prints PARKED (exit 75), stop immediately.\n")
 	if snap.RoutineID != nil {
 		fmt.Fprintf(&b, "\nRoutine %s. Check fleet work --json for unresolved items and last healthy times. Reuse each key across runs.\n", *snap.RoutineID)

@@ -184,7 +184,7 @@ func (c *Client) SendMessage(ctx context.Context, text string) (string, error) {
 	return c.sendHTML(ctx, MarkdownToTelegramHTML(text), nil)
 }
 
-// SendNotification delivers an agent-prefixed notification formatted as Telegram HTML.
+// SendNotification delivers a notification formatted as Telegram HTML.
 func (c *Client) SendNotification(ctx context.Context, agentID *fleet.AgentID, body string) (string, error) {
 	return c.sendHTML(ctx, FormatNotificationHTML(agentID, body), nil)
 }
