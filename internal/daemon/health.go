@@ -12,6 +12,7 @@ import (
 
 	"github.com/mbriggs/fleet/internal/fleet"
 	"github.com/mbriggs/fleet/internal/store"
+	"golang.org/x/sys/unix"
 )
 
 // DoctorCheck is one diagnostic result returned by Daemon.RunDoctorChecks.
@@ -203,6 +204,7 @@ func (d *Daemon) RunDoctorChecks(ctx context.Context, caller fleet.Caller) (daem
 	}
 	d.appendTelegramDoctorCheck(cfg, &checks)
 	appendRepoDoctorChecks(agents, &checks)
+	checks = append(checks, readinessChecks(cfg, agents)...)
 	d.appendSecretsDoctorCheck(agents, &checks)
 	return daemonPath, checks, nil
 }
@@ -581,7 +583,7 @@ func findInPath(bin, pathEnv string) string {
 			continue
 		}
 		cand := filepath.Join(dir, bin)
-		if isRegularFile(cand) {
+		if isRegularFile(cand) && unix.Access(cand, unix.X_OK) == nil {
 			return cand
 		}
 	}

@@ -50,6 +50,7 @@ type sessionQuota struct {
 	asks          uint32
 	metrics       uint32
 	artifacts     uint32
+	reports       uint32
 	memoryWrites  uint32
 }
 
@@ -60,6 +61,7 @@ const (
 	quotaAsk
 	quotaMetric
 	quotaArtifact
+	quotaReport
 	quotaMemoryWrite
 )
 
@@ -85,6 +87,7 @@ type sessionRegistry struct {
 
 	sessionsMu sync.Mutex
 	active     map[fleet.SessionID]*activeSessionHandle
+	cleanups   map[fleet.SessionID]*SessionController
 	quotas     map[fleet.SessionID]*sessionQuota
 
 	pgidsMu sync.RWMutex
@@ -107,6 +110,7 @@ func newSessionRegistry() *sessionRegistry {
 	return &sessionRegistry{
 		inlineWaiters: map[fleet.QuestionID]chan string{},
 		active:        map[fleet.SessionID]*activeSessionHandle{},
+		cleanups:      map[fleet.SessionID]*SessionController{},
 		quotas:        map[fleet.SessionID]*sessionQuota{},
 		pgids:         map[fleet.SessionID]int32{},
 		tokens:        map[string]fleet.SessionAuth{},
@@ -132,6 +136,9 @@ func (r *sessionRegistry) lockAgentDispatch(agentID fleet.AgentID) func() {
 func (r *sessionRegistry) reserveSlot(sid fleet.SessionID, ctrl *SessionController) error {
 	r.sessionsMu.Lock()
 	defer r.sessionsMu.Unlock()
+	if r.cleanups[sid] != nil {
+		return fleet.Conflict("expired lane cleanup in progress")
+	}
 	if _, exists := r.active[sid]; exists {
 		return fleet.Conflict(fmt.Sprintf("session '%s' is already executing", sid))
 	}
@@ -146,9 +153,21 @@ func (r *sessionRegistry) reserveSlot(sid fleet.SessionID, ctrl *SessionControll
 	return nil
 }
 
+// Cleanup excludes resume of the same session without taking execution capacity.
+func (r *sessionRegistry) reserveCleanup(sid fleet.SessionID, ctrl *SessionController) bool {
+	r.sessionsMu.Lock()
+	defer r.sessionsMu.Unlock()
+	if r.active[sid] != nil || r.cleanups[sid] != nil {
+		return false
+	}
+	r.cleanups[sid] = ctrl
+	return true
+}
+
 func (r *sessionRegistry) releaseSlot(sid fleet.SessionID) {
 	r.sessionsMu.Lock()
 	delete(r.active, sid)
+	delete(r.cleanups, sid)
 	delete(r.quotas, sid)
 	r.sessionsMu.Unlock()
 }
@@ -159,7 +178,7 @@ func (r *sessionRegistry) getController(sid fleet.SessionID) *SessionController 
 	if h, ok := r.active[sid]; ok {
 		return h.ctrl
 	}
-	return nil
+	return r.cleanups[sid]
 }
 
 func (r *sessionRegistry) cancelAll() {
@@ -221,6 +240,8 @@ func (r *sessionRegistry) checkQuota(sid fleet.SessionID, kind quotaKind) error 
 		counter, limit, label = &q.metrics, maxMetricsPerSession, "metrics"
 	case quotaArtifact:
 		counter, limit, label = &q.artifacts, maxArtifactsPerSession, "artifacts"
+	case quotaReport:
+		counter, limit, label = &q.reports, 100, "reports"
 	case quotaMemoryWrite:
 		counter, limit, label = &q.memoryWrites, maxMemoryWritesPerSession, "memory writes"
 	}

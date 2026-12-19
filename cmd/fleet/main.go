@@ -110,7 +110,7 @@ func newRootCommand(paths fleet.Paths) *cobra.Command {
 		newQuestionsCmd(client),
 		newMemoryCmd(client),
 		newMetricCmd(client),
-		newArtifactCmd(client),
+		newArtifactCmd(client), newReportCmd(client), newWorkCmd(client),
 		newScheduleCmd(client),
 		newSecretCmd(paths),
 		newTelegramCmd(paths),

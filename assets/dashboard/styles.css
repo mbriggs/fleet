@@ -1361,3 +1361,35 @@ details.tool > summary:hover, details.tool-cluster > summary:hover { background:
   .spark-line { stroke-dashoffset: 0 !important; }
   .spark-end { opacity: 1 !important; transform: none !important; }
 }
+
+#workBoard { margin-bottom: 18px; border-block: 1px solid var(--rule); }
+#workBoard summary { padding: 10px 0; cursor: pointer; font-weight: 600; }
+#workRows { max-height: 42vh; overflow: auto; }
+#workRows p { margin: 0 0 10px; color: var(--ink-2); }
+.work-row {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr 1fr 4fr 2fr;
+  gap: 12px;
+  align-items: baseline;
+  padding: 10px 0;
+  border-top: 1px solid var(--rule-soft);
+  overflow-wrap: anywhere;
+}
+.work-row a { color: var(--signal-blue); text-decoration: underline; }
+.work-row span { color: var(--signal-amber); font-weight: 600; }
+.work-row[data-state=blocked] span { color: var(--signal-red); }
+.work-row[data-state=healthy] span { color: var(--signal-green); }
+.work-row small { color: var(--ink-3); font: 12px var(--mono); }
+@media (max-width: 760px) {
+  .work-row { grid-template-columns: 1fr 1fr auto; gap: 4px 10px; }
+  .work-row div, .work-row small { grid-column: 1 / -1; }
+}
+
+.work-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+#resolveDialog { background: var(--paper); width: min(440px, 92vw); border: 1px solid var(--rule); border-radius: var(--radius); padding: 22px; color: var(--ink); overflow-wrap: anywhere; }
+#resolveDialog::backdrop { background: #18191580; }
+#resolveDialog form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+#resolveDialog input { padding: 8px; border: 1px solid var(--ink-3); }
+#resolveDialog [role=alert]:empty { display: none; }
+#resolveDialog [role=alert] { color: var(--signal-red); }
+#resolveDialog .work-actions { justify-content: end; }

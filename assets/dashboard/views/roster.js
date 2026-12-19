@@ -1,4 +1,4 @@
-import { labelQuestions, paintActivity } from './activity.js';
+import { labelQuestions, paintActivity, renderWork } from './activity.js';
 import {
   state, reducedMotion, $, enc, esc, plural, isToday, fmtClock, fmtWhen, relTime,
   shortPath, rebuildPlateMap, plateCode, showToast, preserveFocus,
@@ -60,6 +60,11 @@ function operationalState(a) {
   if (a.circuit_tripped) return { key: 'failed', label: 'Tripped', plate: '' };
   if (a.routines?.some((r) => r.circuit_tripped)) return { key: 'failed', label: 'Routine tripped', plate: '' };
   if (a.last_status === 'failed' || a.last_status === 'timed_out') return { key: 'failed', label: 'Failed', plate: '' };
+  const gap = state.work?.find((w) => w.agent === a.name && w.attention);
+  if (gap) {
+    const label = ['review', 'in_progress'].includes(gap.state) ? 'partial' : gap.state;
+    return { key: 'failed', label: label[0].toUpperCase() + label.slice(1), plate: '' };
+  }
   if (a.running > 0) return { key: 'working', label: a.running > 1 ? `Working ×${a.running}` : 'Working', plate: 'is-working' };
   if (a.paused) return { key: 'paused', label: 'Schedules paused', plate: 'is-paused' };
   if (!a.last_status) return { key: 'new', label: 'New', plate: '' };
@@ -179,6 +184,7 @@ $('showRoutines').addEventListener('change', () => {
 
 // ---------- Roster ----------
 export function renderRoster() {
+  renderWork();
   const wrap = $('rosterWrap');
   rebuildPlateMap();
   updateTopbarCounts();
@@ -368,7 +374,8 @@ export function boardAnnouncement() {
     const a = broken[0];
     const tripped = a.routines?.find((r) => r.circuit_tripped);
     const issue = a.circuit_tripped ? `${a.name} schedules tripped`
-      : tripped ? `${a.name} · ${tripped.name} tripped` : `${a.name} failed its last session`;
+      : tripped ? `${a.name} · ${tripped.name} tripped`
+      : agentState(a).label === 'Failed' ? `${a.name} failed its last session` : `${a.name} · ${agentState(a).label}`;
     return {
       tone: 'failed',
       text: broken.length === 1 ? issue : `${broken.length} agents need attention`,
@@ -386,6 +393,7 @@ export function boardAnnouncement() {
   if (working) return { tone: 'working', text: `${working} ${plural(working, 'agent', 'agents')} at work`, detail: '' };
   if (!state.agents.length) return { tone: 'new', text: 'No agents yet', detail: '' };
   const latest = state.agents.filter((a) => a.last_activity_at).sort((x, y) => y.last_activity_at.localeCompare(x.last_activity_at))[0];
+  if (!state.work) return { tone: 'failed', text: 'Work and coverage unavailable', detail: '' };
   return { tone: 'ok', text: 'All clear. Nothing needs you.', detail: latest ? `last word from ${latest.name} · ${relTime(latest.last_activity_at)}` : '' };
 }
 
@@ -425,12 +433,14 @@ export function updateTabSignals() {
 }
 
 export async function refreshRoster() {
-  const [agents, pending, health] = await Promise.all([
+  const [agents, pending, health, work] = await Promise.all([
     api('/api/agents'),
     api('/api/questions?pending=true'),
     api('/api/health'),
+    api('/api/work').catch(() => null),
   ]);
   state.agents = agents;
+  state.work = work;
   state.pending = pending;
   state.health = health;
   $('versionLabel').textContent = `v${health.version}`;

@@ -73,6 +73,19 @@
       <button type="button" class="btn btn-primary" id="avatarSave" disabled>Save image</button>
     </div>
   </dialog>
+  <dialog id="resolveDialog" aria-labelledby="resolveTitle">
+    <form>
+      <h2 id="resolveTitle"></h2>
+      <p id="resolveEvidence"></p>
+      <label for="resolveReason">Reason for this decision</label>
+      <input id="resolveReason" required maxlength="512">
+      <p role="alert"></p>
+      <div class="work-actions">
+        <button type="button" class="btn btn-subtle">Cancel</button>
+        <button type="submit" class="btn btn-primary"></button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="activityDialog" aria-labelledby="activityTitle">
     <form method="dialog"><h2 id="activityTitle"></h2><button type="submit" class="btn btn-subtle">Close</button></form>
     <div id="activityList"></div>
@@ -136,6 +149,10 @@
         </form>
 
         <div class="gate-stack" id="gateStack" aria-live="polite"></div>
+        <details id="workBoard" hidden>
+          <summary></summary>
+          <div id="workRows"></div>
+        </details>
         <div id="statusFilters" class="filters" role="group" aria-label="Filter by status">
           <button type="button" data-status="all" aria-pressed="true">All <span></span></button>
           <button type="button" data-status="attention" aria-pressed="false">Needs attention <span></span></button>

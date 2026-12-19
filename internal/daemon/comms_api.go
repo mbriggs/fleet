@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -131,7 +133,7 @@ func (d *Daemon) parkAfterAskTimeout(ctx context.Context, questionID fleet.Quest
 
 	// Commit SQLite Running -> Parking BEFORE applying ParkForHuman to controller and returning PARKED.
 	if sessionID != nil && parkCtrl != nil {
-		if _, err := d.db.TransitionSession(ctx, *sessionID, fleet.StatusParking, nil); err == nil {
+		if err := d.db.ParkForQuestion(d.shutdownCtx, *sessionID, questionID); err == nil {
 			parkCtrl.SetStatus(fleet.StatusParking)
 			if agentID != nil {
 				d.emit(fleet.DomainEvent{
@@ -184,7 +186,11 @@ func (d *Daemon) AnswerQuestion(ctx context.Context, caller fleet.Caller, questi
 			QuestionID: updated.ID,
 			Question:   updated.Body,
 			Answer:     trimmed,
-		}, resumeOpts{preApproved: preApproved})
+		}, resumeOpts{preApproved: preApproved, fromAnswer: true})
+		if fleet.IsKind(err, fleet.ErrConflict) {
+			slog.Info("answer committed; resume in progress or awaiting capacity", "session", session.ID, "question", updated.ID, "error", err)
+			return updated, nil, nil
+		}
 		if err != nil {
 			return updated, nil, err
 		}
@@ -538,4 +544,84 @@ func buildAnswerResume(question, answer string, approval *fleet.ToolApprovalMeta
 		approval.Summary, strings.TrimSpace(answer),
 	)
 	return prompt, nil
+}
+
+func (d *Daemon) Report(ctx context.Context, caller fleet.Caller, r fleet.Report) error {
+	if err := caller.Validate(); err != nil {
+		return err
+	}
+	auth, ok := caller.AgentAuth()
+	if !ok {
+		return fleet.Forbidden("report requires a running session")
+	}
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	if err := d.reg.checkQuota(auth.SessionID, quotaReport); err != nil {
+		return err
+	}
+	if err := d.db.Report(ctx, auth.SessionID, r); err != nil {
+		return err
+	}
+	d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeAgents})
+	return nil
+}
+
+func (d *Daemon) ResolveWork(ctx context.Context, caller fleet.Caller, agent fleet.AgentID, r fleet.Report, revision int64) error {
+	if err := caller.RequireOperator(); err != nil {
+		return err
+	}
+	if err := d.db.ResolveWork(ctx, agent, r, revision); err != nil {
+		return err
+	}
+	d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeAgents})
+	return nil
+}
+
+func (d *Daemon) OpenWork(ctx context.Context, caller fleet.Caller, agent *fleet.AgentID) ([]fleet.WorkItem, error) {
+	if err := caller.Validate(); err != nil {
+		return nil, err
+	}
+	if auth, ok := caller.AgentAuth(); ok && !auth.Has(fleet.CapDispatchAgents) {
+		if agent != nil && *agent != auth.AgentID {
+			return nil, fleet.Forbidden("cannot inspect another agent's work")
+		}
+		agent = &auth.AgentID
+	}
+	return d.workAt(ctx, agent, time.Now())
+}
+
+func (d *Daemon) workAt(ctx context.Context, agent *fleet.AgentID, now time.Time) ([]fleet.WorkItem, error) {
+	items, err := d.db.OpenWork(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+	applyCoverageDeadlines(items, d.Config().CoverageMaxAgeMinutes, now)
+	return items, nil
+}
+
+func applyCoverageDeadlines(items []fleet.WorkItem, limits map[string]uint32, now time.Time) {
+	for i := range items {
+		item := &items[i]
+		minutes := limits[string(item.Agent)+":"+item.Key]
+		if minutes > 0 && item.Kind == fleet.ReportCoverage && item.State == fleet.StateHealthy && now.Sub(item.Updated.Time) > fleet.SafeMinutesDuration(uint64(minutes)) {
+			item.State = fleet.StateStale
+			item.Attention = true
+		}
+	}
+	slices.SortStableFunc(items, func(a, b fleet.WorkItem) int { return workPriority(a) - workPriority(b) })
+}
+
+func workPriority(item fleet.WorkItem) int {
+	s := item.State
+	if s == fleet.StateBlocked || s == fleet.StateFailed {
+		return 0
+	}
+	if item.Attention || s.IsAttention() {
+		return 1
+	}
+	if s == fleet.StateHealthy {
+		return 3
+	}
+	return 2
 }

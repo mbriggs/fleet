@@ -23,7 +23,8 @@ Once the agent exists, save project-wide trade-offs and accepted risks with thei
 3. Inspect or refine definitions (`fleet agent show <name>`, `fleet routine show <agent>:<routine>`, or edit in the dashboard Details panel):
    - Operational settings (`harness`, `repo`, `workspace`, `secrets`, `env`, `post_check`, `guardrails`, `extra_args`) live on the parent agent.
    - Routines declare `schedule` (omit for manual-only), `pre_check`, and optional `delivery`, `permissions` (clamped to the parent), `memory` (`read-write`, `append-only`, or `read-only`), `model`, `effort`, `overlap`, `missed_schedule`, and `notify`.
-   - Add a `pre_check` command whenever a cheap shell check can exit non-zero to skip no-op runs without invoking an LLM.
+   - For deterministic no-ops, a trusted `pre_check` can exit zero after printing only `FLEET_CHECK={"state":"no_work","detail":"Empty queue"}` or `FLEET_CHECK={"state":"healthy","coverage":["web"],"detail":"Ready"}`. Return zero without a marker when investigation is needed. Ordinary nonzero exits skip the run.
+   - Use `fleet work --json` or `fleet work --agent NAME` to review blocked work and coverage. From an operator terminal, `fleet work verify|dismiss NAME KEY REASON` closes a work item and `fleet work retire NAME KEY REASON` removes a coverage check. Use `fleet work acknowledge NAME SESSION_ID REASON` to acknowledge the current standalone routine alert. Review session outcomes separately from process status and verify claimed deliveries against the linked PRs.
    - Declare non-GitHub credentials by key name under `secrets: [...]` on the parent agent (stored in `$FLEET_HOME/secrets.toml`, never in agent or routine Markdown).
 4. Run a calibration baseline and apply guardrails to the parent agent:
    - `fleet run <agent>:<routine> --calibrate --wait`

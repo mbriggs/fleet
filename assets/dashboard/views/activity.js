@@ -1,5 +1,5 @@
 import { $, enc, esc, fmtClock, fmtWhen, fmtDur, plural, state } from '../state.js';
-import { api } from '../api.js';
+import { api, postJson } from '../api.js';
 
 const limit = 100;
 let history;
@@ -17,11 +17,14 @@ export async function refreshActivity() {
   const sessions = await api(`/api/sessions?limit=${limit}`).catch(() => null);
   if (token !== request) return;
   history = sessions;
-  if (state.view === 'roster') paintActivity();
+  if (state.view === 'roster') {
+    renderWork();
+    paintActivity();
+  }
 }
 
 const statusClasses = {
-  completed: 'done', parked: 'waiting', failed: 'error', timed_out: 'error',
+  healthy: 'done', no_work: 'done', delivered: 'done', unreported: 'stopped', partial: 'waiting', blocked: 'error', completed: 'done', parked: 'waiting', failed: 'error', timed_out: 'error',
   cancelled: 'stopped', interrupted: 'stopped', skipped: 'stopped',
 };
 
@@ -42,8 +45,12 @@ export function labelQuestions() {
   }
 }
 
+function result(s) {
+  return ['completed', 'skipped'].includes(s.status) && s.outcome ? s.outcome : s.status;
+}
+
 function status(s) {
-  return s.status.replaceAll('_', ' ');
+  return result(s).replaceAll('_', ' ');
 }
 
 function describe(s) {
@@ -101,7 +108,7 @@ export function paintActivity() {
     const marks = runs.map(({ s, left, right, row }) => {
       const offset = (row - (ends.length - 1) / 2) * 10;
       const width = Math.max(0, right - left);
-      return `<i data-session="${esc(s.id)}" class="activity-mark ${statusClasses[s.status] || 'active'}" style="top:calc(50% + ${offset}px);left:min(${left}%, 100% - 5px);width:max(5px, ${width}%)" title="${esc(describe(s))}"></i>`;
+      return `<i data-session="${esc(s.id)}" class="activity-mark ${statusClasses[result(s)] || 'active'}" style="top:calc(50% + ${offset}px);left:min(${left}%, 100% - 5px);width:max(5px, ${width}%)" title="${esc(describe(s))}"></i>`;
     }).join('');
     lane.style.setProperty('--tracks', ends.length);
     lane.classList.toggle('overlapping', ends.length > 1);
@@ -164,8 +171,80 @@ wrap.addEventListener('click', (event) => {
   const entries = tracks.get(name) || [];
   $('activityTitle').textContent = `${name} · Last ${hours}h`;
   $('activityList').innerHTML = entries.map(({ s }) =>
-    `<a href="#/runs/${enc(s.id)}"><strong>${esc(describe(s))}</strong><span>${esc(s.summary || s.error || s.routine_id || s.trigger)}</span></a>`
+    `<a href="#/runs/${enc(s.id)}"><strong>${esc(describe(s))}</strong><span>${esc(s.outcome_detail || s.error || s.summary || s.routine_id || s.trigger)}</span></a>`
   ).join('');
   $('activityDialog').showModal();
 });
 $('activityList').addEventListener('click', () => $('activityDialog').close());
+
+export function renderWork() {
+  const items = state.work;
+  const sessions = history || [];
+  const board = $('workBoard');
+  const runs = sessions.filter((s) => s.trigger === 'schedule' && (['completed', 'failed', 'timed_out', 'interrupted'].includes(s.status) || (s.status === 'skipped' && s.outcome)));
+  const active = items?.filter((w) => w.kind !== 'coverage').length;
+  const gaps = items?.filter((w) => w.kind === 'coverage' && w.state !== 'healthy').length;
+  board.hidden = Boolean(items && !items.length && !runs.length);
+  const counts = new Map();
+  for (const s of runs) {
+    const name = ['completed', 'skipped'].includes(s.status) ? s.outcome || 'unreported' : s.status === 'interrupted' ? 'interrupted' : 'failed';
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const stats = [...counts].map(([key, count]) => `${count} ${key.replaceAll('_', ' ')}`).join(' · ');
+  board.querySelector('summary').textContent = items
+    ? [`${active} open`, `${gaps} coverage ${plural(gaps, 'gap', 'gaps')}`, runs.length ? `${runs.length} scheduled runs` : ''].filter(Boolean).join('   /   ')
+    : 'Work and coverage unavailable';
+  const rows = (items || []).map((w, index) => {
+    const actions = w.kind === 'coverage' ? ['Retire'] : w.kind === 'outcome' ? ['Acknowledge'] : ['Verify', 'Dismiss'];
+    const buttons = actions.map((action) => `<button type="button" class="btn btn-subtle" data-item="${index}">${action}</button>`).join(' ');
+    const checkpoint = w.kind === 'coverage'
+      ? `Last healthy ${w.last_healthy ? fmtWhen(w.last_healthy) : 'never'}`
+      : `Updated ${fmtWhen(w.updated)}`;
+    return `<div class="work-row" data-state="${esc(w.state)}">
+      ${state.agents.some((a) => a.name === w.agent) ? `<a href="#/agents/${enc(w.agent)}">${esc(w.agent)}</a>` : `<div>${esc(w.agent)} (removed)</div>`}
+      <strong title="${esc(w.key)}">${w.kind === 'outcome'
+        ? `<a href="#/runs/${enc(w.session)}">Run ${esc(w.session.slice(0, 8))}</a>`
+        : esc(w.key)}</strong>
+      <span>${esc(w.state.replaceAll('_', ' '))}</span>
+      <div>${esc(w.detail)}</div>
+      <div><small title="${esc(w.updated)}">${esc(checkpoint)}</small><div class="work-actions">${buttons}</div></div>
+    </div>`;
+  }).join('');
+  const markup = (stats ? `<p>Scheduled results in the latest ${sessions.length} sessions · ${esc(stats)}</p>` : '') + rows;
+  const body = $('workRows');
+  if (body.innerHTML !== markup) body.innerHTML = markup;
+  body.onclick = (event) => {
+    const button = event.target.closest('button[data-item]');
+    if (button) resolveItem(items[Number(button.dataset.item)], button.textContent);
+  };
+}
+
+function resolveItem(item, action) {
+  const dialog = $('resolveDialog');
+  const form = dialog.querySelector('form');
+  const submit = form.querySelector('[type=submit]');
+  const error = form.querySelector('[role=alert]');
+  const decisions = { Verify: 'verified', Dismiss: 'dismissed', Retire: 'retired', Acknowledge: 'acknowledged' };
+  const { agent, kind, key, revision } = item;
+  $('resolveTitle').textContent = `${action} ${agent} / ${key}`;
+  $('resolveEvidence').textContent = item.detail;
+  error.textContent = '';
+  submit.textContent = action;
+  form.reset();
+  form.querySelector('[type=button]').onclick = () => dialog.close();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      await postJson('/api/work/resolve', { agent, kind, key, revision, state: decisions[action], detail: $('resolveReason').value.trim() });
+      dialog.close();
+      $('workBoard').querySelector('summary').focus();
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  dialog.showModal();
+  $('resolveReason').focus();
+}

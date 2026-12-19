@@ -351,3 +351,48 @@ esac
 		t.Fatalf("unexpected retry lane env: %+v", lease.Env)
 	}
 }
+
+func TestProvisionTimeoutReportsStageAndStopsDescendants(t *testing.T) {
+	repo := setupWorktreeLifecycleRepo(t, `#!/bin/sh
+[ "$1" = next ] || exit 0
+echo "building image engine" >&2
+sleep 6 &
+wait
+`)
+	start := time.Now()
+	_, err := NewManager().Acquire(context.Background(), AcquireRequest{Repo: &repo, Policy: fleet.WorkspaceLane, Delivery: fleet.DeliveryPR, BranchName: "slow", ProvisionTimeout: 300 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "building image engine") || !strings.Contains(err.Error(), "300ms") || time.Since(start) > 4*time.Second {
+		t.Fatalf("provision after %s: %v", time.Since(start), err)
+	}
+}
+
+func TestProvisionDiagnosticsBoundMemory(t *testing.T) {
+	var tail diagnosticTail
+	for _, msg := range []string{strings.Repeat("old", 10000), strings.Repeat("x", 4094), "done"} {
+		n, err := tail.Write([]byte(msg))
+		if n != len(msg) || err != nil {
+			t.Fatalf("write: %d %v", n, err)
+		}
+	}
+	if tail.String() != strings.Repeat("x", 4092)+"done" || cap(tail.buf) > 8192 {
+		t.Fatalf("incorrect bounded tail len=%d cap=%d", len(tail.buf), cap(tail.buf))
+	}
+}
+
+func TestConcurrentDiagnosticSnapshots(t *testing.T) {
+	var tail diagnosticTail
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 256 {
+			_, _ = tail.Write([]byte("diagnostic line"))
+		}
+	}()
+	for range 256 {
+		_ = tail.String()
+	}
+	<-done
+	if !strings.HasSuffix(tail.String(), "diagnostic line") {
+		t.Fatal("missing diagnostic")
+	}
+}

@@ -2,6 +2,7 @@ export const state = {
   view: 'roster',
   agentName: null,
   agents: [],
+  work: [],
   pending: [],
   health: null,
   detail: null,

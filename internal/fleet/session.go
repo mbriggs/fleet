@@ -294,6 +294,8 @@ func cloneStrPtr(p *string) *string {
 
 // SessionRecord is one persisted session row in SQLite.
 type SessionRecord struct {
+	OutcomeDetail   string                `json:"outcome_detail,omitempty"`
+	Outcome         SessionOutcome        `json:"outcome,omitempty"`
 	ID              SessionID             `json:"id"`
 	AgentID         AgentID               `json:"agent_id"`
 	RoutineID       *RoutineID            `json:"routine_id"`

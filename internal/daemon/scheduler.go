@@ -24,6 +24,7 @@ func (d *Daemon) RunSchedulerLoop() {
 	lastPrune := time.Now()
 
 	d.ReplayQueuedSessions(d.shutdownCtx)
+	d.retryParkedAnswers(d.shutdownCtx)
 
 	ticker := time.NewTicker(schedulerTickInterval)
 	defer ticker.Stop()
@@ -49,6 +50,8 @@ func (d *Daemon) runSchedulerIteration(bootTime time.Time, lastWatchdog, lastPru
 	}
 
 	if time.Since(*lastWatchdog) >= watchdogInterval {
+		d.retryParkedAnswers(ctx)
+		d.expireParkedQuestions(ctx, time.Now())
 		if _, err := d.EvaluateOpsWatchdogAt(ctx, time.Now().UTC()); err != nil {
 			slog.Warn("ops watchdog evaluation failed", "error", err)
 		}
@@ -243,6 +246,65 @@ func (d *Daemon) pruneKnownLaneRepos(ctx context.Context) {
 	for _, repo := range repos {
 		if err := d.workspaces.PruneMergedLanes(ctx, repo, cfg.DaemonPath); err != nil {
 			slog.Warn("prune_merged_lanes failed", "repo", repo, "error", err)
+		}
+	}
+}
+
+func (d *Daemon) expireParkedQuestions(ctx context.Context, now time.Time) {
+	for target, minutes := range d.Config().QuestionTTLMinutes {
+		if minutes == 0 {
+			continue
+		}
+		agent, routine, err := fleet.ParseAgentOrRoutineTarget(target)
+		if err != nil || routine == nil {
+			continue
+		}
+		cutoff := fleet.NewTimestamp(now.Add(-fleet.SafeMinutesDuration(uint64(minutes))))
+		ids, err := d.db.ExpireParked(ctx, agent, *routine, cutoff)
+		if err != nil {
+			slog.Warn("expire parked questions", "target", target, "error", err)
+			continue
+		}
+		for _, id := range ids {
+			d.cleanupExpiredLane(ctx, id)
+			d.emit(fleet.DomainEvent{Type: fleet.DomainSessionUpdated, SessionID: id, AgentID: agent, Status: fleet.StatusCancelled})
+		}
+	}
+}
+
+// A manual resume can reclaim a cancelled session. Recheck its state while
+// holding its registry slot before removing any workspace.
+func (d *Daemon) cleanupExpiredLane(ctx context.Context, id fleet.SessionID) {
+	d.spawnBackground(func() {
+		ctrl := NewSessionController(d.shutdownCtx, fleet.StatusCancelled)
+		defer ctrl.Finish(fleet.StatusCancelled)
+		if !d.reg.reserveCleanup(id, ctrl) {
+			return
+		}
+		defer d.reg.releaseSlot(id)
+		s, ok, err := d.db.GetSession(ctx, id)
+		if err != nil || !ok || s.Status != fleet.StatusCancelled || s.WorkspaceMode != fleet.ResolvedLane || s.LaneBranch == nil {
+			return
+		}
+		repo, err := resolveRepoPath(s.Snapshot.Repo)
+		if err != nil || repo == nil {
+			return
+		}
+		if _, err := d.workspaces.TeardownLaneIfUnchanged(ctrl.Context(), *repo, s.Workdir, *s.LaneBranch, d.Config().DaemonPath); err != nil {
+			slog.Warn("expired session lane cleanup", "session", id, "error", err)
+		}
+	})
+}
+
+func (d *Daemon) retryParkedAnswers(ctx context.Context) {
+	answers, err := d.db.PendingAnswers(ctx)
+	if err != nil {
+		slog.Warn("loading parked answers", "error", err)
+		return
+	}
+	for _, q := range answers {
+		if q.SessionID != nil && q.Answer != nil {
+			d.maybeResumeQueuedAnswer(*q.SessionID, fleet.StatusParked, &queuedAnswer{QuestionID: q.ID, QuestionBody: q.Body, Answer: *q.Answer, ToolApproval: q.ToolApproval})
 		}
 	}
 }

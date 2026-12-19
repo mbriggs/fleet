@@ -422,3 +422,17 @@ func loadAllRuntimes(ctx context.Context, q queryer) (map[fleet.AgentID]fleet.Ru
 	}
 	return agentMap, routineMap, nil
 }
+
+// QueuePatrol atomically coalesces failures even when several sessions finish together.
+func (d *Database) QueuePatrol(ctx context.Context, ops fleet.AgentID, routine fleet.RoutineID, due, since fleet.Timestamp) (bool, error) {
+	res, err := d.db.ExecContext(ctx, `INSERT INTO one_shots(id,agent_id,routine_id,run_at,status,created_at)
+ SELECT ?,?,?,?,'pending',? WHERE NOT EXISTS(
+ SELECT 1 FROM one_shots WHERE agent_id=? AND routine_id=? AND (status='pending' OR created_at>=?))
+ AND NOT EXISTS(SELECT 1 FROM sessions WHERE agent_id=? AND routine_id=? AND status IN (`+fleet.ExecutingStatusesSQL+`))`,
+		fleet.NewOneShotID(), ops, routine, due, fleet.Now(), ops, routine, since, ops, routine)
+	if err != nil {
+		return false, sqlErr(err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, sqlErr(err)
+}

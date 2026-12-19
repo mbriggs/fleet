@@ -41,9 +41,12 @@ type Daemon struct {
 	lockFile       *os.File
 }
 
-// Boot acquires the exclusive instance lock on $FLEET_HOME/daemon.lock, opens SQLite v7,
+// Boot acquires the exclusive instance lock on $FLEET_HOME/daemon.lock, opens SQLite,
 // syncs memory FTS, recovers interrupted sessions + reaps verified orphan PGIDs.
 func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config, outbound Outbound) (*Daemon, error) {
+	if err := cfg.ValidateReliability(); err != nil {
+		return nil, err
+	}
 	if err := store.EnsureOwnerDir(paths.Home); err != nil {
 		return nil, err
 	}

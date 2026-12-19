@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	sessionColumns       = "id, agent_id, routine_id, trigger_kind, handoff_mode, status, snapshot_json, harness, model, native_session_id, workdir, lane_branch, workspace_mode, pgid, prompt, summary, error, exit_code, input_tokens, output_tokens, cost_usd, turns, duration_ms, post_check_passed, pr_url, rating, feedback_note, log_path, reply_channel, created_at, started_at, finished_at"
+	sessionColumns       = "id, agent_id, routine_id, trigger_kind, handoff_mode, status, snapshot_json, harness, model, native_session_id, workdir, lane_branch, workspace_mode, pgid, prompt, summary, error, exit_code, input_tokens, output_tokens, cost_usd, turns, duration_ms, post_check_passed, pr_url, rating, feedback_note, log_path, reply_channel, created_at, started_at, finished_at, outcome, outcome_detail"
 	questionColumns      = "id, session_id, agent_id, status, body, options_json, answer, external_id, delivery_status, delivery_attempts, next_delivery_at, delivery_error, approval_json, created_at, answered_at"
 	notificationColumns  = "id, session_id, agent_id, source, delivery_status, delivery_attempts, next_delivery_at, delivery_error, body, external_id, created_at"
 	outboundReplyColumns = "id, session_id, agent_id, body, delivery_status, delivery_attempts, next_delivery_at, delivery_error, external_id, created_at"
@@ -97,7 +97,7 @@ func OpenDB(path string) (*Database, error) {
 	return &Database{db: sqldb}, nil
 }
 
-// OpenInMemoryDB opens an isolated in-memory SQLite database migrated to schema v7.
+// OpenInMemoryDB opens an isolated in-memory SQLite database migrated to the current schema.
 func OpenInMemoryDB() (*Database, error) {
 	q := url.Values{}
 	q.Set("mode", "memory")
@@ -248,7 +248,7 @@ func (d *Database) CollectHealthCounts(ctx context.Context, opsAgentID *fleet.Ag
 		err := d.db.QueryRowContext(ctx, `
 			SELECT COALESCE(finished_at, created_at)
 			FROM sessions
-			WHERE agent_id = ? AND status = 'completed'
+			WHERE agent_id = ? AND (status = 'completed' OR (status='skipped' AND outcome IN ('healthy','no_work')))
 			ORDER BY COALESCE(finished_at, created_at) DESC
 			LIMIT 1
 		`, string(*opsAgentID)).Scan(&raw)

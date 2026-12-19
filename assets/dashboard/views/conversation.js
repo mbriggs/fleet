@@ -338,6 +338,8 @@ export function renderSession(s, idx, sessions, agentName, liveMeta) {
       </div>`));
   } else if (run.status === 'cancelled' || run.status === 'interrupted') {
     out.push(rowHtml('stop', fmtClock(finished), 'node-end', `<div class="stop-body"><div class="stop-title muted">${run.status === 'cancelled' ? 'Stopped' : 'Interrupted'}</div><div class="stop-detail">${esc(run.error || '')}</div></div>`));
+  } else if (['completed', 'skipped'].includes(run.status) && run.outcome) {
+    out.push(rowHtml('stop', fmtClock(finished), 'node-end', `<div class="stop-body"><div class="stop-title">Outcome · ${esc(run.outcome.replaceAll('_', ' '))}</div><div class="stop-detail">${esc(run.outcome_detail)}</div></div>`));
   } else if (run.status === 'skipped') {
     out.push(rowHtml('stop', fmtClock(finished), 'node-end', `<div class="stop-body"><div class="stop-title muted">Skipped</div><div class="stop-detail">${esc(run.summary || '')}</div></div>`));
   }

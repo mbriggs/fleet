@@ -179,3 +179,47 @@ func (h handlers) apiCancelSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, api.CancelScheduleResponse{ID: oid, Cancelled: cancelled})
 }
+
+func (h handlers) apiWork(w http.ResponseWriter, r *http.Request) {
+	var agent *fleet.AgentID
+	if raw := r.URL.Query().Get("agent"); raw != "" {
+		id, err := fleet.ParseAgentID(raw)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		agent = &id
+	}
+	items, err := h.d.OpenWork(r.Context(), callerFromRequest(r), agent)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (h handlers) apiResolveWork(w http.ResponseWriter, r *http.Request) {
+	var req api.ResolveWorkRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.d.ResolveWork(r.Context(), callerFromRequest(r), req.Agent, req.Report, req.Revision); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, req.Report)
+}
+
+func (h handlers) apiReport(w http.ResponseWriter, r *http.Request) {
+	var report api.ReportDTO
+	if err := decodeJSON(r, &report); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.d.Report(r.Context(), callerFromRequest(r), report); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}

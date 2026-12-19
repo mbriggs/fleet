@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -198,7 +199,16 @@ func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.Sessi
 		}
 	}
 
+	workAgent := &aid
+	if slices.Contains(session.Snapshot.Capabilities, fleet.CapDispatchAgents) {
+		workAgent = nil
+	}
+	work, err := d.workAt(ctx, workAgent, time.Now())
+	if err != nil {
+		slog.Warn("loading open work for briefing", "session", session.ID, "error", err)
+	}
 	briefing := fleet.BuildBriefing(fleet.BriefingInput{
+		OpenWork:            work,
 		AgentID:             session.AgentID,
 		CurrentSessionID:    session.ID,
 		AgentNotesPath:      string(notesPath),
@@ -372,7 +382,10 @@ func buildBaseRuntimeContext(agentID fleet.AgentID, snap fleet.ExecutionSnapshot
 			"- `fleet run|pause|unpause <agent>[:<routine>]` — trigger, pause, or resume routines.\n"+
 			"- `fleet schedule add <agent>[:<routine>] --at <+30m|RFC3339> [--prompt '<text>']` — schedule a one-shot follow-up.\n"+
 			"- `fleet metric record <name> <value> [--unit <unit>]` — record time-series metrics.\n"+
-			"- `fleet artifact add <kind> <label> <url-or-path>` — attach PR URLs or reports.",
+			"- `fleet artifact add <kind> <label> <url-or-path>` — attach PR URLs or reports.\n"+
+			"- Track unfinished obligations with fleet report work <stable-slug> <finding|ready|in_progress|blocked|review|delivered|verified|dismissed> '<evidence and next action>'. Reuse keys across sessions. Reconcile against current evidence before acting. Only verified or dismissed closes an item.\n"+
+			"- For monitoring, record each subsystem independently via fleet report coverage <slug> <healthy|partial|blocked|retired> '<evidence>'. Use fleet work --json for last healthy times. Never advance a failed check. Keep raw measurements in metrics, not briefing notes.\n"+
+			"- Before finishing a routine, run fleet report outcome <healthy|no_work|delivered|partial|blocked|failed> '<evidence or next action>'. Wait for workers. For PR delivery attach the GitHub PR with fleet artifact add pr first. Use distinct work keys for independent blockers. A matching blocked or partial outcome summarizes the keyed gap. Report blocked for unmet prerequisites, partial for incomplete checks, no_work for empty triage. No report is needed when parked.",
 		agentID, routineLine, laneHint, deliveryHint, agentID, agentID, agentID,
 	)
 }

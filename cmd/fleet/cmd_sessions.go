@@ -50,7 +50,7 @@ func newSessionsCmd(client *ipc.Client) *cobra.Command {
 					label,
 					s.Status,
 					s.Harness,
-					s.CreatedAt.Time.UTC().Format("2006-01-02 15:04 UTC"),
+					strings.TrimSpace(s.CreatedAt.Time.UTC().Format("2006-01-02 15:04 UTC")+" "+string(s.Outcome)),
 				)
 			}
 			return nil

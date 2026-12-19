@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	DefaultProvisionTimeoutSecs          = 300
 	DefaultWebPort                uint16 = 7420
 	DefaultAskInlineWaitSecs      uint64 = 45
 	DefaultApprovalInlineWaitSecs uint64 = 120
@@ -170,18 +171,29 @@ func (p Paths) WithConfig(cfg Config) (Paths, error) {
 
 // Config is the top-level daemon configuration stored in $FLEET_HOME/config.toml.
 type Config struct {
-	AgentsDir               *string        `toml:"agents_dir,omitempty" json:"agents_dir,omitempty"`
-	BindHost                string         `toml:"bind_host" json:"bind_host"`
-	AllowInsecureRemoteBind bool           `toml:"allow_insecure_remote_bind" json:"allow_insecure_remote_bind"`
-	WebPort                 *uint16        `toml:"web_port,omitempty" json:"web_port,omitempty"`
-	DefaultHarness          HarnessKind    `toml:"default_harness" json:"default_harness"`
-	DaemonPath              *string        `toml:"daemon_path,omitempty" json:"daemon_path,omitempty"`
-	AskInlineWaitSecs       uint64         `toml:"ask_inline_wait_secs" json:"ask_inline_wait_secs"`
-	ApprovalInlineWaitSecs  uint64         `toml:"approval_inline_wait_secs" json:"approval_inline_wait_secs"`
-	ConversationIdleMinutes uint64         `toml:"conversation_idle_minutes" json:"conversation_idle_minutes"`
-	MacOSNotifications      bool           `toml:"macos_notifications" json:"macos_notifications"`
-	Telegram                TelegramConfig `toml:"telegram" json:"telegram"`
-	Watchdog                WatchdogConfig `toml:"watchdog" json:"watchdog"`
+	CoverageMaxAgeMinutes   map[string]uint32    `toml:"coverage_max_age_minutes,omitempty" json:"coverage_max_age_minutes,omitempty"`
+	QuestionTTLMinutes      map[string]uint32    `toml:"question_ttl_minutes,omitempty" json:"question_ttl_minutes,omitempty"`
+	Readiness               map[string]Readiness `toml:"readiness,omitempty" json:"readiness,omitempty"`
+	PatrolOnFailure         bool                 `toml:"patrol_on_failure,omitempty" json:"patrol_on_failure,omitempty"`
+	ProvisionTimeoutSecs    uint32               `toml:"provision_timeout_secs,omitempty" json:"provision_timeout_secs,omitempty"`
+	AgentsDir               *string              `toml:"agents_dir,omitempty" json:"agents_dir,omitempty"`
+	BindHost                string               `toml:"bind_host" json:"bind_host"`
+	AllowInsecureRemoteBind bool                 `toml:"allow_insecure_remote_bind" json:"allow_insecure_remote_bind"`
+	WebPort                 *uint16              `toml:"web_port,omitempty" json:"web_port,omitempty"`
+	DefaultHarness          HarnessKind          `toml:"default_harness" json:"default_harness"`
+	DaemonPath              *string              `toml:"daemon_path,omitempty" json:"daemon_path,omitempty"`
+	AskInlineWaitSecs       uint64               `toml:"ask_inline_wait_secs" json:"ask_inline_wait_secs"`
+	ApprovalInlineWaitSecs  uint64               `toml:"approval_inline_wait_secs" json:"approval_inline_wait_secs"`
+	ConversationIdleMinutes uint64               `toml:"conversation_idle_minutes" json:"conversation_idle_minutes"`
+	MacOSNotifications      bool                 `toml:"macos_notifications" json:"macos_notifications"`
+	Telegram                TelegramConfig       `toml:"telegram" json:"telegram"`
+	Watchdog                WatchdogConfig       `toml:"watchdog" json:"watchdog"`
+}
+
+// Readiness describes prerequisites for preparing an agent's lanes.
+type Readiness struct {
+	Binaries   []string `toml:"binaries" json:"binaries"`
+	MinFreeGiB uint32   `toml:"min_free_gib" json:"min_free_gib"`
 }
 
 type TelegramConfig struct {
@@ -201,6 +213,7 @@ type WatchdogConfig struct {
 
 func DefaultConfig() Config {
 	return Config{
+		ProvisionTimeoutSecs:    DefaultProvisionTimeoutSecs,
 		BindHost:                "127.0.0.1",
 		DefaultHarness:          HarnessClaude,
 		AskInlineWaitSecs:       DefaultAskInlineWaitSecs,
@@ -291,4 +304,44 @@ func defaultFleetHome() (string, error) {
 		return "", ConfigErr("could not determine user home directory")
 	}
 	return filepath.Join(home, ".local", "share", "fleet"), nil
+}
+
+// ValidateReliability canonicalizes the same agent:key spelling used by
+// scheduler and coverage lookups, rejecting colliding aliases.
+func (c *Config) ValidateReliability() error {
+	for agent, req := range c.Readiness {
+		id, err := ParseAgentID(agent)
+		if err != nil || string(id) != agent {
+			return ConfigErr("invalid readiness agent " + agent)
+		}
+		for _, bin := range req.Binaries {
+			if strings.TrimSpace(bin) == "" || bin == "." || bin == ".." || filepath.Base(bin) != bin {
+				return ConfigErr("readiness." + agent + " requires executable names without paths")
+			}
+		}
+	}
+	for _, policy := range []struct {
+		name   string
+		limits *map[string]uint32
+	}{
+		{"coverage_max_age_minutes", &c.CoverageMaxAgeMinutes}, {"question_ttl_minutes", &c.QuestionTTLMinutes},
+	} {
+		if *policy.limits == nil {
+			continue
+		}
+		normalized := make(map[string]uint32, len(*policy.limits))
+		for raw, n := range *policy.limits {
+			a, r, err := ParseAgentOrRoutineTarget(raw)
+			if err != nil || r == nil {
+				return ConfigErr(policy.name + " requires agent:key, got " + raw)
+			}
+			key := string(a) + ":" + string(*r)
+			if _, exists := normalized[key]; exists {
+				return ConfigErr(policy.name + " duplicate target " + key)
+			}
+			normalized[key] = n
+		}
+		*policy.limits = normalized
+	}
+	return nil
 }

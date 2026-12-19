@@ -151,8 +151,7 @@ func (d *Database) AddArtifact(
 	}
 	id, _ := res.LastInsertId()
 
-	isHTTP := strings.HasPrefix(cleanLoc, "https://") || strings.HasPrefix(cleanLoc, "http://")
-	if isHTTP && (strings.EqualFold(kind, "pr") || strings.Contains(cleanLoc, "/pull/")) {
+	if pullRequest.MatchString(cleanLoc) {
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET pr_url = ? WHERE id = ?", cleanLoc, string(sessionID)); err != nil {
 			return fleet.ArtifactRecord{}, sqlErr(err)
 		}
