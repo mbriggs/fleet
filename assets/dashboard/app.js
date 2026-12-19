@@ -324,7 +324,7 @@ setInterval(() => {
 
 setInterval(() => {
   if (document.hidden) return;
-  if (state.view === 'roster') renderRoster();
+  if (state.view === 'roster') scheduleRefresh(0, { roster: true });
 }, 60000);
 
 function bootstrap() {

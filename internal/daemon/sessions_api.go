@@ -20,6 +20,7 @@ type sessionOpening struct {
 }
 
 type resumeOpts struct {
+	fromAnswer   bool
 	preApproved  *fleet.ToolApprovalMeta
 	replyChannel *string
 }
@@ -318,7 +319,7 @@ func (d *Daemon) resumeSessionInternal(ctx context.Context, sessionID fleet.Sess
 	if !found {
 		return fleet.SessionRecord{}, fleet.NotFound("session", string(sessionID))
 	}
-	if !existing.Status.IsResumable() {
+	if !existing.Status.IsResumable() || (opts.fromAnswer && existing.Status != fleet.StatusParked) {
 		return fleet.SessionRecord{}, fleet.Conflict(fmt.Sprintf("session '%s' is '%s' and cannot be resumed", existing.ID, existing.Status))
 	}
 	if existing.WorkspaceMode != fleet.ResolvedLane {
@@ -351,7 +352,9 @@ func (d *Daemon) resumeSessionInternal(ctx context.Context, sessionID fleet.Sess
 	}
 
 	var marked fleet.SessionRecord
-	if needsQueue {
+	if opts.fromAnswer {
+		marked, err = d.db.ResumeAnswered(ctx, existing, openingEvent.QuestionID, initialStatus)
+	} else if needsQueue {
 		marked, err = d.db.TransitionSession(ctx, existing.ID, fleet.StatusQueued, nil)
 	} else {
 		marked, err = d.db.MarkSessionRunning(ctx, existing.ID, existing.Workdir, existing.LaneBranch, existing.WorkspaceMode)

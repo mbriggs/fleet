@@ -199,7 +199,7 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 		meta.Delivery = delivPtr(DeliveryReport)
 		meta.Notify = notifyPtr(NotifyQuiet)
 		instructions = "Inspect system and service health.\n\n" +
-			"Record telemetry with `fleet metric record` and notify only on actionable degradation."
+			"Record telemetry with `fleet metric record` and an independent `fleet report coverage` for each subsystem. Notify only on actionable changes."
 	case RoutineTemplateRetro:
 		if meta.Description == "" {
 			meta.Description = "Weekly retrospective analyzing recent fleet sessions and curating memory"
@@ -210,7 +210,7 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 		meta.Permissions = permPtr(PermissionReadOnly)
 		meta.Delivery = delivPtr(DeliveryReport)
 		meta.Notify = notifyPtr(NotifyQuiet)
-		instructions = "Review recent sessions, answered questions, and memory files across agents.\n\n" +
+		instructions = "Review recent sessions, fleet work --json, answered questions, and memory files across agents. Compare reported deliveries with merged PRs, flag aging blockers and coverage gaps, and reconcile resolved work with the owning agent.\n\n" +
 			"1. Identify recurring failures, timeouts, noisy alerts, and guardrail outliers, and propose\n" +
 			"   concrete improvements to agent instructions or pre-checks.\n" +
 			"2. Curate durable memory (`fleet memory list`, `fleet memory show <path>`): compact oversized\n" +
@@ -227,7 +227,7 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 		meta.Delivery = delivPtr(DeliveryReport)
 		meta.Notify = notifyPtr(NotifyQuiet)
 		instructions = "Check fleet health across all agents, routines, and daemon subsystems.\n\n" +
-			"1. Inspect `fleet status --json`, `fleet doctor --json`,\n" +
+			"1. Inspect `fleet work --json`, `fleet status --json`, `fleet doctor --json`,\n" +
 			"   `fleet routine list --all --json`, `fleet notifications --since 24h --json`,\n" +
 			"   `fleet sessions --json`, and `fleet questions --pending --json`.\n" +
 			"2. Check `fleet notifications` first so you see what the daemon already reported\n" +

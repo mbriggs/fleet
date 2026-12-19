@@ -9,7 +9,63 @@ import (
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
-const schemaVersion = 7
+const schemaVersion = 8
+
+const workSchema = `
+CREATE TABLE IF NOT EXISTS reports (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+ agent_id TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+ state TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reports_session ON reports(session_id,id);
+CREATE INDEX IF NOT EXISTS reports_agent ON reports(agent_id,kind,key,id);
+`
+
+func migrateReports(ctx context.Context, tx *sql.Tx) error {
+	for _, name := range []string{"outcome", "outcome_detail", "report_start"} {
+		typ := "TEXT NOT NULL DEFAULT ''"
+		if name == "report_start" {
+			typ = "INTEGER NOT NULL DEFAULT 0"
+		}
+		if _, err := addColumnIfMissing(ctx, tx, "sessions", name, typ); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, workSchema); err != nil {
+		return sqlErr(err)
+	}
+	return migrateCurrentWork(ctx, tx)
+}
+
+// Keep the hot read path proportional to open keys. Every writer (including
+// pre-checks) updates the projection in the report's own transaction.
+func migrateCurrentWork(ctx context.Context, tx *sql.Tx) error {
+	if _, err := addColumnIfMissing(ctx, tx, "sessions", "artifact_start", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "sessions", "pending_answer_id", "TEXT"); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+ CREATE TABLE IF NOT EXISTS work_items(
+   agent_id TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+   report_id INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+   last_healthy_at TEXT, PRIMARY KEY(agent_id,kind,key)
+ ) WITHOUT ROWID;
+ CREATE TRIGGER IF NOT EXISTS project_report AFTER INSERT ON reports
+ WHEN NEW.key<>''
+ BEGIN
+   INSERT INTO work_items VALUES(NEW.agent_id,NEW.kind,NEW.key,NEW.id,
+       CASE WHEN NEW.state='healthy' THEN NEW.created_at END)
+   ON CONFLICT(agent_id,kind,key) DO UPDATE SET report_id=excluded.report_id,
+       last_healthy_at=coalesce(excluded.last_healthy_at,work_items.last_healthy_at);
+   DELETE FROM work_items WHERE NEW.state IN ('verified','dismissed','retired','acknowledged')
+     AND agent_id=NEW.agent_id AND kind=NEW.kind AND key=NEW.key;
+ END;
+ `)
+	return sqlErr(err)
+}
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -224,6 +280,9 @@ func migrateDB(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
 			return sqlErr(err)
 		}
+		if err := migrateReports(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return sqlErr(err)
 		}
@@ -266,6 +325,8 @@ func applyMigrationStep(ctx context.Context, db *sql.DB, fromVersion int64) erro
 		stepErr = migrateV5ToV6(ctx, tx)
 	case 6:
 		stepErr = migrateV6ToV7(ctx, tx)
+	case 7:
+		stepErr = migrateReports(ctx, tx)
 	default:
 		return fleet.StoreErr(fmt.Sprintf("no migration path from schema version %d to %d", fromVersion, schemaVersion), nil)
 	}

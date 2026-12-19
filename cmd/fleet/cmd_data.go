@@ -568,3 +568,81 @@ func newScheduleCancelCmd(client *ipc.Client) *cobra.Command {
 		},
 	}
 }
+
+func newReportCmd(client *ipc.Client) *cobra.Command {
+	root := &cobra.Command{Use: "report", Short: "Record a routine outcome, obligation or coverage checkpoint"}
+	for _, kind := range []fleet.ReportKind{fleet.ReportOutcome, fleet.ReportWork, fleet.ReportCoverage} {
+		var states []string
+		for _, state := range kind.States() {
+			states = append(states, string(state))
+		}
+		usage, n := " <key> <state> <detail>", 3
+		if kind == fleet.ReportOutcome {
+			usage, n = " <state> <detail>", 2
+		}
+		root.AddCommand(&cobra.Command{Use: string(kind) + usage, Args: cobra.ExactArgs(n), Short: "Report " + string(kind) + " (" + strings.Join(states, ", ") + ")", RunE: func(cmd *cobra.Command, args []string) error {
+			r := fleet.Report{Kind: kind}
+			if kind != fleet.ReportOutcome {
+				r.Key, args = args[0], args[1:]
+			}
+			r.State, r.Detail = fleet.ReportState(args[0]), args[1]
+			if err := r.Validate(); err != nil {
+				return err
+			}
+			var result api.ReportDTO
+			return client.Post(cmdCtx(cmd), "/api/report", r, &result)
+		}})
+	}
+	return root
+}
+
+func newWorkCmd(client *ipc.Client) *cobra.Command {
+	var agent string
+	var asJSON bool
+	cmd := &cobra.Command{Use: "work", Short: "Show open work and independent coverage checkpoints", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var items []api.WorkItemDTO
+			path := "/api/work"
+			if agent != "" {
+				path += "?agent=" + enc(agent)
+			}
+			if err := client.Get(cmdCtx(cmd), path, &items); err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(items)
+			}
+			for _, w := range items {
+				since := ""
+				if w.Kind == "coverage" {
+					since = "  last healthy: never"
+					if w.LastHealthy != nil {
+						since = "  last healthy: " + w.LastHealthy.String()
+					}
+				}
+				fmt.Printf("%s  %s/%s  %s  %s  %s%s\n", w.Agent, w.Kind, w.Key, w.State, w.Updated.String(), w.Detail, since)
+			}
+			return nil
+		}}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
+	cmd.Flags().StringVar(&agent, "agent", "", "Limit to one agent")
+	for _, action := range []struct {
+		name  string
+		kind  fleet.ReportKind
+		state fleet.ReportState
+	}{
+		{"acknowledge", fleet.ReportOutcome, fleet.StateAcknowledged}, {"verify", fleet.ReportWork, fleet.StateVerified}, {"dismiss", fleet.ReportWork, fleet.StateDismissed}, {"retire", fleet.ReportCoverage, fleet.StateRetired},
+	} {
+		cmd.AddCommand(&cobra.Command{Use: action.name + " <agent> <key> <detail>", Short: "Resolve an open " + string(action.kind) + " item as operator", Args: cobra.ExactArgs(3),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				id, err := fleet.ParseAgentID(args[0])
+				if err != nil {
+					return err
+				}
+				req := api.ResolveWorkRequest{Agent: id, Report: fleet.Report{Kind: action.kind, State: action.state, Key: args[1], Detail: args[2]}}
+				var result api.ReportDTO
+				return client.Post(cmdCtx(cmd), "/api/work/resolve", req, &result)
+			}})
+	}
+	return cmd
+}

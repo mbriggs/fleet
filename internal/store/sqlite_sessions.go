@@ -30,6 +30,7 @@ type NewSession struct {
 
 // FinishSessionUpdate applies final or parked outcome fields to a session row.
 type FinishSessionUpdate struct {
+	Check           *fleet.CheckResult
 	Status          fleet.SessionStatus
 	NativeSessionID *string
 	Summary         *string
@@ -61,6 +62,11 @@ func (d *Database) RecoverInterruptedSessions(ctx context.Context) ([]Interrupte
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// A queued answer has not begun executing until MarkSessionRunning
+	// consumes it. Return it to the parked replay queue after a crash.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET status='parked' WHERE status='queued' AND pending_answer_id IS NOT NULL AND pgid IS NULL`); err != nil {
+		return nil, sqlErr(err)
+	}
 	query := "SELECT id, pgid, pgid_started_at FROM sessions WHERE " + interruptedSessionWhereSQL
 	interrupted, err := scanInterruptedSessions(ctx, tx, query)
 	if err != nil {
@@ -69,7 +75,7 @@ func (d *Database) RecoverInterruptedSessions(ctx context.Context) ([]Interrupte
 
 	updateSQL := `
 		UPDATE sessions
-		SET status = 'interrupted',
+		SET status = 'interrupted', outcome='', outcome_detail='',
 		    error = COALESCE(error, 'daemon restarted while session was active'),
 		    finished_at = COALESCE(finished_at, ?),
 		    pgid = NULL,
@@ -294,6 +300,17 @@ func (d *Database) insertSession(ctx context.Context, req NewSession, policy ses
 
 // TransitionSession performs an idempotent CAS state transition on a session.
 func (d *Database) TransitionSession(ctx context.Context, id fleet.SessionID, next fleet.SessionStatus, errMsg *string) (fleet.SessionRecord, error) {
+	return d.transitionSession(ctx, id, next, errMsg, "")
+}
+
+// ParkForQuestion captures an answer committed between removing the inline
+// waiter and persisting the parking transition.
+func (d *Database) ParkForQuestion(ctx context.Context, id fleet.SessionID, qid fleet.QuestionID) error {
+	_, err := d.transitionSession(ctx, id, fleet.StatusParking, nil, qid)
+	return err
+}
+
+func (d *Database) transitionSession(ctx context.Context, id fleet.SessionID, next fleet.SessionStatus, errMsg *string, question fleet.QuestionID) (fleet.SessionRecord, error) {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fleet.SessionRecord{}, sqlErr(err)
@@ -306,6 +323,9 @@ func (d *Database) TransitionSession(ctx context.Context, id fleet.SessionID, ne
 	}
 	if !found {
 		return fleet.SessionRecord{}, fleet.NotFound("session", string(id))
+	}
+	if err := syncParkingAnswer(ctx, tx, id, next, question); err != nil {
+		return fleet.SessionRecord{}, err
 	}
 	if current.Status == next {
 		return current, nil
@@ -330,13 +350,14 @@ func (d *Database) TransitionSession(ctx context.Context, id fleet.SessionID, ne
 
 	res, err := tx.ExecContext(ctx, `
 		UPDATE sessions
-		SET status = ?,
+		SET status = ?, pending_answer_id=CASE WHEN ? THEN pending_answer_id END,
+            outcome_detail='',outcome=CASE WHEN ? THEN 'failed' ELSE '' END,
 		    error = COALESCE(?, error),
 		    started_at = COALESCE(started_at, ?),
 		    finished_at = CASE WHEN ? IS NOT NULL THEN ? ELSE CASE WHEN ? = 1 THEN NULL ELSE finished_at END END
 		WHERE id = ? AND status = ?
 	`,
-		string(next), errMsg, startedAt, finishedAt, finishedAt, clearFinished, string(id), string(current.Status),
+		string(next), question != "" || next == fleet.StatusParked, next.IsFailure(), errMsg, startedAt, finishedAt, finishedAt, clearFinished, string(id), string(current.Status),
 	)
 	if err != nil {
 		return fleet.SessionRecord{}, sqlErr(err)
@@ -373,6 +394,47 @@ func (d *Database) MarkSessionRunning(
 	laneBranch *string,
 	workspaceMode fleet.ResolvedWorkspaceMode,
 ) (fleet.SessionRecord, error) {
+	return d.markSessionRunning(ctx, id, workdir, laneBranch, workspaceMode, "")
+}
+
+// ResumeAnswered consumes only the exact answer still reserved for this parked attempt.
+func (d *Database) ResumeAnswered(ctx context.Context, s fleet.SessionRecord, answer fleet.QuestionID, next fleet.SessionStatus) (fleet.SessionRecord, error) {
+	if answer == "" {
+		return fleet.SessionRecord{}, fleet.InvalidInput("missing answer id")
+	}
+	if next == fleet.StatusQueued {
+		return d.transitionSession(ctx, s.ID, fleet.StatusQueued, nil, answer)
+	}
+	if next != fleet.StatusRunning {
+		return fleet.SessionRecord{}, fleet.InvalidInput("expected queued or running")
+	}
+	return d.markSessionRunning(ctx, s.ID, s.Workdir, s.LaneBranch, s.WorkspaceMode, answer)
+}
+
+func syncParkingAnswer(ctx context.Context, tx *sql.Tx, id fleet.SessionID, next fleet.SessionStatus, question fleet.QuestionID) error {
+	if next != fleet.StatusParking || question == "" {
+		return checkPendingAnswer(ctx, tx, id, question)
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET pending_answer_id=? WHERE id=? AND status='running'
+ AND EXISTS(SELECT 1 FROM questions WHERE id=? AND session_id=? AND status='answered')`, question, id, question, id)
+	return sqlErr(err)
+}
+
+func checkPendingAnswer(ctx context.Context, tx *sql.Tx, id fleet.SessionID, answer fleet.QuestionID) error {
+	if answer == "" {
+		return nil
+	}
+	var ok bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND status='parked' AND pending_answer_id=?)`, id, answer).Scan(&ok); err != nil {
+		return sqlErr(err)
+	}
+	if !ok {
+		return fleet.Conflict("answer is no longer pending")
+	}
+	return nil
+}
+
+func (d *Database) markSessionRunning(ctx context.Context, id fleet.SessionID, workdir string, laneBranch *string, workspaceMode fleet.ResolvedWorkspaceMode, answer fleet.QuestionID) (fleet.SessionRecord, error) {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fleet.SessionRecord{}, sqlErr(err)
@@ -386,6 +448,9 @@ func (d *Database) MarkSessionRunning(
 	if !found {
 		return fleet.SessionRecord{}, fleet.NotFound("session", string(id))
 	}
+	if err := checkPendingAnswer(ctx, tx, id, answer); err != nil {
+		return fleet.SessionRecord{}, err
+	}
 	if !current.Status.CanTransitionTo(fleet.StatusRunning) {
 		return fleet.SessionRecord{}, fleet.InvalidTransition("session", string(id), string(current.Status), string(fleet.StatusRunning))
 	}
@@ -393,7 +458,8 @@ func (d *Database) MarkSessionRunning(
 	now := fleet.Now()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE sessions
-		SET status = 'running',
+		SET status = 'running', outcome = '', outcome_detail = '', pending_answer_id=NULL, artifact_start=coalesce((SELECT max(id) FROM artifacts),0),
+            report_start = COALESCE((SELECT max(id) FROM reports), 0),
 		    workdir = ?,
 		    lane_branch = COALESCE(?, lane_branch),
 		    workspace_mode = ?,
@@ -465,10 +531,14 @@ func (d *Database) FinishSession(ctx context.Context, id fleet.SessionID, upd Fi
 		costArg = *upd.UsageDelta.CostUSD
 	}
 	durationMS := max(upd.DurationMS, 0)
+	outcome, err := finishOutcome(ctx, tx, current, upd)
+	if err != nil {
+		return fleet.SessionRecord{}, err
+	}
 
 	res, err := tx.ExecContext(ctx, `
 		UPDATE sessions
-		SET status = ?,
+		SET outcome = ?, outcome_detail = ?, status = ?,
 		    native_session_id = COALESCE(?, native_session_id),
 		    summary = COALESCE(?, summary),
 		    error = ?,
@@ -488,7 +558,7 @@ func (d *Database) FinishSession(ctx context.Context, id fleet.SessionID, upd Fi
 		    finished_at = ?
 		WHERE id = ? AND status = ?
 	`,
-		string(upd.Status),
+		outcome.state, outcome.detail, string(upd.Status),
 		upd.NativeSessionID,
 		upd.Summary,
 		upd.Error,
@@ -702,12 +772,13 @@ func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 		costUSD                                                                                                      sql.NullFloat64
 		durationMS, postCheck                                                                                        sql.NullInt64
 	)
+	var outcome, detail string
 	if err := s.Scan(
 		&idStr, &agentStr, &routineStr, &triggerStr, &handoffStr, &statusStr, &snapRaw,
 		&harnessStr, &modelStr, &nativeStr, &workdir, &laneStr, &wsModeStr, &pgid,
 		&prompt, &summaryStr, &errStr, &exitCode,
 		&inputTokens, &outputTokens, &costUSD, &turns, &durationMS,
-		&postCheck, &prStr, &rating, &feedbackStr, &logPath, &replyChanStr, &createdStr, &startedStr, &finishedStr,
+		&postCheck, &prStr, &rating, &feedbackStr, &logPath, &replyChanStr, &createdStr, &startedStr, &finishedStr, &outcome, &detail,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return fleet.SessionRecord{}, sql.ErrNoRows
@@ -804,6 +875,8 @@ func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 		Turns:           turns,
 		DurationMS:      nullInt64Ptr(durationMS),
 		PRURL:           nullStrPtr(prStr),
+		Outcome:         fleet.SessionOutcome(outcome),
+		OutcomeDetail:   detail,
 		Rating:          nullInt32Ptr(rating),
 		FeedbackNote:    nullStrPtr(feedbackStr),
 		LogPath:         logPath,

@@ -41,8 +41,16 @@ func LoadConfig(path string) (fleet.Config, error) {
 	if !exists {
 		return cfg, nil
 	}
-	if _, err := toml.Decode(raw, &cfg); err != nil {
+	_, err = toml.Decode(raw, &cfg)
+	if err != nil {
 		return fleet.Config{}, fleet.ConfigErr(fmt.Sprintf("parsing config %s: %v", path, err))
+	}
+	// Older encoders wrote zero for an unset timeout.
+	if cfg.ProvisionTimeoutSecs == 0 {
+		cfg.ProvisionTimeoutSecs = fleet.DefaultProvisionTimeoutSecs
+	}
+	if err := cfg.ValidateReliability(); err != nil {
+		return fleet.Config{}, err
 	}
 	return cfg, nil
 }

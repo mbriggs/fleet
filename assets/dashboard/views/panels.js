@@ -187,6 +187,10 @@ export function renderDetailsPanel() {
 
   const historyRows = sessions.slice(0, 40).map((r) => {
     const rs = { completed: { key: 'ok', label: 'OK' }, running: { key: 'working', label: 'Running' }, queued: { key: 'working', label: 'Queued' }, preparing: { key: 'working', label: 'Preparing' }, parking: { key: 'needs', label: 'Parking' }, parked: { key: 'needs', label: 'Parked' }, finalizing: { key: 'working', label: 'Finalizing' }, failed: { key: 'failed', label: 'Failed' }, timed_out: { key: 'failed', label: 'Timeout' }, cancelled: { key: 'new', label: 'Stopped' }, interrupted: { key: 'new', label: 'Interrupted' }, skipped: { key: 'new', label: 'Skipped' } }[r.status] || { key: 'new', label: r.status };
+    if (r.outcome && ['completed', 'skipped'].includes(r.status)) {
+      rs.label = r.outcome.replaceAll('_', ' ');
+      rs.key = ['partial', 'blocked', 'failed'].includes(r.outcome) ? 'failed' : r.outcome === 'unreported' ? 'new' : 'ok';
+    }
     const how = r.routine_id ? `routine · ${r.routine_id}` : (r.handoff_mode || r.trigger);
     return `
       <tr>

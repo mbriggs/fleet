@@ -37,6 +37,7 @@ type AgentSummary struct {
 	Running        int
 	Waiting        int
 	LastStatus     *fleet.SessionStatus
+	LastOutcome    fleet.SessionOutcome
 	LastActivityAt *fleet.Timestamp
 	LastLine       *fleet.LastLine
 	NotesPath      fleet.RelMemoryPath
@@ -314,10 +315,12 @@ func buildAgentSummary(agent fleet.AgentDef, stats store.AgentRosterStats) Agent
 	}
 
 	var lastStatus *fleet.SessionStatus
+	var lastOutcome fleet.SessionOutcome
 	var lastActivityAt *fleet.Timestamp
 	if stats.LatestSession != nil {
 		st := stats.LatestSession.Status
 		lastStatus = &st
+		lastOutcome = stats.LatestSession.Outcome
 		switch {
 		case stats.LatestSession.FinishedAt != nil:
 			t := *stats.LatestSession.FinishedAt
@@ -340,6 +343,7 @@ func buildAgentSummary(agent fleet.AgentDef, stats store.AgentRosterStats) Agent
 		Running:        stats.Running,
 		Waiting:        stats.Waiting,
 		LastStatus:     lastStatus,
+		LastOutcome:    lastOutcome,
 		LastActivityAt: lastActivityAt,
 		LastLine:       fleet.LastLineOf(stats.LatestEvents),
 		NotesPath:      fleet.MemoryPathForAgent(id),

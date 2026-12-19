@@ -348,3 +348,44 @@ echo "FLEET_SUMMARY=probed"
 		t.Fatalf("expected circuit_tripped after 2 failures, got %s", det.Summary.Runtime.ScheduleState.State)
 	}
 }
+
+func TestOperatorRetiresCollectorWithoutAnotherRun(t *testing.T) {
+	h := startLiveTestHarness(t)
+	op := fleet.OperatorCaller()
+	ctx := t.Context()
+	script := fleet.HarnessScript
+	_, err := h.daemon.CreateAgent(op, daemon.CreateAgentInput{Name: "monitor", Template: fleet.TemplateWorkspace, Harness: &script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.daemon.UpdateAgentSource(op, "monitor", `---
+name: monitor
+description: checks probes
+harness: script
+workspace: readonly
+delivery: report
+pre_check: |
+  echo 'FLEET_CHECK={"state":"healthy","coverage":["web"],"detail":"ready"}'
+---
+exit 1
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := h.daemon.TriggerAgent(ctx, op, "monitor", fleet.TriggerManual, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.daemon.WaitForSession(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"work", "--agent", "monitor"}, {"work", "--json"}, {"work", "retire", "monitor", "web", "retired manually"}} {
+		if code, err := executeArgs(args, h.paths); err != nil || code != 0 {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	items, err := h.daemon.OpenWork(ctx, op, nil)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("retired item: %+v %v", items, err)
+	}
+}

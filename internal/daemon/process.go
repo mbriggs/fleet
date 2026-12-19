@@ -187,9 +187,11 @@ type ProcessOutcome struct {
 }
 
 type ShellCheckOutcome struct {
-	ExitCode int32
-	Output   string
-	TimedOut bool
+	DrainTimedOut  bool
+	Stdout, Stderr string
+	ExitCode       int32
+	Output         string
+	TimedOut       bool
 }
 
 // PGIDCallback is invoked synchronously right after cmd.Start() with (pgid, startEpochSecs).
@@ -781,27 +783,25 @@ func RunShellCheck(
 done:
 	terminateProcessGroup(childPID, waitDone)
 
-	var combined strings.Builder
+	var stdout, stderr string
+	var incomplete bool
 	drain := time.NewTimer(pipeDrainDeadline)
-	select {
-	case s := <-outCh:
-		combined.WriteString(s)
-	case <-drain.C:
-		_ = stdoutPipe.Close()
+	defer drain.Stop()
+	for outCh != nil || errCh != nil {
+		select {
+		case stdout = <-outCh:
+			outCh = nil
+		case stderr = <-errCh:
+			errCh = nil
+		case <-drain.C:
+			_ = stdoutPipe.Close()
+			_ = stderrPipe.Close()
+			// Closing the parent read ends unblocks both collectors. Receive
+			// their buffered output so post_check retains its exit diagnostics.
+			incomplete = true
+		}
 	}
-	select {
-	case s := <-errCh:
-		combined.WriteString(s)
-	case <-drain.C:
-		_ = stderrPipe.Close()
-	}
-	drain.Stop()
-
-	return ShellCheckOutcome{
-		ExitCode: exitCode,
-		Output:   strings.TrimSpace(combined.String()),
-		TimedOut: timedOut,
-	}, nil
+	return ShellCheckOutcome{DrainTimedOut: incomplete, Stdout: strings.TrimSpace(stdout), Stderr: strings.TrimSpace(stderr), ExitCode: exitCode, Output: strings.TrimSpace(stdout + stderr), TimedOut: timedOut}, nil
 }
 
 func collectBoundedStream(r io.Reader, capBytes int) string {

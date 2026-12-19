@@ -74,6 +74,7 @@ type AgentSummaryDTO struct {
 	Routines            []RoutineSummaryDTO  `json:"routines"`
 	Running             int                  `json:"running"`
 	Waiting             int                  `json:"waiting"`
+	LastOutcome         fleet.SessionOutcome `json:"last_outcome,omitempty"`
 	LastStatus          *fleet.SessionStatus `json:"last_status"`
 	LastActivityAt      *fleet.Timestamp     `json:"last_activity_at"`
 	LastLine            *fleet.LastLine      `json:"last_line"`
@@ -89,6 +90,8 @@ type AgentDetailDTO struct {
 }
 
 type SessionSummaryDTO struct {
+	OutcomeDetail   string                      `json:"outcome_detail,omitempty"`
+	Outcome         fleet.SessionOutcome        `json:"outcome,omitempty"`
 	ID              fleet.SessionID             `json:"id"`
 	AgentID         fleet.AgentID               `json:"agent_id"`
 	RoutineID       *fleet.RoutineID            `json:"routine_id"`
@@ -341,6 +344,7 @@ func ToAgentSummaryDTO(s daemon.AgentSummary) AgentSummaryDTO {
 		Running:             s.Running,
 		Waiting:             s.Waiting,
 		LastStatus:          s.LastStatus,
+		LastOutcome:         s.LastOutcome,
 		LastActivityAt:      s.LastActivityAt,
 		LastLine:            s.LastLine,
 		NotesPath:           s.NotesPath,
@@ -371,6 +375,8 @@ func ToSessionSummaryDTO(s fleet.SessionRecord) SessionSummaryDTO {
 		DurationMS:      s.DurationMS,
 		PostCheckPassed: s.PostCheckPassed,
 		PRURL:           s.PRURL,
+		Outcome:         s.Outcome,
+		OutcomeDetail:   s.OutcomeDetail,
 		Rating:          s.Rating,
 		FeedbackNote:    s.FeedbackNote,
 		CreatedAt:       s.CreatedAt,
@@ -492,4 +498,12 @@ func projectEventKind(k fleet.SessionEventKind) (kind string, text *string, payl
 	default:
 		return string(k.Kind), str(k.Text), nil
 	}
+}
+
+type ReportDTO = fleet.Report
+type WorkItemDTO = fleet.WorkItem
+type ResolveWorkRequest struct {
+	Revision int64         `json:"revision,omitempty"`
+	Agent    fleet.AgentID `json:"agent"`
+	fleet.Report
 }

@@ -95,6 +95,88 @@ fleet send my-app "Add pagination to the events endpoint" --mode design
 
 `fleet agent calibrate --apply` computes `max_turns`, `timeout_secs`, and budget guardrails from completed runs and updates the agent file. For repo-backed workspace agents, `fleet send` (or `fleet message`) accepts `--mode send` to implement and report back, `--mode ask` for a read-only answer, or `--mode design` to agree on a plan first. For `ops`, `fleet send` continues its conversation thread.
 
+### Track work and coverage
+
+The dashboard work board lets operators verify or dismiss work, retire coverage, and acknowledge a blocked, partial or failed session outcome. Each decision requires a reason. Retiring a check resets its last healthy time. A routine has at most one standalone alert. The next reported result from that routine replaces it, including a successful quiet check. Runs without a routine share one agent-level alert. Follow the run link to inspect the evidence before acknowledging it. Closing an item preserves run history.
+
+Run `fleet work` or `fleet work --json` to see unresolved obligations and the last healthy observation for each subsystem. The roster also shows outcomes for scheduled runs among the latest 100 sessions. Older runs without a report count as unreported. The process status drives scheduling. A valid quiet collector result counts as a successful check for the circuit breaker and ops watchdog. A plain skip does neither. Interruptions remain separate from failures.
+
+Operators can inspect one agent or close an item without starting another session. Each decision records the reason against the current report and leaves the historical outcome intact. Removed agents remain visible while they have open items. A new report can reopen the key.
+
+```sh
+fleet work --agent gs
+fleet work verify gs issue-565 'Confirmed the fix in production'
+fleet work dismiss gs duplicate-565 'Tracked under issue-565'
+fleet work retire gs old-dashboard 'Dashboard removed'
+fleet work acknowledge gs "$session_id" 'Quota restored'
+```
+
+When an outcome repeats the same blocked or partial state as a keyed report in that attempt, the keyed item carries the alert. Use a separate work key for each independent blocker, even if two issues have the same severity. Missing PR evidence always gets a separate alert.
+
+Inside a running session, use stable lowercase keys shared by the agent's routines. Record one line of evidence or the next action per update (up to 512 bytes, 100 updates per session). Keep credentials, customer data and raw logs out of reports.
+
+```sh
+fleet report work issue-565 blocked 'Fix tested. Restore landing prerequisites before opening a PR.'
+fleet report outcome blocked 'Landing check cannot run'
+```
+
+A later session can pick up the same item. New briefings include up to 12 current items and checks. Confirm the latest state before acting. Work stays open through delivery until someone verifies the result or dismisses it.
+
+```sh
+fleet artifact add pr 'Upload fix' https://github.com/example/app/pull/569
+fleet report work issue-565 delivered 'PR 569 merged. Check production after rollout.'
+fleet report outcome delivered 'Merged PR 569'
+# After independent verification
+fleet report work issue-565 verified 'Upload succeeded on the new release'
+```
+
+Fleet records a PR delivery as partial unless a GitHub pull request URL was attached during this attempt. It checks the URL format only. The agent must confirm the reviewed commit, merge and rollout. Resuming preserves the historical PR link. Review links and file views cannot replace it or establish fresh evidence. A blocked report takes precedence over partial or healthy. A reported failure or failed process takes precedence over all three. A resume starts a new attempt and retains earlier artifacts.
+
+```sh
+fleet report coverage web healthy 'Readiness matched the deployed release'
+fleet report coverage dashboards partial 'Inventory read denied'
+fleet report outcome partial 'Dashboard inventory still pending'
+```
+
+A partial or blocked observation keeps the previous healthy time. Use `retired` when a check is permanently removed. `fleet report --help` lists all states. Updates persist immediately, even if the session later crashes. The most recent report wins within an agent, kind and key. Operators and dispatch agents see the whole fleet. Other agents see only their own data.
+
+### Skip quiet runs before provisioning
+
+A trusted `pre_check` can print exactly one of the following lines on stdout and exit zero. Send diagnostic messages to stderr. The parser rejects unknown fields, duplicate coverage keys and extra stdout lines alongside a marker. Fleet records the result and skips the workspace and harness. A healthy result advances the named checkpoints atomically. Use up to 32 subsystem keys.
+
+```text
+FLEET_CHECK={"state":"healthy","coverage":["db","web"],"detail":"All probes passed"}
+FLEET_CHECK={"state":"no_work","detail":"No eligible issues"}
+```
+
+Emit a marker only after all required checks succeed. Return zero without a marker for investigation, unexpected errors or ambiguous results. Ordinary nonzero exits still skip the run. Malformed marked results fail the run. Pre-checks have no agent credentials. Do not pass through untrusted output as a marker.
+
+### Configure reliability policies
+
+These optional settings go in `$FLEET_HOME/config.toml`. The example uses a four-hour monitoring schedule. Set top-level keys before TOML tables.
+
+```toml
+provision_timeout_secs = 300
+patrol_on_failure = true
+
+[readiness.gs]
+binaries = ["go", "pnpm", "pkg-config"]
+min_free_gib = 20
+
+[coverage_max_age_minutes]
+"gs:web" = 300
+"gs:dashboards" = 1500
+
+[question_ttl_minutes]
+"ops:patrol" = 60
+```
+
+- Provisioning defaults to five minutes per attempt. Timeouts include the last 4 KiB of standard error. Keep setup diagnostics free of secrets. `fleet doctor` checks lane script permissions and declared dependencies. New lanes check prerequisites after any pre-check. These checks do not run builds, authenticate external services or verify a paid subscription.
+- Failure patrols are off by default. A failed or blocked cron run outside ops queues the existing scheduled ops patrol one minute later. Running or pending patrols and patrol one-shots created in the past 15 minutes suppress duplicates. Pauses and circuit breakers still apply.
+- Coverage age limits are per agent and subsystem. A previously healthy check becomes stale after its configured age. An unobserved subsystem has no checkpoint.
+- Question expiry is off by default. Once a minute, Fleet cancels parked cron and one-shot sessions for the specified routine when all pending questions exceed the limit. An accepted answer protects the session from expiry during resume. Expiration grants no approval and removes only unchanged lanes. The policy also applies to already parked sessions.
+- The first start migrates the local SQLite database to schema 8. Fleet retains the report history and operator decisions without automatic pruning. Back up the database before upgrading if you need to roll back to an older binary.
+
 ### Answer questions, resume, and take over sessions
 
 When an agent hits a judgment call, it calls `fleet ask`. If nobody answers within its short inline wait window, `fleet ask` parks the session and exits with code `75`. Escalated harness tool approvals in `workspace-write` mode work the same way: if unanswered within the inline window (`approval_inline_wait_secs`), the session parks cleanly and resumes with a single-use pre-approval grant once you answer Allow from the dashboard, Telegram, or the CLI.

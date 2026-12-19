@@ -58,6 +58,7 @@ type FleetAgentBriefingItem struct {
 }
 
 type BriefingInput struct {
+	OpenWork            []WorkItem
 	AgentID             AgentID
 	CurrentSessionID    SessionID
 	AgentNotesPath      string
@@ -129,7 +130,11 @@ func BuildBriefing(input BriefingInput) Briefing {
 	if sec := buildSiblingsSection(input, &briefing); sec != "" {
 		sections = append(sections, sec)
 	}
-	if sec := buildHistorySection(input, &briefing); sec != "" {
+	work := buildWorkSection(input.OpenWork)
+	if work != "" {
+		sections = append(sections, work)
+	}
+	if sec := buildHistorySection(input, &briefing, len(work)); sec != "" {
 		sections = append(sections, sec)
 	}
 
@@ -363,11 +368,23 @@ func isToolSummaryLine(line string) bool {
 	return strings.HasPrefix(line, "agent ran ")
 }
 
-func buildHistorySection(input BriefingInput, briefing *Briefing) string {
+func buildWorkSection(items []WorkItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Outstanding work and coverage (fleet work --json for all)")
+	for _, item := range items[:min(len(items), 12)] {
+		fmt.Fprintf(&b, "\n- %s %s %s %s at %s: %s", item.Agent, item.Kind, item.Key, item.State, item.Updated.String(), sanitizeInlineTurn(item.Detail, 256))
+	}
+	return b.String()
+}
+
+func buildHistorySection(input BriefingInput, briefing *Briefing, workChars int) string {
 	var carried []string
 	spoken := 0
 	toolLines := 0
-	budget := briefingMaxChars
+	budget := briefingMaxChars - workChars
 	done := false
 	for _, entry := range input.RecentSessions {
 		if entry.Session.ID == input.CurrentSessionID || entry.Session.Status.IsExecuting() {

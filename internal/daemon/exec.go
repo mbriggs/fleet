@@ -88,6 +88,11 @@ func (d *Daemon) runSessionLifecycle(session fleet.SessionRecord, overlap fleet.
 	if finalStatus != fleet.StatusParked {
 		if finalRec, found, err := d.db.GetSession(dbCtx, session.ID); err == nil && found {
 			d.enqueueAndDeliverSessionReply(dbCtx, finalRec)
+			if needsFailurePatrol(finalRec) {
+				if err := d.queueFailurePatrol(dbCtx, session.AgentID); err != nil {
+					slog.Warn("queue failure patrol", "error", err)
+				}
+			}
 		}
 		if d.shutdownCtx.Err() == nil && session.RoutineID == nil {
 			d.drainPendingMessages(session.AgentID, session.ID)
@@ -126,7 +131,7 @@ func (d *Daemon) maybeResumeQueuedAnswer(sid fleet.SessionID, finalStatus fleet.
 		QuestionID: qa.QuestionID,
 		Question:   qa.QuestionBody,
 		Answer:     qa.Answer,
-	}, resumeOpts{preApproved: preApproved}); err != nil {
+	}, resumeOpts{preApproved: preApproved, fromAnswer: true}); err != nil {
 		slog.Error("failed to auto-resume parked session with queued answer", "session", sid, "error", err)
 	}
 }
@@ -163,27 +168,38 @@ func (d *Daemon) runPreCheck(session fleet.SessionRecord, preCmd string, repoPat
 		Kind:   fleet.EventPreCheck,
 		Output: outcome.Output,
 	})
+	if outcome.DrainTimedOut {
+		return false, fleet.InternalErr("pre_check output did not drain", nil)
+	}
 	if outcome.TimedOut {
 		return false, fleet.InternalErr("pre_check timed out after 120s", nil)
 	}
-	if outcome.ExitCode != 0 {
+	check, err := fleet.ParseCheckResult(outcome.Stdout, outcome.ExitCode)
+	if err != nil {
+		return false, err
+	}
+	if outcome.ExitCode != 0 || check != nil {
 		code := outcome.ExitCode
 		summary := fmt.Sprintf("pre_check exited with %d; skipped", code)
 		if outcome.Output != "" {
 			summary = fmt.Sprintf("pre_check exited with %d: %s", code, outcome.Output)
 		}
+		if check != nil {
+			summary = check.Detail
+		}
 		if _, err := d.db.FinishSession(dbCtx, session.ID, store.FinishSessionUpdate{
+			Check:    check,
 			Status:   fleet.StatusSkipped,
 			Summary:  &summary,
 			ExitCode: &code,
 		}); err != nil {
 			return false, err
 		}
+		if check != nil {
+			d.applyCircuitOutcome(dbCtx, session.ID, session.AgentID, session.Snapshot, fleet.StatusCompleted, nil)
+		}
 		d.emit(fleet.DomainEvent{
-			Type:      fleet.DomainSessionUpdated,
-			SessionID: session.ID,
-			AgentID:   session.AgentID,
-			Status:    fleet.StatusSkipped,
+			Type: fleet.DomainSessionUpdated, SessionID: session.ID, AgentID: session.AgentID, Status: fleet.StatusSkipped,
 		})
 		return false, nil
 	}
@@ -223,13 +239,15 @@ func (d *Daemon) runPipelineNew(session fleet.SessionRecord, opening sessionOpen
 	branchName := fmt.Sprintf("fleet-%s-%s", session.AgentID, session.ID.Short())
 	laneWait := time.Duration(min(snap.Guardrails.TimeoutSecs, 600)) * time.Second
 	lease, err := d.workspaces.Acquire(ctrl.Context(), workspace.AcquireRequest{
-		Repo:            repoPath,
-		FallbackWorkdir: d.paths.Home,
-		Policy:          snap.WorkspacePolicy,
-		Delivery:        snap.Delivery,
-		BranchName:      branchName,
-		DaemonPath:      cfg.DaemonPath,
-		LaneWaitTimeout: laneWait,
+		BeforeProvision:  func(repo string) error { return laneReadiness(cfg, session.AgentID, repo) },
+		Repo:             repoPath,
+		FallbackWorkdir:  d.paths.Home,
+		Policy:           snap.WorkspacePolicy,
+		Delivery:         snap.Delivery,
+		BranchName:       branchName,
+		DaemonPath:       cfg.DaemonPath,
+		LaneWaitTimeout:  laneWait,
+		ProvisionTimeout: fleet.SafeSecondsDuration(uint64(cfg.ProvisionTimeoutSecs)),
 	})
 	if err != nil {
 		return "", err
@@ -292,13 +310,15 @@ func (d *Daemon) runPipelineResume(existing fleet.SessionRecord, followupPrompt 
 	fallbackBranch := fmt.Sprintf("fleet-%s-%s", existing.AgentID, existing.ID.Short())
 	laneWait := fleet.SafeSecondsDuration(min(effectiveSnap.Guardrails.TimeoutSecs, 600))
 	lease, err := d.workspaces.Resume(ctrl.Context(), workspace.ResumeRequest{
-		Workdir:         existing.Workdir,
-		PrimaryRepo:     repoPath,
-		LaneBranch:      existing.LaneBranch,
-		FallbackBranch:  fallbackBranch,
-		Mode:            existing.WorkspaceMode,
-		DaemonPath:      cfg.DaemonPath,
-		LaneWaitTimeout: laneWait,
+		BeforeProvision:  func(repo string) error { return laneReadiness(cfg, existing.AgentID, repo) },
+		Workdir:          existing.Workdir,
+		PrimaryRepo:      repoPath,
+		LaneBranch:       existing.LaneBranch,
+		FallbackBranch:   fallbackBranch,
+		Mode:             existing.WorkspaceMode,
+		DaemonPath:       cfg.DaemonPath,
+		LaneWaitTimeout:  laneWait,
+		ProvisionTimeout: fleet.SafeSecondsDuration(uint64(cfg.ProvisionTimeoutSecs)),
 	})
 	if err != nil {
 		return "", err

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mbriggs/fleet/internal/fleet"
 	"github.com/mbriggs/fleet/internal/harness"
+	"github.com/mbriggs/fleet/internal/store"
 )
 
 func strPtr(s string) *string                               { return &s }
@@ -144,7 +145,7 @@ func TestRunSupervisedCancelOverridesParkAndReapsGrandchildren(t *testing.T) {
 
 	// RunShellCheck: normal, timeout, cancel.
 	sc1, err := RunShellCheck("echo ok; echo err >&2", tmp, env, 5*time.Second, NewSessionController(context.Background(), fleet.StatusRunning), nil)
-	if err != nil || sc1.ExitCode != 0 || !strings.Contains(sc1.Output, "ok") || !strings.Contains(sc1.Output, "err") {
+	if err != nil || sc1.ExitCode != 0 || sc1.Output != "ok\nerr" || sc1.Stdout != "ok" || sc1.Stderr != "err" {
 		t.Fatalf("unexpected shell check 1: %+v err=%v", sc1, err)
 	}
 	sc2, err := RunShellCheck("sleep 5", tmp, env, 80*time.Millisecond, NewSessionController(context.Background(), fleet.StatusRunning), nil)
@@ -487,5 +488,113 @@ func TestReadRawLogTailTruncatesCleanlyOnUTF8(t *testing.T) {
 	slice, err := readRawLogTailFile(path)
 	if err != nil || !slice.Truncated || !strings.HasPrefix(slice.Raw, "ééé-payload-line\n") || int64(len(slice.Raw)) > maxRawLogTailBytes {
 		t.Fatalf("unexpected raw log tail: truncated=%v len=%d err=%v", slice.Truncated, len(slice.Raw), err)
+	}
+}
+
+func TestFailurePatrolCoalescesAndDoesNotRecurse(t *testing.T) {
+	cfg := fleet.DefaultConfig()
+	cfg.PatrolOnFailure = true
+	d := bootTestDaemon(t, cfg, &mockOutbound{})
+	ctx := context.Background()
+	op := fleet.OperatorCaller()
+	if _, err := d.CreateAgent(op, CreateAgentInput{Name: "ops", Template: fleet.TemplateOps, Harness: harnessPtr(fleet.HarnessScript)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.CreateRoutine(op, "ops", CreateRoutineInput{Name: "patrol", Template: fleet.RoutineTemplatePatrol, Schedule: strPtr("0 * * * *"), Instructions: strPtr("echo check")}); err != nil {
+		t.Fatal(err)
+	}
+	running := workSession(t, d, "ops", fleet.TriggerSchedule)
+	if err := d.queueFailurePatrol(ctx, "gs"); err != nil {
+		t.Fatal(err)
+	}
+	if shots, err := d.db.ListOneShots(ctx, nil); err != nil || len(shots) != 0 {
+		t.Fatalf("duplicate active patrol: %v %v", shots, err)
+	}
+	if _, err := d.db.FinishSession(ctx, running.ID, store.FinishSessionUpdate{Status: fleet.StatusCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []fleet.AgentID{"ops", "gs", "gs"} {
+		if err := d.queueFailurePatrol(ctx, agent); err != nil {
+			t.Fatal(err)
+		}
+		shots, err := d.db.ListOneShots(ctx, nil)
+		if err != nil || agent == "ops" && len(shots) != 0 || agent == "gs" && (len(shots) != 1 || shots[0].AgentID != "ops" || *shots[0].RoutineID != "patrol") {
+			t.Fatalf("after %s: %+v %v", agent, shots, err)
+		}
+	}
+}
+
+func TestLaneReadinessUsesDaemonPath(t *testing.T) {
+	repo := t.TempDir()
+	cfg := fleet.DefaultConfig()
+	cfg.DaemonPath = strPtr("/usr/bin:/bin")
+	cfg.Readiness = map[string]fleet.Readiness{"gs": {Binaries: []string{"sh", "missing-fleet-tool"}}}
+	if err := laneReadiness(cfg, "gs", repo); err == nil || !strings.Contains(err.Error(), "missing-fleet-tool") {
+		t.Fatalf("missing prerequisite: %v", err)
+	}
+	cfg.Readiness["gs"] = fleet.Readiness{Binaries: []string{"sh"}, MinFreeGiB: ^uint32(0)}
+	if err := laneReadiness(cfg, "gs", repo); err == nil || !strings.Contains(err.Error(), "GiB free") {
+		t.Fatalf("disk guard: %v", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sh"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := findInPath("sh", dir+":/bin"); got != "/bin/sh" {
+		t.Fatalf("shadowed shell: %q", got)
+	}
+}
+
+func TestExpiredPatrolRejectsLateAnswers(t *testing.T) {
+	cfg := fleet.DefaultConfig()
+	cfg.QuestionTTLMinutes = map[string]uint32{"ops:patrol": 60}
+	d := bootTestDaemon(t, cfg, nil)
+	db := d.db
+	ctx := context.Background()
+	rid := fleet.RoutineID("patrol")
+	agent := fleet.AgentID("ops")
+	id := fleet.NewSessionID()
+	_, err := db.InsertSession(ctx, store.NewSession{ID: id, AgentID: agent, Snapshot: fleet.ExecutionSnapshot{Harness: fleet.HarnessScript, WorkspacePolicy: fleet.WorkspaceReadonly, Delivery: fleet.DeliveryReport, Permissions: fleet.PermissionReadOnly, Notify: fleet.NotifyQuiet, RoutineID: &rid}, Trigger: fleet.TriggerSchedule, WorkspaceMode: fleet.ResolvedReadonly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.MarkSessionRunning(ctx, id, "/tmp", nil, fleet.ResolvedReadonly); err != nil {
+		t.Fatal(err)
+	}
+	q, err := db.CreateQuestion(ctx, store.NewQuestion{ID: fleet.NewQuestionID(), SessionID: &id, AgentID: &agent, Body: "Alert?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []fleet.SessionStatus{fleet.StatusParking, fleet.StatusParked} {
+		if _, err = db.TransitionSession(ctx, id, status, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.expireParkedQuestions(ctx, q.CreatedAt.Time.Add(59*time.Minute))
+	if s, _, err := db.GetSession(ctx, id); err != nil || s.Status != fleet.StatusParked {
+		t.Fatalf("expired early: %s %v", s.Status, err)
+	}
+	d.expireParkedQuestions(ctx, q.CreatedAt.Time.Add(time.Hour))
+	if _, err = db.AnswerQuestion(ctx, q.ID, "yes"); err == nil {
+		t.Fatal("accepted expired answer")
+	}
+	s, _, err := db.GetSession(ctx, id)
+	if err != nil || s.Status != fleet.StatusCancelled {
+		t.Fatalf("parked session: %s %v", s.Status, err)
+	}
+}
+
+func TestCoverageDeadlineDoesNotEraseLastSuccess(t *testing.T) {
+	now := time.Now().UTC()
+	ts := fleet.NewTimestamp(now.Add(-2 * time.Hour))
+	rows := []fleet.WorkItem{
+		{Agent: "gs", Report: fleet.Report{Kind: "work", Key: "priority", State: "ready"}},
+		{Agent: "gs", Report: fleet.Report{Kind: "coverage", Key: "db", State: "healthy"}, Updated: ts, LastHealthy: &ts},
+		{Agent: "gs", Report: fleet.Report{Kind: "coverage", Key: "backup", State: "healthy"}, Updated: ts, LastHealthy: &ts},
+		{Agent: "gs", Attention: true, Report: fleet.Report{Kind: "work", Key: "unfinished", State: "review"}},
+	}
+	applyCoverageDeadlines(rows, map[string]uint32{"gs:db": 60, "gs:backup": 1440}, now)
+	if rows[0].State != "stale" || rows[0].LastHealthy != &ts || rows[1].State != "review" || rows[2].State != "ready" || rows[3].State != "healthy" {
+		t.Fatalf("independent deadlines: %+v", rows)
 	}
 }

@@ -136,6 +136,13 @@ func (d *Database) AnswerQuestion(ctx context.Context, id fleet.QuestionID, answ
 	if !found {
 		return fleet.QuestionRecord{}, fleet.NotFound("question", string(id))
 	}
+	// Reserve the parked attempt for resume before another pending question
+	// can expire it. MarkSessionRunning clears the reservation.
+	if q.SessionID != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET pending_answer_id=? WHERE id=? AND status IN ('parking','parked')", q.ID, *q.SessionID); err != nil {
+			return fleet.QuestionRecord{}, sqlErr(err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fleet.QuestionRecord{}, sqlErr(err)
 	}
@@ -471,4 +478,46 @@ func queryNotifications(ctx context.Context, q queryer, sqlStr string, args ...a
 		return nil, sqlErr(err)
 	}
 	return out, nil
+}
+
+// ExpireParked closes a scheduled session only if every outstanding question
+// has aged out. Serialize against AnswerQuestion so an answer cannot be lost.
+func (d *Database) ExpireParked(ctx context.Context, agent fleet.AgentID, routine fleet.RoutineID, cutoff fleet.Timestamp) ([]fleet.SessionID, error) {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, sqlErr(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `UPDATE sessions SET status='cancelled',error='question expired',finished_at=?
+ WHERE status='parked' AND trigger_kind IN ('schedule','one_shot') AND pending_answer_id IS NULL AND agent_id=? AND routine_id=?
+ AND id IN (SELECT session_id FROM questions WHERE status='pending' GROUP BY session_id HAVING max(created_at)<=?)
+ RETURNING id`, fleet.Now(), agent, routine, cutoff)
+	if err != nil {
+		return nil, sqlErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []fleet.SessionID
+	for rows.Next() {
+		var id fleet.SessionID
+		if err := rows.Scan(&id); err != nil {
+			return nil, sqlErr(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlErr(err)
+	}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, "UPDATE questions SET status='expired',next_delivery_at=NULL WHERE session_id=? AND status='pending'", id); err != nil {
+			return nil, sqlErr(err)
+		}
+	}
+	return ids, sqlErr(tx.Commit())
+}
+
+// PendingAnswers recovers the answer that requested a resume, even after
+// restart. Only parked sessions are eligible for replay.
+func (d *Database) PendingAnswers(ctx context.Context) ([]fleet.QuestionRecord, error) {
+	return queryQuestions(ctx, d.db, "SELECT "+questionColumns+` FROM questions WHERE id IN (
+ SELECT pending_answer_id FROM sessions WHERE status='parked' AND pending_answer_id IS NOT NULL)`)
 }
