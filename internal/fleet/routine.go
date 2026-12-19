@@ -174,7 +174,7 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 		instructions = "Inspect newly opened GitHub issues in this repository.\n\n" +
 			"- For clear, decision-free fixes, implement in the isolated lane and open a PR.\n" +
 			"- Call `fleet ask` before changing public APIs or making product tradeoffs.\n" +
-			"- Record triaged issue IDs with `fleet memory append \"<note>\" --agent`."
+			"- Reconcile triaged issue IDs with open PRs and retained lanes. Keep a blocked fix under its issue key with the tested head and next step."
 	case RoutineTemplatePerfMonitor:
 		if meta.Description == "" {
 			meta.Description = "Monitor performance metrics and flag regressions"
@@ -187,7 +187,7 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 		meta.Notify = notifyPtr(NotifyQuiet)
 		instructions = "Run the repository's benchmark or performance checks and record key numbers with\n" +
 			"`fleet metric record <name> <value> --unit <unit>`.\n\n" +
-			"Stay quiet when metrics are within baseline; call `fleet notify` on regressions."
+			"Compare equivalent workloads. Mark missing samples partial and notify on regressions."
 	case RoutineTemplateInfraMonitor:
 		if meta.Description == "" {
 			meta.Description = "Check infrastructure health and surface actionable issues"
@@ -198,7 +198,7 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 		meta.Permissions = permPtr(PermissionReadOnly)
 		meta.Delivery = delivPtr(DeliveryReport)
 		meta.Notify = notifyPtr(NotifyQuiet)
-		instructions = "Inspect system and service health.\n\n" +
+		instructions = "Check each service from its own last healthy observation.\n\n" +
 			"Record telemetry with `fleet metric record` and an independent `fleet report coverage` for each subsystem. Notify only on actionable changes."
 	case RoutineTemplateRetro:
 		if meta.Description == "" {
@@ -210,11 +210,11 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 		meta.Permissions = permPtr(PermissionReadOnly)
 		meta.Delivery = delivPtr(DeliveryReport)
 		meta.Notify = notifyPtr(NotifyQuiet)
-		instructions = "Review recent sessions, fleet work --json, answered questions, and memory files across agents. Compare reported deliveries with merged PRs, flag aging blockers and coverage gaps, and reconcile resolved work with the owning agent.\n\n" +
+		instructions = "Review the past week of accessible sessions, fleet work --json, answered questions and memory. Compare reported deliveries with merged PRs, flag aging blockers and coverage gaps, and reconcile resolved work with the owning agent.\n\n" +
 			"1. Identify recurring failures, timeouts, noisy alerts, and guardrail outliers, and propose\n" +
 			"   concrete improvements to agent instructions or pre-checks.\n" +
-			"2. Curate durable memory (`fleet memory list`, `fleet memory show <path>`): compact oversized\n" +
-			"   or stale notes in `MEMORY.md` and `agents/*.md` with `fleet memory write <path> --stdin`,\n" +
+			"2. Use fleet memory list and fleet memory show to identify oversized\n" +
+			"   or stale notes. Compact only authorized files with `fleet memory write <path> --stdin`,\n" +
 			"   removing superseded entries while preserving active cursors, preferences, and lessons.\n" +
 			"3. Notify only with actionable proposals or meaningful memory cleanup."
 	case RoutineTemplatePatrol:
@@ -226,22 +226,10 @@ func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, descrip
 		}
 		meta.Delivery = delivPtr(DeliveryReport)
 		meta.Notify = notifyPtr(NotifyQuiet)
-		instructions = "Check fleet health across all agents, routines, and daemon subsystems.\n\n" +
-			"1. Inspect `fleet work --json`, `fleet status --json`, `fleet doctor --json`,\n" +
-			"   `fleet routine list --all --json`, `fleet notifications --since 24h --json`,\n" +
-			"   `fleet sessions --json`, and `fleet questions --pending --json`.\n" +
-			"2. Check `fleet notifications` first so you see what the daemon already reported\n" +
-			"   deterministically—do not repeat raw alerts; add root cause, cross-agent correlation,\n" +
-			"   or follow-up if an outbound delivery failed (`delivery_status: failed`).\n" +
-			"3. Take safe, reversible automatic actions when clearly warranted and tell the operator:\n" +
-			"   - Pause a flapping or repeatedly broken routine (`fleet pause <agent:routine>`).\n" +
-			"   - Schedule one delayed retry for an obvious transient error (`fleet schedule add`),\n" +
-			"     recording it with `fleet memory append \"<note>\" --agent` so you never retry-loop.\n" +
-			"4. Always use `fleet ask` before unpausing circuit-tripped routines, changing guardrails,\n" +
-			"   editing routine instructions, or cancelling live sessions.\n" +
-			"5. Stay quiet when everything is healthy; call `fleet notify --stdin <<'EOF'` only for\n" +
-			"   actionable findings or actions you took (lead with a bold headline, then short `-`\n" +
-			"   bullets for cause, impact, and next steps), and note open issues in memory to avoid repeat pings."
+		instructions = "Inspect fleet notifications --since 24h --json first. Compare fleet work --json with fleet routine list --all --json, fleet sessions --json, fleet questions --pending --json, fleet status --json and fleet doctor --json.\n\n" +
+			"Warn immediately about time-sensitive risks. Keep approval for remediation separate. Track failed delivery locally and finish the patrol without waiting. Recheck before following up.\n\n" +
+			"Pause a repeatedly failing routine when warranted. For a clear transient failure schedule one delayed retry and record it to prevent loops. Track each operational pause with a stable work key, the failed stage, the next safe check and what would demonstrate recovery. Revisit it each patrol. A passing doctor check alone cannot confirm recovery.\n\n" +
+			"Notify on new actionable evidence, recovery or actions taken. Require approval before unpausing tripped routines, changing guardrails or instructions, or cancelling live sessions."
 	default:
 		if meta.Description == "" {
 			meta.Description = "Recurring workspace routine"
