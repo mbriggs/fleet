@@ -218,7 +218,11 @@ In Telegram, inline buttons and message replies answer parked `fleet ask` prompt
 
 ### Commands available inside an agent session
 
-Every new session receives a briefing assembled from shared memory, that agent's own notes (plus an index of any `agents/<name>/*.md` topic/progress files), recent notifications already sent to you, its routine list (plus a fleet overview for `ops`), sibling sessions running in parallel, and that agent's last 20 spoken conversation messages. Inside a running session, `fleet` exposes scoped verbs for that session:
+Every new session receives a briefing assembled from shared memory, that agent's own notes (plus an index of any `agents/<name>/*.md` topic/progress files), recent notifications already sent to you, its routine list (plus a fleet overview for `ops`), current work and sibling sessions running in parallel. Chats carry up to 20 spoken messages. Routine briefings show up to three recent results from the same routine, labeled by trigger. They omit conversation transcripts.
+
+Model routines receive the agent’s standing instructions followed by the task. A prompt override replaces the task for that run and keeps the standing instructions. Script routines always execute the saved script and receive overrides as data in `FLEET_PROMPT`.
+
+Inside a running session, `fleet` exposes scoped verbs for that session:
 
 - `fleet ask "<question>" --option A --option B` (or `--stdin`) requests a decision from the operator.
 - `fleet notify "<message>"` (or `--stdin <<'EOF'`) sends a fire-and-forget Markdown update to the dashboard and Telegram (backed by a retrying outbox for transient Telegram failures).

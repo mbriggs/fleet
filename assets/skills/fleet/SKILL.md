@@ -14,15 +14,17 @@ Before creating a routine or changing its judgment calls, read the project instr
 
 Once the agent exists, save project-wide trade-offs and accepted risks with their revisit conditions in `fleet memory append "NOTE" --agent <agent>`. Put routine-specific decisions in the routine, including when to consult those notes. Schedule-only edits keep the existing decisions.
 
+Model routines receive the parent instructions followed by the task. Keep the shared role and workspace boundaries on the parent. Specify the evidence, stable work keys and stopping conditions in each task. A routine prompt override replaces the task for that run. Script routines execute the saved script with the override as data in `FLEET_PROMPT`.
+
 1. Create a workspace agent, `home` base, or top-level `ops` coordinator:
    - `fleet agent init <name> --harness claude --repo ~/src/<name>`
    - `fleet agent init home --template home --harness claude --repo ~/home`
    - `fleet agent init ops --template ops --harness claude`
 2. Add named routines under an agent (they share `memory/agents/<name>.md` and run concurrently with interactive messages):
-   - `fleet routine init <agent>:<routine> --template <default|issue-triage|perf-monitor|infra-monitor|retro> [--schedule "<cron>"]`
+   - `fleet routine init <agent>:<routine> --template <default|issue-triage|perf-monitor|infra-monitor|retro|patrol> [--schedule "<cron>"]`
 3. Inspect or refine definitions (`fleet agent show <name>`, `fleet routine show <agent>:<routine>`, or edit in the dashboard Details panel):
    - Operational settings (`harness`, `repo`, `workspace`, `secrets`, `env`, `post_check`, `guardrails`, `extra_args`) live on the parent agent.
-   - Routines declare `schedule` (omit for manual-only), `pre_check`, and optional `delivery`, `permissions` (clamped to the parent), `memory` (`read-write`, `append-only`, or `read-only`), `model`, `effort`, `overlap`, `missed_schedule`, and `notify`.
+   - For manual-only runs use the `default` template without a schedule. Other templates supply a schedule. Check the saved `schedule`, `pre_check`, and optional `delivery`, `permissions` (clamped to the parent), `memory` (`read-write`, `append-only`, or `read-only`), `model`, `effort`, `overlap`, `missed_schedule`, and `notify`.
    - For deterministic no-ops, a trusted `pre_check` can exit zero after printing only `FLEET_CHECK={"state":"no_work","detail":"Empty queue"}` or `FLEET_CHECK={"state":"healthy","coverage":["web"],"detail":"Ready"}`. Return zero without a marker when investigation is needed. Ordinary nonzero exits skip the run.
    - Use `fleet work --json` or `fleet work --agent NAME` to review blocked work and coverage. From an operator terminal, `fleet work verify|dismiss NAME KEY REASON` closes a work item and `fleet work retire NAME KEY REASON` removes a coverage check. Use `fleet work acknowledge NAME SESSION_ID REASON` to acknowledge the current standalone routine alert. Review session outcomes separately from process status and verify claimed deliveries against the linked PRs.
    - Declare non-GitHub credentials by key name under `secrets: [...]` on the parent agent (stored in `$FLEET_HOME/secrets.toml`, never in agent or routine Markdown).

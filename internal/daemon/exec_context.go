@@ -162,7 +162,7 @@ func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.Sessi
 	if trimmed := strings.TrimSpace(session.Snapshot.Instructions); trimmed != "" {
 		switch session.Trigger {
 		case fleet.TriggerMessage:
-			b.WriteString("\n\n## Your standing instructions\nThese define your role. The user has sent you a message; answer it, and only run the full routine below if they ask for it.\n\n")
+			b.WriteString("\n\n## Your standing instructions\nAnswer the current message. Run a routine only when requested.\n\n")
 			b.WriteString(trimmed)
 		case fleet.TriggerHandoff:
 			b.WriteString("\n\n## Your standing instructions\nFollow these repository and agent instructions while completing the handoff below.\n\n")
@@ -189,7 +189,7 @@ func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.Sessi
 
 	aid := session.AgentID
 	recent, _ := d.db.ListSessions(ctx, &aid, 40)
-	eventsMap := d.loadBriefingEvents(ctx, session.ID, recent)
+	eventsMap := d.loadBriefingEvents(ctx, session, recent)
 
 	bundled := make([]fleet.SessionWithEvents, len(recent))
 	for i := range recent {
@@ -208,6 +208,7 @@ func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.Sessi
 		slog.Warn("loading open work for briefing", "session", session.ID, "error", err)
 	}
 	briefing := fleet.BuildBriefing(fleet.BriefingInput{
+		RoutineID:           session.RoutineID,
 		OpenWork:            work,
 		AgentID:             session.AgentID,
 		CurrentSessionID:    session.ID,
@@ -239,16 +240,16 @@ func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.Sessi
 	return b.String()
 }
 
-func (d *Daemon) loadBriefingEvents(ctx context.Context, currentID fleet.SessionID, recent []fleet.SessionRecord) map[fleet.SessionID][]fleet.SessionEvent {
+func (d *Daemon) loadBriefingEvents(ctx context.Context, current fleet.SessionRecord, recent []fleet.SessionRecord) map[fleet.SessionID][]fleet.SessionEvent {
 	out := map[fleet.SessionID][]fleet.SessionEvent{}
 	var runningIDs, historyIDs []fleet.SessionID
 	for _, s := range recent {
-		if s.ID == currentID {
+		if s.ID == current.ID {
 			continue
 		}
 		if s.Status.IsExecuting() {
 			runningIDs = append(runningIDs, s.ID)
-		} else {
+		} else if current.RoutineID == nil {
 			historyIDs = append(historyIDs, s.ID)
 		}
 	}
@@ -354,40 +355,32 @@ func buildBaseRuntimeContext(agentID fleet.AgentID, snap fleet.ExecutionSnapshot
 	var deliveryHint string
 	switch snap.Delivery {
 	case fleet.DeliveryPR:
-		deliveryHint = "Delivery policy: PR (work in this branch/lane; open a PR, do not push main)."
+		deliveryHint = "For code changes, work on a branch and open a PR. Never push main."
 	case fleet.DeliveryMain:
-		deliveryHint = "Delivery policy: main (commit and push to main via hallpass)."
+		deliveryHint = "For requested changes, commit and push to main via Hallpass."
 	default:
-		deliveryHint = "Delivery policy: report (read-only; do not mutate git branches)."
+		deliveryHint = "Report only. Leave repository files and branches unchanged."
 	}
 	laneHint := fmt.Sprintf("Workspace mode: %s.", lease.EffectiveMode)
 	if lease.LaneBranch != nil {
 		laneHint = fmt.Sprintf("Workspace: isolated worktree lane on branch '%s'.", *lease.LaneBranch)
 	}
-	routineLine := ""
+	var b strings.Builder
+	fmt.Fprintf(&b, "Fleet agent %s. %s\n%s\n", agentID, laneHint, deliveryHint)
+	fmt.Fprintf(&b, "Fleet memory (%s) supports fleet memory list|show|append|write|search within your access. Keep decisions in Fleet and measurements in fleet metric record.\n", snap.MemoryAccess.Effective())
+	b.WriteString("Use fleet schedule add <agent>[:<routine>] --at +30m for an authorized one-shot follow-up.\n")
+	b.WriteString("Where alerts are authorized, use fleet notify for actionable changes. For urgent warnings send impact, urgency and next action immediately. Keep diagnostics local. If refused, record the unsent warning locally and finish without waiting. Never use fleet ask for warnings.\n")
+	b.WriteString("Use fleet ask for a decision that must precede action. If it prints PARKED (exit 75), stop immediately.\n")
 	if snap.RoutineID != nil {
-		routineLine = fmt.Sprintf("Active routine: `%s`.\n", *snap.RoutineID)
+		fmt.Fprintf(&b, "\nRoutine %s. Check fleet work --json for unresolved items and last healthy times. Reuse each key across runs.\n", *snap.RoutineID)
+		b.WriteString("fleet report work <key> <finding|ready|in_progress|blocked|review|delivered|verified|dismissed> '<evidence and next action>'. Use a separate key per blocker. Only verified or dismissed closes work.\n")
+		b.WriteString("fleet report coverage <key> <healthy|partial|blocked|retired> '<evidence>'. Advance each subsystem only after checking it.\n")
+		b.WriteString("Before finishing, account for every worker and run fleet report outcome <healthy|no_work|delivered|partial|blocked|failed> '<evidence>'. Use no_work for empty triage, partial for incomplete checks and blocked for missing prerequisites. A matching partial or blocked outcome summarizes the keyed gap.")
+		if snap.Delivery == fleet.DeliveryPR {
+			b.WriteString(" Attach the real PR with fleet artifact add pr '<title>' '<url>' before reporting delivered.")
+		}
 	}
-	return fmt.Sprintf(
-		"You are running inside `fleet` as the `%s` agent.\n"+
-			"%s%s\n"+
-			"%s\n"+
-			"Your own notes live in `memory/agents/%s.md`, and you can keep topic or task-progress files under `memory/agents/%s/<topic>.md`.\n"+
-			"Always store durable facts, cursors, and decisions via `fleet memory append|write` rather than harness-native memory.\n\n"+
-			"Available `fleet` CLI commands (automatically scoped to this session):\n"+
-			"- `fleet ask '<question>' [--option A --option B]` (or `fleet ask --stdin ... <<'EOF'`) — ask the human when judgment is required; if it prints PARKED (exit 75), end your turn immediately.\n"+
-			"- `fleet notify '<message>'` (or `fleet notify --stdin <<'EOF'`) — send an async update on actionable findings. Notifications render Markdown in Telegram and the dashboard: for multi-part updates, pass Markdown via `--stdin <<'EOF'` with a bold 1-line headline, a blank line, short `-` bullets with bold lead-ins, and backticks for commands and paths.\n"+
-			"- `fleet memory list|show|append|write|search ...` — read, append, rewrite/curate, or search Markdown memory (including `agents/%s/<topic>.md` progress files).\n"+
-			"- `fleet routine list|init|show|edit|delete ...` — manage routine definitions.\n"+
-			"- `fleet run|pause|unpause <agent>[:<routine>]` — trigger, pause, or resume routines.\n"+
-			"- `fleet schedule add <agent>[:<routine>] --at <+30m|RFC3339> [--prompt '<text>']` — schedule a one-shot follow-up.\n"+
-			"- `fleet metric record <name> <value> [--unit <unit>]` — record time-series metrics.\n"+
-			"- `fleet artifact add <kind> <label> <url-or-path>` — attach PR URLs or reports.\n"+
-			"- Track unfinished obligations with fleet report work <stable-slug> <finding|ready|in_progress|blocked|review|delivered|verified|dismissed> '<evidence and next action>'. Reuse keys across sessions. Reconcile against current evidence before acting. Only verified or dismissed closes an item.\n"+
-			"- For monitoring, record each subsystem independently via fleet report coverage <slug> <healthy|partial|blocked|retired> '<evidence>'. Use fleet work --json for last healthy times. Never advance a failed check. Keep raw measurements in metrics, not briefing notes.\n"+
-			"- Before finishing a routine, run fleet report outcome <healthy|no_work|delivered|partial|blocked|failed> '<evidence or next action>'. Wait for workers. For PR delivery attach the GitHub PR with fleet artifact add pr first. Use distinct work keys for independent blockers. A matching blocked or partial outcome summarizes the keyed gap. Report blocked for unmet prerequisites, partial for incomplete checks, no_work for empty triage. No report is needed when parked.",
-		agentID, routineLine, laneHint, deliveryHint, agentID, agentID, agentID,
-	)
+	return b.String()
 }
 
 func (d *Daemon) buildSessionEnv(

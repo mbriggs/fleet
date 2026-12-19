@@ -460,3 +460,64 @@ func TestAnswerCommittedAtCapacity(t *testing.T) {
 		t.Fatalf("manual resume replayed stale answer: %+v %v", rows, err)
 	}
 }
+
+func TestScheduledModelPrompt(t *testing.T) {
+	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	caller := fleet.OperatorCaller()
+	h := fleet.HarnessCodex
+	if _, err := d.CreateAgent(caller, CreateAgentInput{Name: "ops", Template: fleet.TemplateOps, Harness: &h}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.UpdateAgentSource(caller, "ops", "---\nname: ops\ndescription: test\nharness: codex\nworkspace: readonly\ndelivery: report\n---\nStanding rule"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.CreateRoutine(caller, "ops", CreateRoutineInput{Name: "patrol", Template: fleet.RoutineTemplatePatrol}); err != nil {
+		t.Fatal(err)
+	}
+	// The collector exits before any external harness can start.
+	if _, err := d.UpdateRoutineSource(caller, "ops", "patrol", "---\nname: patrol\ndescription: test\ndelivery: report\npre_check: 'exit 1'\n---\nScheduled action"); err != nil {
+		t.Fatal(err)
+	}
+	for _, custom := range []bool{false, true} {
+		var override *string
+		task := "Preview only"
+		if custom {
+			override = &task
+		}
+		s, err := d.TriggerRoutine(t.Context(), caller, "ops", "patrol", fleet.TriggerSchedule, override)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done, err := d.WaitForSession(t.Context(), s.ID)
+		if err != nil || done.Status != fleet.StatusSkipped {
+			t.Fatalf("precheck: %s %v", done.Status, err)
+		}
+		if strings.Count(s.Prompt, "Standing rule") != 1 || strings.Contains(s.Prompt, "Scheduled action") == custom || strings.Contains(s.Prompt, task) != custom {
+			t.Errorf("custom %v, got %q", custom, s.Prompt)
+		}
+		if custom && strings.Contains(s.Snapshot.Instructions, "Scheduled action") {
+			t.Error("resume could revive the replaced task")
+		}
+	}
+}
+
+func TestRoutineOverrideIsDataForScripts(t *testing.T) {
+	agent := fleet.AgentDef{Meta: fleet.AgentMeta{Harness: fleet.HarnessScript}, Instructions: "agent script"}
+	routine := fleet.RoutineDef{Meta: fleet.RoutineMeta{Name: "verify"}, Instructions: "saved script"}
+	preview := "preview only"
+	snap, prompt := runInput(agent, &routine, &preview)
+	if prompt != preview || snap.Instructions != routine.Instructions {
+		t.Fatalf("script changed: %q %q", prompt, snap.Instructions)
+	}
+	agent.Meta.Harness = fleet.HarnessCodex
+	agent.Instructions = "Standing rule"
+	snap, prompt = runInput(agent, nil, &preview)
+	if snap.Instructions != agent.Instructions || !strings.Contains(prompt, "Standing rule") || !strings.HasSuffix(prompt, preview) {
+		t.Fatalf("agent-only override lost context: %q %q", prompt, snap.Instructions)
+	}
+	agent.Instructions = ""
+	snap, prompt = runInput(agent, &routine, &preview)
+	if prompt != preview || snap.Instructions != "" {
+		t.Fatalf("task leaked: %q %q", prompt, snap.Instructions)
+	}
+}

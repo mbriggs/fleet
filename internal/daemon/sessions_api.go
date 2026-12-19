@@ -44,11 +44,7 @@ func (d *Daemon) TriggerAgent(ctx context.Context, caller fleet.Caller, agentID 
 		}
 		effectiveTrigger = fleet.TriggerManual
 	}
-	prompt := agent.Instructions
-	if promptOverride != nil {
-		prompt = *promptOverride
-	}
-	snap := fleet.SnapshotFromAgent(agent, nil)
+	snap, prompt := runInput(agent, nil, promptOverride)
 	return d.enqueueSession(ctx, agent, snap, agent.Meta.Overlap, effectiveTrigger, nil, prompt, sessionOpening{}, nil)
 }
 
@@ -75,12 +71,32 @@ func (d *Daemon) TriggerRoutine(ctx context.Context, caller fleet.Caller, agentI
 		}
 		effectiveTrigger = fleet.TriggerManual
 	}
-	prompt := routine.Instructions
-	if promptOverride != nil {
-		prompt = *promptOverride
-	}
-	snap := fleet.SnapshotFromRoutine(agent, *routine)
+	snap, prompt := runInput(agent, routine, promptOverride)
 	return d.enqueueSession(ctx, agent, snap, routine.Meta.Overlap, effectiveTrigger, nil, prompt, sessionOpening{}, nil)
+}
+
+// Model harnesses read Prompt. Script harnesses execute only the saved
+// script and expose the caller's prompt as data in FLEET_PROMPT.
+func runInput(agent fleet.AgentDef, routine *fleet.RoutineDef, override *string) (fleet.ExecutionSnapshot, string) {
+	var snap fleet.ExecutionSnapshot
+	if routine == nil {
+		snap = fleet.SnapshotFromAgent(agent, nil)
+	} else {
+		snap = fleet.SnapshotFromRoutine(agent, *routine)
+	}
+	if override == nil {
+		return snap, snap.Instructions
+	}
+	if snap.Harness == fleet.HarnessScript {
+		return snap, *override
+	}
+	// A rehearsal replaces the scheduled task, including on a fresh resume.
+	// Keep the caller's text out of the standing instructions.
+	snap.Instructions = agent.Instructions
+	if rules := strings.TrimSpace(agent.Instructions); rules != "" {
+		return snap, rules + "\n\n## Task for this run\n" + *override
+	}
+	return snap, *override
 }
 
 func (d *Daemon) triggerOneShot(ctx context.Context, oneShotID fleet.OneShotID, agentID fleet.AgentID, routineID *fleet.RoutineID, promptOverride *string) (fleet.SessionRecord, error) {
@@ -88,25 +104,16 @@ func (d *Daemon) triggerOneShot(ctx context.Context, oneShotID fleet.OneShotID, 
 	if err != nil {
 		return fleet.SessionRecord{}, err
 	}
-	var snap fleet.ExecutionSnapshot
-	var overlap fleet.OverlapPolicy
-	var prompt string
+	var routine *fleet.RoutineDef
+	overlap := agent.Meta.Overlap
 	if routineID != nil {
-		routine := agent.Routine(*routineID)
+		routine = agent.Routine(*routineID)
 		if routine == nil {
 			return fleet.SessionRecord{}, fleet.NotFound("routine", fmt.Sprintf("%s:%s", agentID, *routineID))
 		}
-		snap = fleet.SnapshotFromRoutine(agent, *routine)
 		overlap = routine.Meta.Overlap
-		prompt = routine.Instructions
-	} else {
-		snap = fleet.SnapshotFromAgent(agent, nil)
-		overlap = agent.Meta.Overlap
-		prompt = agent.Instructions
 	}
-	if promptOverride != nil {
-		prompt = *promptOverride
-	}
+	snap, prompt := runInput(agent, routine, promptOverride)
 	return d.enqueueSession(ctx, agent, snap, overlap, fleet.TriggerOneShot, nil, prompt, sessionOpening{}, &oneShotID)
 }
 

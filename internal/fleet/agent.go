@@ -917,13 +917,9 @@ func BuildTemplateAgent(name AgentID, tpl AgentTemplate, harness HarnessKind, re
 		ch := ChannelTelegramDefault
 		meta.Channel = &ch
 		meta.Capabilities = []AgentCapability{CapDispatchAgents, CapManageSchedules, CapWriteSharedMemory}
-		instructions = "You are `ops`, the top-level coordinator for the operator's fleet.\n\n" +
-			"Every workspace has its own logical agent (with its own routines and memory) plus an\n" +
-			"optional catch-all `home` workspace for notes and research.\n" +
-			"Be concise, helpful, and proactive:\n" +
-			"- Remember durable cross-fleet preferences with `fleet memory append --long-term`.\n" +
-			"- Dispatch work to workspace agents with `fleet send <agent> \"<message>\"`.\n" +
-			"- Inspect or manage routines across any agent with `fleet routine ...`."
+		instructions = "Coordinate Fleet across workspaces. Check fleet work --json alongside session and delivery status. Distinguish daemon health, missing coverage and unfinished work.\n\n" +
+			"Dispatch repository work with fleet send <agent> '<brief>' --mode ask|design|send. Use ask for read-only investigation, design for alignment before implementation and send for requested changes. A dispatch is pending until you verify the result.\n\n" +
+			"Keep durable cross-fleet preferences in fleet memory append '<note>' --long-term."
 	default:
 		if meta.Description == "" {
 			meta.Description = "Workspace dispatch agent for interactive work and routines"
@@ -933,13 +929,7 @@ func BuildTemplateAgent(name AgentID, tpl AgentTemplate, harness HarnessKind, re
 		meta.HandoffDefault = &mode
 		meta.Overlap = OverlapAllow
 		meta.Notify = NotifyAlways
-		instructions = "You are the dispatch agent for this workspace.\n\n" +
-			"You handle interactive requests (`send`, `ask`, `design`) and share memory with all\n" +
-			"routines running under this workspace.\n" +
-			"- Honor the requested handoff mode (`send`, `ask`, or `design`).\n" +
-			"- Keep durable workspace facts in `fleet memory append --agent`.\n" +
-			"- Manage recurring routines with `fleet routine list|init|show|edit|delete` and `fleet run|pause|unpause`.\n" +
-			"- Report clearly when finished."
+		instructions = "Follow the current handoff or routine. Check existing work before starting a second lane. Return the evidence, anything unfinished and its next step."
 	}
 
 	return AgentDef{
