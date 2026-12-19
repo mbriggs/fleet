@@ -16,6 +16,7 @@ import (
 type NewSession struct {
 	ID            fleet.SessionID
 	AgentID       fleet.AgentID
+	ThreadID      *fleet.ThreadID
 	Trigger       fleet.TriggerKind
 	HandoffMode   *fleet.HandoffMode
 	Snapshot      fleet.ExecutionSnapshot
@@ -227,6 +228,10 @@ func (d *Database) insertSession(ctx context.Context, req NewSession, policy ses
 	if routineID != nil {
 		routineArg = string(*routineID)
 	}
+	var threadArg any
+	if req.ThreadID != nil {
+		threadArg = string(*req.ThreadID)
+	}
 	var handoffArg any
 	if req.HandoffMode != nil {
 		handoffArg = string(*req.HandoffMode)
@@ -234,13 +239,14 @@ func (d *Database) insertSession(ctx context.Context, req NewSession, policy ses
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sessions (
-			id, agent_id, routine_id, trigger_kind, handoff_mode, status, snapshot_json,
+			id, agent_id, routine_id, thread_id, trigger_kind, handoff_mode, status, snapshot_json,
 			harness, model, workdir, lane_branch, workspace_mode, prompt, log_path, reply_channel, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		string(req.ID),
 		string(req.AgentID),
 		routineArg,
+		threadArg,
 		string(req.Trigger),
 		handoffArg,
 		string(fleet.StatusQueued),
@@ -282,6 +288,7 @@ func (d *Database) insertSession(ctx context.Context, req NewSession, policy ses
 		ID:            req.ID,
 		AgentID:       req.AgentID,
 		RoutineID:     routineID,
+		ThreadID:      req.ThreadID,
 		Trigger:       req.Trigger,
 		HandoffMode:   req.HandoffMode,
 		Status:        fleet.StatusQueued,
@@ -764,17 +771,17 @@ func querySessions(ctx context.Context, q queryer, sqlStr string, args ...any) (
 
 func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 	var (
-		idStr, agentStr, triggerStr, statusStr, snapRaw, harnessStr, workdir, wsModeStr, prompt, logPath, createdStr string
-		routineStr, handoffStr, modelStr, nativeStr, laneStr, summaryStr, errStr, prStr, feedbackStr, replyChanStr   sql.NullString
-		startedStr, finishedStr                                                                                      sql.NullString
-		pgid, exitCode, rating                                                                                       sql.NullInt32
-		inputTokens, outputTokens, turns                                                                             int64
-		costUSD                                                                                                      sql.NullFloat64
-		durationMS, postCheck                                                                                        sql.NullInt64
+		idStr, agentStr, triggerStr, statusStr, snapRaw, harnessStr, workdir, wsModeStr, prompt, logPath, createdStr          string
+		routineStr, threadStr, handoffStr, modelStr, nativeStr, laneStr, summaryStr, errStr, prStr, feedbackStr, replyChanStr sql.NullString
+		startedStr, finishedStr                                                                                               sql.NullString
+		pgid, exitCode, rating                                                                                                sql.NullInt32
+		inputTokens, outputTokens, turns                                                                                      int64
+		costUSD                                                                                                               sql.NullFloat64
+		durationMS, postCheck                                                                                                 sql.NullInt64
 	)
 	var outcome, detail string
 	if err := s.Scan(
-		&idStr, &agentStr, &routineStr, &triggerStr, &handoffStr, &statusStr, &snapRaw,
+		&idStr, &agentStr, &routineStr, &threadStr, &triggerStr, &handoffStr, &statusStr, &snapRaw,
 		&harnessStr, &modelStr, &nativeStr, &workdir, &laneStr, &wsModeStr, &pgid,
 		&prompt, &summaryStr, &errStr, &exitCode,
 		&inputTokens, &outputTokens, &costUSD, &turns, &durationMS,
@@ -801,6 +808,14 @@ func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 			return fleet.SessionRecord{}, err
 		}
 		rid = &parsed
+	}
+	var tid *fleet.ThreadID
+	if threadStr.Valid {
+		parsed, err := fleet.ParseThreadID(threadStr.String)
+		if err != nil {
+			return fleet.SessionRecord{}, err
+		}
+		tid = &parsed
 	}
 	trigger, err := fleet.ParseTriggerKind(triggerStr)
 	if err != nil {
@@ -854,6 +869,7 @@ func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 		ID:              sid,
 		AgentID:         aid,
 		RoutineID:       rid,
+		ThreadID:        tid,
 		Trigger:         trigger,
 		HandoffMode:     handoff,
 		Status:          status,

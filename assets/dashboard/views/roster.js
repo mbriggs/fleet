@@ -6,6 +6,7 @@ import {
 import { api, postJson } from '../api.js';
 import { renderMarkdown, wireCopyAndCharts } from '../markdown.js';
 import { renderConversation } from './conversation.js';
+import { renderThreadDetail, renderThreadsView } from './threads.js';
 import { scheduleRefresh } from '../app.js';
 
 let lastIndexMarkup = '';
@@ -119,6 +120,12 @@ export function rosterOrder(a) {
 export function updateTopbarCounts() {
   const n = state.agents.length;
   const p = state.pending.length;
+  const openThreads = (state.threads || []).filter((t) => !['verified', 'dismissed'].includes(t.disposition)).length;
+  const threadBadge = $('crumbThreadCount');
+  if (threadBadge) {
+    threadBadge.textContent = String(openThreads);
+    threadBadge.setAttribute('title', `${openThreads} open ${plural(openThreads, 'thread', 'threads')}`);
+  }
   $('crumbCount').textContent = String(n);
   $('crumbCount').setAttribute('title', `${n} ${plural(n, 'agent', 'agents')}`);
   const alertEl = $('crumbAlert');
@@ -336,6 +343,8 @@ export async function answerQuestion(id, answer) {
   if (state.answeringGates.has(id)) return;
   state.answeringGates.add(id);
   if (state.view === 'roster') renderGates();
+  if (state.view === 'threads') renderThreadsView();
+  if (state.view === 'thread') renderThreadDetail();
   if (state.view === 'agent') renderConversation();
   try {
     await postJson(`/api/questions/${enc(id)}/answer`, { answer });
@@ -347,6 +356,8 @@ export async function answerQuestion(id, answer) {
   } finally {
     state.answeringGates.delete(id);
     if (state.view === 'roster') renderGates();
+    if (state.view === 'threads') renderThreadsView();
+    if (state.view === 'thread') renderThreadDetail();
     if (state.view === 'agent') renderConversation();
   }
 }
@@ -420,6 +431,8 @@ export function updateTabSignals() {
   document.title = p ? `(${p}) Decision needed · fleet`
     : working ? `${where}${working} running · fleet`
     : state.view === 'agent' && state.agentName ? `${state.agentName} · fleet`
+    : state.view === 'thread' && state.threadDetail?.thread?.title ? `${state.threadDetail.thread.title} · fleet`
+    : state.view === 'threads' ? 'fleet — Threads'
     : state.view === 'memory' ? 'Memory · fleet' : 'fleet — Agents';
   const key = p ? 'needs' : working ? 'working' : 'rest';
   if (key === state.faviconKey) return;
@@ -433,16 +446,18 @@ export function updateTabSignals() {
 }
 
 export async function refreshRoster() {
-  const [agents, pending, health, work] = await Promise.all([
+  const [agents, pending, health, work, threads] = await Promise.all([
     api('/api/agents'),
     api('/api/questions?pending=true'),
     api('/api/health'),
     api('/api/work').catch(() => null),
+    api('/api/threads?all=true&limit=200').catch(() => null),
   ]);
   state.agents = agents;
   state.work = work;
   state.pending = pending;
   state.health = health;
+  if (threads) state.threads = threads;
   $('versionLabel').textContent = `v${health.version}`;
   rebuildPlateMap();
   updateTopbarCounts();
@@ -451,6 +466,8 @@ export async function refreshRoster() {
     renderRoster();
     renderGates();
     renderAnnouncement();
+  } else if (state.view === 'threads') {
+    renderThreadsView();
   }
   updateTabSignals();
 }
@@ -460,7 +477,7 @@ export async function refreshRoster() {
 export function toggleNewAgent(show) {
   const form = $('newAgentForm');
   const open = show ?? form.classList.contains('hidden');
-  if (open && state.view !== 'roster') location.hash = '#/';
+  if (open && state.view !== 'roster') location.hash = '#/monitors';
   form.classList.toggle('hidden', !open);
   if (open) $('naName').focus();
 }

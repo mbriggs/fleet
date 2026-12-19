@@ -121,7 +121,7 @@ func (h handlers) apiAddArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	art, err := h.d.AddArtifact(r.Context(), callerFromRequest(r), req.Kind, req.Label, req.Location)
+	art, err := h.d.AddArtifact(r.Context(), callerFromRequest(r), req.Kind, req.Label, req.Location, req.Thread)
 	if err != nil {
 		writeError(w, err)
 		return

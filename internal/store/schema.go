@@ -9,7 +9,7 @@ import (
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
-const schemaVersion = 8
+const schemaVersion = 9
 
 const workSchema = `
 CREATE TABLE IF NOT EXISTS reports (
@@ -283,6 +283,9 @@ func migrateDB(ctx context.Context, db *sql.DB) error {
 		if err := migrateReports(ctx, tx); err != nil {
 			return err
 		}
+		if err := migrateV8ToV9(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return sqlErr(err)
 		}
@@ -327,6 +330,8 @@ func applyMigrationStep(ctx context.Context, db *sql.DB, fromVersion int64) erro
 		stepErr = migrateV6ToV7(ctx, tx)
 	case 7:
 		stepErr = migrateReports(ctx, tx)
+	case 8:
+		stepErr = migrateV8ToV9(ctx, tx)
 	default:
 		return fleet.StoreErr(fmt.Sprintf("no migration path from schema version %d to %d", fromVersion, schemaVersion), nil)
 	}
@@ -496,6 +501,207 @@ func migrateV6ToV7(ctx context.Context, tx *sql.Tx) error {
 		return sqlErr(err)
 	}
 	return nil
+}
+
+const threadsSchema = `
+CREATE TABLE IF NOT EXISTS threads (
+	id TEXT PRIMARY KEY,
+	agent_id TEXT NOT NULL,
+	key TEXT,
+	title TEXT NOT NULL,
+	disposition TEXT NOT NULL DEFAULT 'open',
+	revision INTEGER NOT NULL DEFAULT 1,
+	source_thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+	lane_branch TEXT,
+	lane_workdir TEXT,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	closed_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_agent_key
+	ON threads(agent_id, key) WHERE key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_threads_agent_updated
+	ON threads(agent_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_threads_disposition_updated
+	ON threads(disposition, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS thread_posts (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+	author_kind TEXT NOT NULL,
+	author_id TEXT NOT NULL,
+	post_kind TEXT NOT NULL,
+	disposition TEXT,
+	body TEXT NOT NULL,
+	payload_json TEXT,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_thread_posts_thread_id
+	ON thread_posts(thread_id, id);
+
+CREATE TABLE IF NOT EXISTS telegram_messages (
+	message_id TEXT PRIMARY KEY,
+	thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+	question_id TEXT REFERENCES questions(id) ON DELETE SET NULL,
+	post_id INTEGER REFERENCES thread_posts(id) ON DELETE SET NULL,
+	kind TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_telegram_messages_thread
+	ON telegram_messages(thread_id);
+CREATE INDEX IF NOT EXISTS idx_telegram_messages_question
+	ON telegram_messages(question_id);
+`
+
+func migrateV8ToV9(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, threadsSchema); err != nil {
+		return sqlErr(err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS artifacts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+			agent_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			label TEXT NOT NULL,
+			location TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_artifacts_session ON artifacts(session_id);
+	`); err != nil {
+		return sqlErr(err)
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "sessions", "thread_id", "TEXT REFERENCES threads(id) ON DELETE SET NULL"); err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "artifacts", "thread_id", "TEXT REFERENCES threads(id) ON DELETE SET NULL"); err != nil {
+		return err
+	}
+	if _, err := addColumnIfMissing(ctx, tx, "pending_messages", "thread_id", "TEXT REFERENCES threads(id) ON DELETE CASCADE"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_sessions_thread_created
+			ON sessions(thread_id, created_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_artifacts_thread_id
+			ON artifacts(thread_id, id);
+		CREATE INDEX IF NOT EXISTS idx_pending_messages_thread_id
+			ON pending_messages(thread_id, id);
+	`); err != nil {
+		return sqlErr(err)
+	}
+	return backfillWorkThreads(ctx, tx)
+}
+
+type legacyWorkReport struct {
+	sessionID sql.NullString
+	agentID   string
+	key       string
+	state     string
+	detail    string
+	createdAt string
+}
+
+func backfillWorkThreads(ctx context.Context, tx *sql.Tx) error {
+	reports, err := loadLegacyWorkReports(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < len(reports); {
+		j := i + 1
+		for j < len(reports) && reports[j].agentID == reports[i].agentID && reports[j].key == reports[i].key {
+			j++
+		}
+		if err := insertBackfilledThread(ctx, tx, reports[i:j]); err != nil {
+			return err
+		}
+		i = j
+	}
+	return nil
+}
+
+func loadLegacyWorkReports(ctx context.Context, tx *sql.Tx) ([]legacyWorkReport, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT session_id, agent_id, key, state, detail, created_at
+		FROM reports
+		WHERE kind = 'work' AND key <> ''
+		ORDER BY agent_id ASC, key ASC, id ASC
+	`)
+	if err != nil {
+		return nil, sqlErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []legacyWorkReport
+	for rows.Next() {
+		var r legacyWorkReport
+		if err := rows.Scan(&r.sessionID, &r.agentID, &r.key, &r.state, &r.detail, &r.createdAt); err != nil {
+			return nil, sqlErr(err)
+		}
+		out = append(out, r)
+	}
+	return out, sqlErr(rows.Err())
+}
+
+func insertBackfilledThread(ctx context.Context, tx *sql.Tx, group []legacyWorkReport) error {
+	first := group[0]
+	var exists int
+	if err := tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM threads WHERE agent_id = ? AND key = ?",
+		first.agentID, first.key,
+	).Scan(&exists); err != nil {
+		return sqlErr(err)
+	}
+	if exists > 0 {
+		return nil
+	}
+
+	last := group[len(group)-1]
+	finalDisp, ok := fleet.ThreadDispositionFromReport(fleet.ReportState(last.state))
+	if !ok {
+		finalDisp = fleet.ThreadOpen
+	}
+	var closedAt any
+	if finalDisp.IsTerminal() {
+		closedAt = last.createdAt
+	}
+	threadID := fleet.NewThreadID()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO threads (id, agent_id, key, title, disposition, revision, created_at, updated_at, closed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, string(threadID), first.agentID, first.key, first.key, string(finalDisp), int64(len(group)), first.createdAt, last.createdAt, closedAt); err != nil {
+		return sqlErr(err)
+	}
+	for _, r := range group {
+		if err := insertBackfilledPost(ctx, tx, threadID, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func insertBackfilledPost(ctx context.Context, tx *sql.Tx, threadID fleet.ThreadID, r legacyWorkReport) error {
+	disp, ok := fleet.ThreadDispositionFromReport(fleet.ReportState(r.state))
+	var dispArg any
+	if ok {
+		dispArg = string(disp)
+	}
+	authorKind := fleet.AuthorMonitor
+	authorID := r.agentID
+	postKind := fleet.PostUpdate
+	if !r.sessionID.Valid {
+		authorKind = fleet.AuthorOperator
+		authorID = "operator"
+		if ok && disp.IsTerminal() {
+			postKind = fleet.PostResolution
+		}
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO thread_posts (thread_id, session_id, author_kind, author_id, post_kind, disposition, body, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, string(threadID), r.sessionID, string(authorKind), authorID, string(postKind), dispArg, r.detail, r.createdAt)
+	return sqlErr(err)
 }
 
 func addColumnIfMissing(ctx context.Context, tx *sql.Tx, table, column, colType string) (bool, error) {

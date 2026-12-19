@@ -150,8 +150,24 @@ func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.Sessi
 	if err != nil {
 		slog.Warn("loading open work for briefing", "session", session.ID, "error", err)
 	}
+	openThreads, err := d.db.ListThreads(ctx, store.ThreadFilter{AgentID: workAgent, Limit: 24})
+	if err != nil {
+		slog.Warn("loading open threads for briefing", "session", session.ID, "error", err)
+	}
+	var currentThread *fleet.ThreadRecord
+	var threadPosts []fleet.ThreadPost
+	if session.ThreadID != nil {
+		if thr, ok, err := d.db.GetThread(ctx, *session.ThreadID); err == nil && ok {
+			currentThread = &thr
+			threadPosts, _ = d.db.ListThreadPosts(ctx, thr.ID, 60)
+		}
+	}
 	briefing := fleet.BuildBriefing(fleet.BriefingInput{
 		RoutineID:           session.RoutineID,
+		CurrentThread:       currentThread,
+		ThreadPosts:         threadPosts,
+		CurrentMessage:      opening.Message,
+		OpenThreads:         openThreads,
 		OpenWork:            work,
 		AgentID:             session.AgentID,
 		CurrentSessionID:    session.ID,
@@ -192,7 +208,7 @@ func (d *Daemon) loadBriefingEvents(ctx context.Context, current fleet.SessionRe
 		}
 		if s.Status.IsExecuting() {
 			runningIDs = append(runningIDs, s.ID)
-		} else if current.RoutineID == nil {
+		} else if current.RoutineID == nil && current.ThreadID == nil {
 			historyIDs = append(historyIDs, s.ID)
 		}
 	}

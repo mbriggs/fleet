@@ -26,35 +26,32 @@ type stubOutbound struct {
 	extID    string
 }
 
-func (s *stubOutbound) SendNotification(_ context.Context, _ *fleet.AgentID, _ string) (*string, error) {
+func (s *stubOutbound) SendNotification(_ context.Context, _ *fleet.AgentID, _ string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failNext {
 		return nil, errors.New("outbound send failed")
 	}
-	id := s.extID
-	return &id, nil
+	return []string{s.extID}, nil
 }
 
-func (s *stubOutbound) SendQuestion(_ context.Context, qid fleet.QuestionID, _ *fleet.AgentID, _ string, _ []string) (*string, error) {
+func (s *stubOutbound) SendQuestion(_ context.Context, qid fleet.QuestionID, _ *fleet.AgentID, _ string, _ []string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sentQIDs = append(s.sentQIDs, qid)
 	if s.failNext {
 		return nil, errors.New("outbound question failed")
 	}
-	id := s.extID
-	return &id, nil
+	return []string{s.extID}, nil
 }
 
-func (s *stubOutbound) SendReply(_ context.Context, _ string) (*string, error) {
+func (s *stubOutbound) SendReply(_ context.Context, _ string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failNext {
 		return nil, errors.New("outbound reply failed")
 	}
-	id := s.extID
-	return &id, nil
+	return []string{s.extID}, nil
 }
 
 func TestDaemonConversationArtifactsQuestionsAndCancel(t *testing.T) {
@@ -140,19 +137,19 @@ func TestDaemonConversationArtifactsQuestionsAndCancel(t *testing.T) {
 	}
 
 	// AddArtifact validation + happy path.
-	if _, err := d.AddArtifact(ctx, fleet.OperatorCaller(), "pr", "PR", "https://example.com"); err == nil {
+	if _, err := d.AddArtifact(ctx, fleet.OperatorCaller(), "pr", "PR", "https://example.com", nil); err == nil {
 		t.Fatal("expected error when operator calls AddArtifact without agent session")
 	}
-	if _, err := d.AddArtifact(ctx, workerCaller, "", "PR", "https://example.com"); err == nil {
+	if _, err := d.AddArtifact(ctx, workerCaller, "", "PR", "https://example.com", nil); err == nil {
 		t.Fatal("expected error for empty artifact kind")
 	}
-	if _, err := d.AddArtifact(ctx, workerCaller, "pr", "", "https://example.com"); err == nil {
+	if _, err := d.AddArtifact(ctx, workerCaller, "pr", "", "https://example.com", nil); err == nil {
 		t.Fatal("expected error for empty artifact label")
 	}
-	if _, err := d.AddArtifact(ctx, workerCaller, "pr", "PR", "javascript:alert(1)"); err == nil {
+	if _, err := d.AddArtifact(ctx, workerCaller, "pr", "PR", "javascript:alert(1)", nil); err == nil {
 		t.Fatal("expected error for unsafe artifact location")
 	}
-	if _, err := d.AddArtifact(ctx, workerCaller, "pr", "PR #9", "https://example.com/pr/9"); err != nil {
+	if _, err := d.AddArtifact(ctx, workerCaller, "pr", "PR #9", "https://example.com/pr/9", nil); err != nil {
 		t.Fatalf("AddArtifact valid: %v", err)
 	}
 

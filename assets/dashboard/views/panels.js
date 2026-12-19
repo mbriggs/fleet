@@ -270,7 +270,7 @@ export function renderDetailsPanel() {
       await api(`/api/agents/${enc(a.name)}`, { method: 'DELETE' });
       showToast(`Removed ${a.name}`);
       await refreshRoster();
-      location.hash = '#/';
+      location.hash = '#/monitors';
     },
   });
 

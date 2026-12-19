@@ -59,6 +59,10 @@ type FleetAgentBriefingItem struct {
 
 type BriefingInput struct {
 	RoutineID           *RoutineID
+	CurrentThread       *ThreadRecord
+	ThreadPosts         []ThreadPost
+	CurrentMessage      *string
+	OpenThreads         []ThreadSummary
 	OpenWork            []WorkItem
 	AgentID             AgentID
 	CurrentSessionID    SessionID
@@ -131,11 +135,19 @@ func BuildBriefing(input BriefingInput) Briefing {
 	if sec := buildSiblingsSection(input, &briefing); sec != "" {
 		sections = append(sections, sec)
 	}
-	work := buildWorkSection(input.OpenWork)
+	threadsIndex := buildOpenThreadsSection(input.OpenThreads, input.CurrentThread)
+	if threadsIndex != "" {
+		sections = append(sections, threadsIndex)
+	}
+	workScope := workScopeAll
+	if len(input.OpenThreads) > 0 {
+		workScope = workScopeMonitorsOnly
+	}
+	work := buildWorkSection(input.OpenWork, workScope)
 	if work != "" {
 		sections = append(sections, work)
 	}
-	if sec := buildHistorySection(input, &briefing, len(work)); sec != "" {
+	if sec := buildHistorySection(input, &briefing, len(work)+len(threadsIndex)); sec != "" {
 		sections = append(sections, sec)
 	}
 
@@ -369,16 +381,106 @@ func isToolSummaryLine(line string) bool {
 	return strings.HasPrefix(line, "agent ran ")
 }
 
-func buildWorkSection(items []WorkItem) string {
-	if len(items) == 0 {
+func buildOpenThreadsSection(threads []ThreadSummary, current *ThreadRecord) string {
+	var lines []string
+	for _, t := range threads {
+		if current != nil && t.ID == current.ID {
+			continue
+		}
+		ref := t.ID.Short()
+		if t.Key != nil && *t.Key != "" {
+			ref = fmt.Sprintf("%s:%s", t.AgentID, *t.Key)
+		}
+		flags := string(t.Disposition)
+		if t.Working {
+			flags += ", working"
+		}
+		if t.NeedsYou {
+			flags += ", needs-you"
+		}
+		lines = append(lines, fmt.Sprintf("- %s [%s] %s", ref, flags, sanitizeInlineTurn(t.Title, 160)))
+		if len(lines) == 12 {
+			break
+		}
+	}
+	if len(lines) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString("## Outstanding work and coverage (fleet work --json for all)")
-	for _, item := range items[:min(len(items), 12)] {
-		fmt.Fprintf(&b, "\n- %s %s %s %s at %s: %s", item.Agent, item.Kind, item.Key, item.State, item.Updated.String(), sanitizeInlineTurn(item.Detail, 256))
+	return "## Open threads (reuse stable keys with `fleet report work <key>`)\n" + strings.Join(lines, "\n")
+}
+
+type workSectionScope uint8
+
+const (
+	workScopeAll workSectionScope = iota
+	workScopeMonitorsOnly
+)
+
+func buildWorkSection(items []WorkItem, scope workSectionScope) string {
+	var lines []string
+	for _, item := range items {
+		if scope == workScopeMonitorsOnly && item.Kind == ReportWork {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- %s %s %s %s at %s: %s", item.Agent, item.Kind, item.Key, item.State, item.Updated.String(), sanitizeInlineTurn(item.Detail, 256)))
+		if len(lines) == 12 {
+			break
+		}
 	}
-	return b.String()
+	if len(lines) == 0 {
+		return ""
+	}
+	header := "## Outstanding work and coverage (fleet work --json for all)"
+	if scope == workScopeMonitorsOnly {
+		header = "## Monitor coverage and alerts (fleet work --json for all)"
+	}
+	return header + "\n" + strings.Join(lines, "\n")
+}
+
+func buildThreadHistorySection(thread *ThreadRecord, posts []ThreadPost, currentMsg *string, briefing *Briefing, budget int) string {
+	if thread == nil {
+		return ""
+	}
+	prior := posts
+	if currentMsg != nil && len(prior) > 0 {
+		last := prior[len(prior)-1]
+		if last.AuthorKind == AuthorOperator && strings.TrimSpace(last.Body) == strings.TrimSpace(*currentMsg) {
+			prior = prior[:len(prior)-1]
+		}
+	}
+	ref := thread.ID.Short()
+	if thread.Key != nil && *thread.Key != "" {
+		ref = fmt.Sprintf("%s:%s", thread.AgentID, *thread.Key)
+	}
+	header := fmt.Sprintf("## Current thread: %s (%s) — %s", ref, thread.Disposition, sanitizeInlineTurn(thread.Title, 160))
+	if len(prior) == 0 {
+		return header
+	}
+	var carried []string
+	for i := len(prior) - 1; i >= 0 && len(carried) < 30; i-- {
+		p := prior[i]
+		line := formatThreadPostBriefingLine(p)
+		if len(line) > budget && len(carried) > 0 {
+			break
+		}
+		budget -= len(line)
+		carried = append(carried, line)
+	}
+	slices.Reverse(carried)
+	briefing.CarriedMessages = len(carried)
+	return header + "\n" + strings.Join(carried, "\n")
+}
+
+func formatThreadPostBriefingLine(p ThreadPost) string {
+	body := sanitizeInlineTurn(p.Body, briefingMessageMaxChars)
+	if p.AuthorKind == AuthorOperator && p.Disposition == nil {
+		return "you: " + body
+	}
+	tag := string(p.AuthorKind)
+	if p.Disposition != nil {
+		tag += " -> " + string(*p.Disposition)
+	}
+	return fmt.Sprintf("%s: %s", tag, body)
 }
 
 // Routine runs need prior results, not tool transcripts or unrelated requests.
@@ -408,6 +510,9 @@ func routineHistory(input BriefingInput) string {
 }
 
 func buildHistorySection(input BriefingInput, briefing *Briefing, workChars int) string {
+	if input.CurrentThread != nil {
+		return buildThreadHistorySection(input.CurrentThread, input.ThreadPosts, input.CurrentMessage, briefing, max(briefingMaxChars-workChars, 4000))
+	}
 	if input.RoutineID != nil {
 		return routineHistory(input)
 	}

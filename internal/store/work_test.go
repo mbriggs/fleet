@@ -121,10 +121,10 @@ func TestDeliveryNeedsFreshEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 		if step.url != "" {
-			if _, err = db.AddArtifact(ctx, id, "gs", "pr", "fix", step.url); err != nil {
+			if _, err = db.AddArtifact(ctx, id, "gs", nil, "pr", "fix", step.url); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = db.AddArtifact(ctx, id, "gs", "review", "files", step.url+"/files"); err != nil {
+			if _, err = db.AddArtifact(ctx, id, "gs", nil, "review", "files", step.url+"/files"); err != nil {
 				t.Fatal(err)
 			}
 		}

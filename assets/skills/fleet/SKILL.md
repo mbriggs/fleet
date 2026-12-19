@@ -39,7 +39,8 @@ Model routines receive the parent instructions followed by the task. Keep the sh
 - `fleet routine list [agent | --all]` / `fleet routine init|show|edit|delete <agent>:<routine>`
 - `fleet run <agent[:routine]> [--wait]`
 - `fleet pause <agent[:routine]>` / `fleet unpause <agent[:routine]>` (pausing an agent pauses all of its routines)
-- `fleet send <agent> "<text>" [--mode send|ask|design] [--wait]` (alias for `fleet message`)
+- `fleet thread list [--agent <name>] [--all]` / `fleet thread show <ref>` / `fleet thread start <agent> "<text>" [--key <slug>] [--mode send|ask|design]` / `fleet thread reply <ref> "<text>"` / `fleet thread verify|dismiss <ref> "<reason>"`
+- `fleet send <agent> "<text>" [--mode send|ask|design] [--wait]` (starts a thread for workspace agents or continues the rolling inbox thread for conversational agents)
 - `fleet schedule add <agent[:routine]> --at <+30m|RFC3339> [--prompt "<text>"]`
 - `fleet sessions [--agent <name>] [--json]`
 - `fleet logs <session-id> [--raw]`

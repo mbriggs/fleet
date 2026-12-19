@@ -319,3 +319,8 @@ export async function openAgent(page, fleet, name, panel) {
   await page.goto(`${fleet.baseURL}/#/agents/${encodeURIComponent(name)}${panel ? `/${panel}` : ''}`);
   await expect(page.locator('#agentName')).toHaveText(name);
 }
+
+export async function openMonitors(page, fleet) {
+  await page.goto(`${fleet.baseURL}/#/monitors`);
+  await expect(page.locator('#view-roster')).toHaveClass(/active/);
+}

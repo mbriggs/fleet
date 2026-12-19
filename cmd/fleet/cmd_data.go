@@ -422,19 +422,28 @@ func newArtifactCmd(client *ipc.Client) *cobra.Command {
 }
 
 func newArtifactAddCmd(client *ipc.Client) *cobra.Command {
-	return &cobra.Command{
+	var thread string
+	cmd := &cobra.Command{
 		Use:   "add <kind> <label> <location>",
 		Short: "Attach an artifact to the active session",
 		Args:  cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var threadPtr *string
+			if strings.TrimSpace(thread) != "" {
+				t := strings.TrimSpace(thread)
+				threadPtr = &t
+			}
 			var discard json.RawMessage
 			return client.Post(cmdCtx(cmd), "/api/artifacts", api.AddArtifactRequest{
 				Kind:     args[0],
 				Label:    args[1],
 				Location: args[2],
+				Thread:   threadPtr,
 			}, &discard)
 		},
 	}
+	cmd.Flags().StringVar(&thread, "thread", "", "Optional thread key or ID to associate this artifact with")
+	return cmd
 }
 
 func newArtifactListCmd(client *ipc.Client) *cobra.Command {

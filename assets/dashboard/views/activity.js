@@ -219,7 +219,7 @@ export function renderWork() {
   };
 }
 
-function resolveItem(item, action) {
+export function resolveItem(item, action) {
   const dialog = $('resolveDialog');
   const form = dialog.querySelector('form');
   const submit = form.querySelector('[type=submit]');

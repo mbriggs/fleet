@@ -76,7 +76,7 @@ func TestStoreMemoryWriteRoutineSourceArtifactsAndTokens(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InsertSession: %v", err)
 	}
-	if _, err := db.AddArtifact(ctx, sid, aid, "pr", "PR #1", "https://example.com/1"); err != nil {
+	if _, err := db.AddArtifact(ctx, sid, aid, nil, "pr", "PR #1", "https://example.com/1"); err != nil {
 		t.Fatalf("AddArtifact: %v", err)
 	}
 	arts, err := db.ListArtifacts(ctx, sid)

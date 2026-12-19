@@ -1,9 +1,10 @@
-import { test, expect, agentRow, session, openAgent } from '../support/fleet.js';
+import { test, expect, agentRow, session, openAgent, openMonitors } from '../support/fleet.js';
 
 // Live updates and connection health. Browsers allow six HTTP/1.1 connections per host; a
 // long-lived event stream per tab used to eat that pool, so pages hung on "Loading…".
 test.describe('Live updates', () => {
   test('a dozen open tabs each load an agent and each get live updates', async ({ page, context, fleet }) => {
+    await openMonitors(page, fleet);
     const tabs = [page];
     for (let i = 0; i < 11; i++) {
       const tab = await context.newPage();
@@ -36,6 +37,7 @@ test.describe('Live updates', () => {
   });
 
   test('the page reconnects after the daemon restarts and catches up on what it missed', async ({ page, fleet }) => {
+    await openMonitors(page, fleet);
     await expect(page.locator('#liveText')).toHaveText('LIVE');
     await fleet.restart();
     await expect(page.locator('#liveText')).toHaveText('LIVE');

@@ -40,14 +40,15 @@ test.describe('Agent conversation', () => {
   });
 
   test('a message continues the latest session and the reply lands in the same thread', async ({ page, fleet }) => {
-    const run = await fleet.runToEnd('perf-check');
+    const first = await fleet.message('perf-check', 'Warm up baseline');
+    await fleet.waitForRun(first.run_id);
     await openAgent(page, fleet, 'perf-check');
 
     await page.locator('#composerInput').fill('Re-check after the cache warmed up');
     await page.keyboard.press('Enter');
 
-    const s = session(page, run.id);
-    await expect(s.locator('.msg.from-you .bubble')).toHaveText('Re-check after the cache warmed up');
+    const s = session(page, first.run_id);
+    await expect(s.locator('.msg.from-you .bubble').last()).toHaveText('Re-check after the cache warmed up');
     await expect(s.locator('.msg.from-agent .bubble').last()).toContainText('Follow-up done on sess-perf');
     await expect(page.locator('#composerInput')).toHaveValue('');
     await expect(page.locator('.session')).toHaveCount(1);
@@ -88,7 +89,7 @@ test.describe('Agent conversation', () => {
   });
 
   test('Shift+Enter adds a line; Enter sends the whole message', async ({ page, fleet }) => {
-    const run = await fleet.runToEnd('perf-check');
+    await fleet.runToEnd('perf-check');
     await openAgent(page, fleet, 'perf-check');
     const input = page.locator('#composerInput');
     await input.click();
@@ -97,7 +98,7 @@ test.describe('Agent conversation', () => {
     await page.keyboard.type('Second line');
     await expect(input).toHaveValue('First line\nSecond line');
     await page.keyboard.press('Enter');
-    await expect(session(page, run.id).locator('.msg.from-you .bubble')).toHaveText('First line\nSecond line');
+    await expect(page.locator('.msg.from-you .bubble').last()).toHaveText('First line\nSecond line');
   });
 
   test('a message that fails to send is put back in the box with the reason', async ({ page, fleet }) => {

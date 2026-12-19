@@ -1,4 +1,8 @@
-import { test, expect, agentRow } from '../support/fleet.js';
+import { test, expect, agentRow, openMonitors } from '../support/fleet.js';
+
+test.beforeEach(async ({ page, fleet }) => {
+  await openMonitors(page, fleet);
+});
 
 test.describe('Agent roster', () => {
   test('every agent gets one row, with how it is reached and where it stands', async ({ page }) => {

@@ -102,21 +102,25 @@ type sessionRegistry struct {
 	dispatchMu  sync.Mutex
 	dispatchers map[fleet.AgentID]*sync.Mutex
 
+	threadDispatchMu  sync.Mutex
+	threadDispatchers map[fleet.ThreadID]*sync.Mutex
+
 	noncesMu sync.Mutex
 	nonces   map[string]time.Time
 }
 
 func newSessionRegistry() *sessionRegistry {
 	return &sessionRegistry{
-		inlineWaiters: map[fleet.QuestionID]chan string{},
-		active:        map[fleet.SessionID]*activeSessionHandle{},
-		cleanups:      map[fleet.SessionID]*SessionController{},
-		quotas:        map[fleet.SessionID]*sessionQuota{},
-		pgids:         map[fleet.SessionID]int32{},
-		tokens:        map[string]fleet.SessionAuth{},
-		queues:        map[queueKey]*queueSlotEntry{},
-		dispatchers:   map[fleet.AgentID]*sync.Mutex{},
-		nonces:        map[string]time.Time{},
+		inlineWaiters:     map[fleet.QuestionID]chan string{},
+		active:            map[fleet.SessionID]*activeSessionHandle{},
+		cleanups:          map[fleet.SessionID]*SessionController{},
+		quotas:            map[fleet.SessionID]*sessionQuota{},
+		pgids:             map[fleet.SessionID]int32{},
+		tokens:            map[string]fleet.SessionAuth{},
+		queues:            map[queueKey]*queueSlotEntry{},
+		dispatchers:       map[fleet.AgentID]*sync.Mutex{},
+		threadDispatchers: map[fleet.ThreadID]*sync.Mutex{},
+		nonces:            map[string]time.Time{},
 	}
 }
 
@@ -128,6 +132,18 @@ func (r *sessionRegistry) lockAgentDispatch(agentID fleet.AgentID) func() {
 		r.dispatchers[agentID] = mu
 	}
 	r.dispatchMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (r *sessionRegistry) lockThreadDispatch(threadID fleet.ThreadID) func() {
+	r.threadDispatchMu.Lock()
+	mu, ok := r.threadDispatchers[threadID]
+	if !ok {
+		mu = &sync.Mutex{}
+		r.threadDispatchers[threadID] = mu
+	}
+	r.threadDispatchMu.Unlock()
 	mu.Lock()
 	return mu.Unlock
 }

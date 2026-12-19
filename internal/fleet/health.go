@@ -308,9 +308,10 @@ func ParseRelativeOrRFC3339Time(raw string, now time.Time) (Timestamp, error) {
 type ChangeScope string
 
 const (
-	ScopeAgents ChangeScope = "agents"
-	ScopeMemory ChangeScope = "memory"
-	ScopeHealth ChangeScope = "health"
+	ScopeAgents  ChangeScope = "agents"
+	ScopeThreads ChangeScope = "threads"
+	ScopeMemory  ChangeScope = "memory"
+	ScopeHealth  ChangeScope = "health"
 )
 
 type DomainEventType string

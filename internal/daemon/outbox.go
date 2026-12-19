@@ -117,9 +117,11 @@ func (d *Daemon) attemptNotificationDelivery(ctx context.Context, notif fleet.No
 	}
 	defer d.delivering.Delete(notif.ID)
 	attempts := notif.DeliveryAttempts + 1
-	ext, err := d.outbound.SendNotification(ctx, notif.AgentID, notif.Body)
+	ids, err := d.outbound.SendNotification(ctx, notif.AgentID, notif.Body)
+	d.recordDeliveredChunks(ctx, ids, d.sessionThreadID(ctx, notif.SessionID), nil, fleet.TelegramMsgNotification)
 	if err == nil {
 		d.ReportTelegramDeliveryOK()
+		ext := lastChunkID(ids)
 		upd := store.OutboxDeliveryUpdate{
 			Status:     fleet.DeliveryDelivered,
 			Attempts:   attempts,
@@ -183,13 +185,19 @@ func (d *Daemon) attemptQuestionDelivery(ctx context.Context, q fleet.QuestionRe
 	}
 	defer d.delivering.Delete(q.ID)
 	attempts := q.DeliveryAttempts + 1
-	ext, err := d.outbound.SendQuestion(ctx, q.ID, q.AgentID, q.Body, q.Options)
+	ids, err := d.outbound.SendQuestion(ctx, q.ID, q.AgentID, q.Body, q.Options)
+	msgKind := fleet.TelegramMsgQuestion
+	if q.ToolApproval != nil {
+		msgKind = fleet.TelegramMsgApproval
+	}
+	qid := q.ID
+	d.recordDeliveredChunks(ctx, ids, d.sessionThreadID(ctx, q.SessionID), &qid, msgKind)
 	if err == nil {
 		d.ReportTelegramDeliveryOK()
 		if uerr := d.db.UpdateQuestionDelivery(ctx, q.ID, store.OutboxDeliveryUpdate{
 			Status:     fleet.DeliveryDelivered,
 			Attempts:   attempts,
-			ExternalID: ext,
+			ExternalID: lastChunkID(ids),
 		}); uerr != nil {
 			slog.Warn("failed updating delivered question", "id", q.ID, "error", uerr)
 		}
@@ -214,7 +222,7 @@ func (d *Daemon) enqueueAndDeliverSessionReply(ctx context.Context, done fleet.S
 	if done.Status == fleet.StatusParked || done.ReplyChannel == nil || *done.ReplyChannel != replyChannelTelegram {
 		return
 	}
-	body := FormatTelegramReply(done)
+	body := d.formatTelegramSessionReply(ctx, done)
 	if body == "" {
 		_ = d.db.SetSessionReplyChannel(ctx, done.ID, nil)
 		return
@@ -238,13 +246,14 @@ func (d *Daemon) attemptOutboundReplyDelivery(ctx context.Context, rec fleet.Out
 	}
 	defer d.delivering.Delete(rec.ID)
 	attempts := rec.DeliveryAttempts + 1
-	ext, err := d.outbound.SendReply(ctx, rec.Body)
+	ids, err := d.outbound.SendReply(ctx, rec.Body)
+	d.recordDeliveredChunks(ctx, ids, d.sessionThreadID(ctx, rec.SessionID), nil, fleet.TelegramMsgThreadReply)
 	if err == nil {
 		d.ReportTelegramDeliveryOK()
 		if uerr := d.db.UpdateOutboundReplyDelivery(ctx, rec.ID, store.OutboxDeliveryUpdate{
 			Status:     fleet.DeliveryDelivered,
 			Attempts:   attempts,
-			ExternalID: ext,
+			ExternalID: lastChunkID(ids),
 		}); uerr != nil {
 			slog.Warn("failed updating delivered outbound reply", "id", rec.ID, "error", uerr)
 		}
@@ -324,4 +333,72 @@ func FormatTelegramReply(done fleet.SessionRecord) string {
 	default:
 		return "I couldn’t finish that request. I saved the details in Fleet."
 	}
+}
+
+func (d *Daemon) formatTelegramSessionReply(ctx context.Context, done fleet.SessionRecord) string {
+	body := FormatTelegramReply(done)
+	if body == "" || done.ThreadID == nil {
+		return body
+	}
+	thr, ok, err := d.db.GetThread(ctx, *done.ThreadID)
+	if err != nil || !ok {
+		return body
+	}
+	if thr.Key != nil && *thr.Key == agentInboxThreadKey {
+		return body
+	}
+	ref := thr.ID.Short()
+	if thr.Key != nil && *thr.Key != "" {
+		ref = *thr.Key
+	}
+	return fmt.Sprintf("[%s · %s]\n\n%s", thr.AgentID, ref, body)
+}
+
+func (d *Daemon) sessionThreadID(ctx context.Context, sessionID *fleet.SessionID) *fleet.ThreadID {
+	if sessionID == nil {
+		return nil
+	}
+	sess, ok, err := d.db.GetSession(ctx, *sessionID)
+	if err != nil || !ok || sess.ThreadID == nil {
+		return nil
+	}
+	tid := *sess.ThreadID
+	return &tid
+}
+
+func (d *Daemon) recordDeliveredChunks(
+	ctx context.Context,
+	ids []string,
+	threadID *fleet.ThreadID,
+	questionID *fleet.QuestionID,
+	kind fleet.TelegramMessageKind,
+) {
+	if len(ids) == 0 {
+		return
+	}
+	records := make([]fleet.TelegramMessageRecord, 0, len(ids))
+	for _, raw := range ids {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		records = append(records, fleet.TelegramMessageRecord{
+			MessageID:  trimmed,
+			ThreadID:   threadID,
+			QuestionID: questionID,
+			Kind:       kind,
+		})
+	}
+	if err := d.db.RecordTelegramMessages(ctx, records); err != nil {
+		slog.Warn("recording telegram message chunks failed", "kind", kind, "count", len(records), "error", err)
+	}
+}
+
+func lastChunkID(ids []string) *string {
+	for i := len(ids) - 1; i >= 0; i-- {
+		if trimmed := strings.TrimSpace(ids[i]); trimmed != "" {
+			return &trimmed
+		}
+	}
+	return nil
 }

@@ -1,7 +1,8 @@
-import { test, expect, agentRow, openAgent, session } from '../support/fleet.js';
+import { test, expect, agentRow, openAgent, openMonitors, session } from '../support/fleet.js';
 
 test.describe('Human decisions', () => {
   test('a parked question takes over the roster, and one click resumes the agent', async ({ page, fleet }) => {
+    await openMonitors(page, fleet);
     const run = await fleet.runToEnd('triage', ['parked']);
     const gate = page.locator('#gateStack .gate-item');
 

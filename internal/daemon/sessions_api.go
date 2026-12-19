@@ -14,6 +14,7 @@ import (
 )
 
 type sessionOpening struct {
+	ThreadID     *fleet.ThreadID
 	Message      *string
 	ResetReason  *string
 	ReplyChannel *string
@@ -149,49 +150,25 @@ func (d *Daemon) sendMessageInternal(
 	}
 
 	if agent.Meta.Repo != nil || mode != nil {
-		handoffMode := fleet.HandoffSend
-		if mode != nil {
-			handoffMode = *mode
-		} else if agent.Meta.HandoffDefault != nil {
-			handoffMode = *agent.Meta.HandoffDefault
-		}
-		prompt := formatHandoffPrompt(handoffMode, trimmed)
-		snap := fleet.SnapshotFromAgent(agent, &handoffMode)
-		msgCopy := trimmed
-		return d.enqueueSession(ctx, agent, snap, agent.Meta.Overlap, fleet.TriggerHandoff, &handoffMode, prompt, sessionOpening{
-			Message:      &msgCopy,
+		_, sess, err := d.StartThread(ctx, caller, StartThreadReq{
+			AgentID:      agentID,
+			Body:         trimmed,
+			Mode:         mode,
 			ReplyChannel: replyChannel,
-		}, nil)
+		})
+		return sess, err
 	}
 
-	if agent.Meta.Overlap == fleet.OverlapQueue {
-		unlock := d.reg.lockAgentDispatch(agentID)
-		defer unlock()
-
-		active, err := d.db.FindExecutingConversationSession(ctx, agentID)
-		if err != nil {
-			return fleet.SessionRecord{}, err
-		}
-		if active != nil {
-			if _, err := d.db.EnqueuePendingMessage(ctx, agentID, trimmed, replyChannel); err != nil {
-				return fleet.SessionRecord{}, err
-			}
-			return *active, nil
-		}
-		pending, err := d.db.ClaimPendingMessages(ctx, agentID)
-		if err != nil {
-			return fleet.SessionRecord{}, err
-		}
-		if len(pending) > 0 {
-			trimmed, replyChannel = coalescePendingMessages(pending, &trimmed, replyChannel)
-		}
+	inbox, err := d.GetOrCreateAgentInboxThread(ctx, agentID)
+	if err != nil {
+		return fleet.SessionRecord{}, err
 	}
-
-	return d.dispatchConversationTurn(ctx, agent, trimmed, replyChannel)
+	_, sess, err := d.replyThreadLocked(ctx, caller, agent, inbox, trimmed, nil, replyChannel)
+	return sess, err
 }
 
 func (d *Daemon) dispatchConversationTurn(ctx context.Context, agent fleet.AgentDef, text string, replyChannel *string) (fleet.SessionRecord, error) {
-	resumed, resetReason, err := d.tryResumeRecentThread(ctx, agent.Meta.Name, text, replyChannel)
+	resumed, resetReason, err := d.tryResumeRecentThread(ctx, agent.Meta.Name, nil, text, replyChannel)
 	if err != nil {
 		return fleet.SessionRecord{}, err
 	}
@@ -260,6 +237,14 @@ func (d *Daemon) drainPendingMessages(agentID fleet.AgentID, _ fleet.SessionID) 
 }
 
 func (d *Daemon) drainOrphanedPendingMessages(ctx context.Context) {
+	threads, err := d.db.ListThreadsWithPendingMessages(ctx)
+	if err != nil {
+		slog.Warn("listing pending thread messages failed", "error", err)
+	} else {
+		for _, tid := range threads {
+			d.drainThreadPendingMessages(tid)
+		}
+	}
 	agents, err := d.db.ListAgentsWithPendingMessages(ctx)
 	if err != nil {
 		slog.Warn("listing pending messages failed", "error", err)
@@ -452,6 +437,7 @@ func (d *Daemon) enqueueSession(
 	newSess := store.NewSession{
 		ID:            sessionID,
 		AgentID:       agent.Meta.Name,
+		ThreadID:      opening.ThreadID,
 		Trigger:       trigger,
 		HandoffMode:   handoffMode,
 		Snapshot:      snapshot,
@@ -573,22 +559,33 @@ func (d *Daemon) RateSession(ctx context.Context, caller fleet.Caller, idOrPrefi
 	return d.db.RateSession(ctx, session.ID, rating, note)
 }
 
-func (d *Daemon) tryResumeRecentThread(ctx context.Context, agentID fleet.AgentID, trimmed string, replyChannel *string) (*fleet.SessionRecord, *string, error) {
+func findResumableCandidate(recent []fleet.SessionRecord, threadID *fleet.ThreadID) (*fleet.SessionRecord, *string) {
+	for i := range recent {
+		if recent[i].RoutineID != nil {
+			continue
+		}
+		if recent[i].Status.IsExecuting() {
+			reason := "you wrote while another session was working"
+			return nil, &reason
+		}
+		if threadID != nil && (recent[i].ThreadID == nil || *recent[i].ThreadID != *threadID) {
+			continue
+		}
+		return &recent[i], nil
+	}
+	return nil, nil
+}
+
+func (d *Daemon) tryResumeRecentThread(ctx context.Context, agentID fleet.AgentID, threadID *fleet.ThreadID, trimmed string, replyChannel *string) (*fleet.SessionRecord, *string, error) {
 	cfg := d.Config()
 	idleDur := fleet.SafeMinutesDuration(cfg.ConversationIdleMinutes)
 	recent, err := d.db.ListSessions(ctx, &agentID, 10)
 	if err != nil {
 		return nil, nil, err
 	}
-	var prev *fleet.SessionRecord
-	for i := range recent {
-		if recent[i].RoutineID == nil {
-			prev = &recent[i]
-			break
-		}
-	}
+	prev, activeReason := findResumableCandidate(recent, threadID)
 	if prev == nil {
-		return nil, nil, nil
+		return nil, activeReason, nil
 	}
 	isRecent := prev.FinishedAt != nil && time.Since(prev.FinishedAt.Time) <= idleDur
 	_, statErr := os.Stat(prev.Workdir)

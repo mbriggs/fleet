@@ -94,8 +94,12 @@ func (d *Daemon) runSessionLifecycle(session fleet.SessionRecord, overlap fleet.
 				}
 			}
 		}
-		if d.shutdownCtx.Err() == nil && session.RoutineID == nil {
-			d.drainPendingMessages(session.AgentID, session.ID)
+		if d.shutdownCtx.Err() == nil {
+			if session.ThreadID != nil {
+				d.drainThreadPendingMessages(*session.ThreadID)
+			} else if session.RoutineID == nil {
+				d.drainPendingMessages(session.AgentID, session.ID)
+			}
 		}
 	}
 }
@@ -118,6 +122,9 @@ func (d *Daemon) handlePipelineError(ctx context.Context, sid fleet.SessionID, a
 	})
 	if !d.applyCircuitOutcome(ctx, sid, aid, snap, status, &errStr) {
 		d.dispatchCompletionNotification(ctx, sid, aid, snap.RoutineID, snap.Notify, status, nil, &errStr)
+	}
+	if failedRec, found, err := d.db.GetSession(ctx, sid); err == nil && found {
+		d.recordThreadSessionCompletion(ctx, failedRec, threadLaneKeep)
 	}
 	return status
 }
@@ -237,19 +244,7 @@ func (d *Daemon) runPipelineNew(session fleet.SessionRecord, opening sessionOpen
 		}
 	}
 
-	branchName := fmt.Sprintf("fleet-%s-%s", session.AgentID, session.ID.Short())
-	laneWait := time.Duration(min(snap.Guardrails.TimeoutSecs, 600)) * time.Second
-	lease, err := d.workspaces.Acquire(ctrl.Context(), workspace.AcquireRequest{
-		BeforeProvision:  func(repo string) error { return laneReadiness(cfg, session.AgentID, repo) },
-		Repo:             repoPath,
-		FallbackWorkdir:  d.paths.Home,
-		Policy:           snap.WorkspacePolicy,
-		Delivery:         snap.Delivery,
-		BranchName:       branchName,
-		DaemonPath:       cfg.DaemonPath,
-		LaneWaitTimeout:  laneWait,
-		ProvisionTimeout: fleet.SafeSecondsDuration(uint64(cfg.ProvisionTimeoutSecs)),
-	})
+	lease, err := d.acquireSessionWorkspace(ctrl.Context(), session, repoPath, snap, cfg)
 	if err != nil {
 		return "", err
 	}
@@ -281,6 +276,77 @@ func (d *Daemon) runPipelineNew(session fleet.SessionRecord, opening sessionOpen
 	}
 
 	return d.runHarnessAndFinalize(session.ID, session.AgentID, snap, lease, token, cfg, spec, harness.PriorUsage{}, nil, session.LogPath, ctrl)
+}
+
+func (d *Daemon) acquireSessionWorkspace(
+	ctx context.Context,
+	session fleet.SessionRecord,
+	repoPath *string,
+	snap fleet.ExecutionSnapshot,
+	cfg fleet.Config,
+) (*workspace.Lease, error) {
+	laneWait := time.Duration(min(snap.Guardrails.TimeoutSecs, 600)) * time.Second
+	branchName := fmt.Sprintf("fleet-%s-%s", session.AgentID, session.ID.Short())
+	if lease, reusedBranch := d.tryResumeThreadLane(ctx, session, repoPath, snap, cfg, laneWait); lease != nil {
+		return lease, nil
+	} else if reusedBranch != "" {
+		branchName = reusedBranch
+	}
+	return d.workspaces.Acquire(ctx, workspace.AcquireRequest{
+		BeforeProvision:  func(repo string) error { return laneReadiness(cfg, session.AgentID, repo) },
+		Repo:             repoPath,
+		FallbackWorkdir:  d.paths.Home,
+		Policy:           snap.WorkspacePolicy,
+		Delivery:         snap.Delivery,
+		BranchName:       branchName,
+		DaemonPath:       cfg.DaemonPath,
+		LaneWaitTimeout:  laneWait,
+		ProvisionTimeout: fleet.SafeSecondsDuration(uint64(cfg.ProvisionTimeoutSecs)),
+	})
+}
+
+func (d *Daemon) tryResumeThreadLane(
+	ctx context.Context,
+	session fleet.SessionRecord,
+	repoPath *string,
+	snap fleet.ExecutionSnapshot,
+	cfg fleet.Config,
+	laneWait time.Duration,
+) (*workspace.Lease, string) {
+	if session.ThreadID == nil || snap.WorkspacePolicy == fleet.WorkspaceReadonly || repoPath == nil {
+		return nil, ""
+	}
+	thr, ok, err := d.db.GetThread(context.Background(), *session.ThreadID)
+	if err != nil || !ok {
+		return nil, ""
+	}
+	branch := trimmedDeref(thr.LaneBranch)
+	workdir := trimmedDeref(thr.LaneWorkdir)
+	if branch == "" || workdir == "" {
+		return nil, branch
+	}
+	lease, err := d.workspaces.Resume(ctx, workspace.ResumeRequest{
+		BeforeProvision:  func(repo string) error { return laneReadiness(cfg, session.AgentID, repo) },
+		Workdir:          workdir,
+		PrimaryRepo:      repoPath,
+		LaneBranch:       &branch,
+		FallbackBranch:   branch,
+		Mode:             fleet.ResolvedLane,
+		DaemonPath:       cfg.DaemonPath,
+		LaneWaitTimeout:  laneWait,
+		ProvisionTimeout: fleet.SafeSecondsDuration(uint64(cfg.ProvisionTimeoutSecs)),
+	})
+	if err != nil {
+		return nil, branch
+	}
+	return lease, branch
+}
+
+func trimmedDeref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
 }
 
 type resumeStartState uint8
@@ -506,11 +572,13 @@ func (d *Daemon) runHarnessAndFinalize(
 		}
 	}
 
+	laneState := threadLaneKeep
 	if status != fleet.StatusParked && lease.EffectiveMode == fleet.ResolvedLane && lease.PrimaryRepo != nil && lease.LaneBranch != nil {
 		tornDown, tdErr := d.workspaces.TeardownLaneIfUnchanged(ctx, *lease.PrimaryRepo, lease.Workdir, *lease.LaneBranch, cfg.DaemonPath)
 		if tdErr != nil {
 			slog.Warn("lane teardown failed", "session", sessionID, "branch", *lease.LaneBranch, "error", tdErr)
 		} else if tornDown {
+			laneState = threadLaneCleared
 			_, _ = d.db.AppendEvent(ctx, sessionID, fleet.SessionEventKind{
 				Kind: fleet.EventWorkspace,
 				Text: fmt.Sprintf("tore down clean unchanged lane '%s'", *lease.LaneBranch),
@@ -518,7 +586,7 @@ func (d *Daemon) runHarnessAndFinalize(
 		}
 	}
 
-	if _, err := d.db.FinishSession(ctx, sessionID, store.FinishSessionUpdate{
+	finished, err := d.db.FinishSession(ctx, sessionID, store.FinishSessionUpdate{
 		Status:          status,
 		NativeSessionID: agg.SessionID,
 		Summary:         agg.Summary,
@@ -527,9 +595,11 @@ func (d *Daemon) runHarnessAndFinalize(
 		UsageDelta:      agg.UsageDelta,
 		DurationMS:      outcome.DurationMS,
 		PostCheckPassed: postCheckPassed,
-	}); err != nil {
+	})
+	if err != nil {
 		return "", err
 	}
+	d.recordThreadSessionCompletion(ctx, finished, laneState)
 
 	if status.IsFailure() {
 		errText := ""

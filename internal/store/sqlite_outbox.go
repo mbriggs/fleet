@@ -297,7 +297,7 @@ func (d *Database) ClaimPendingMessages(ctx context.Context, agentID fleet.Agent
 		return nil, nil
 	}
 	lastID := msgs[len(msgs)-1].ID
-	if _, err := tx.ExecContext(ctx, "DELETE FROM pending_messages WHERE agent_id = ? AND id <= ?", string(agentID), lastID); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM pending_messages WHERE agent_id = ? AND thread_id IS NULL AND id <= ?", string(agentID), lastID); err != nil {
 		return nil, sqlErr(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -310,7 +310,7 @@ func readPendingMessages(ctx context.Context, q queryer, agentID fleet.AgentID) 
 	rows, err := q.QueryContext(ctx, `
 		SELECT id, agent_id, body, reply_channel, created_at
 		FROM pending_messages
-		WHERE agent_id = ?
+		WHERE agent_id = ? AND thread_id IS NULL
 		ORDER BY id ASC
 	`, string(agentID))
 	if err != nil {
@@ -352,7 +352,7 @@ func readPendingMessages(ctx context.Context, q queryer, agentID fleet.AgentID) 
 
 // ListAgentsWithPendingMessages returns distinct agents that have queued inbound messages waiting.
 func (d *Database) ListAgentsWithPendingMessages(ctx context.Context) ([]fleet.AgentID, error) {
-	rows, err := d.db.QueryContext(ctx, "SELECT DISTINCT agent_id FROM pending_messages ORDER BY agent_id ASC")
+	rows, err := d.db.QueryContext(ctx, "SELECT DISTINCT agent_id FROM pending_messages WHERE thread_id IS NULL ORDER BY agent_id ASC")
 	if err != nil {
 		return nil, sqlErr(err)
 	}

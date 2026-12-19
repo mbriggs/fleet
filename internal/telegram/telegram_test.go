@@ -285,12 +285,12 @@ func TestClientValidationClassificationAndEntityFallback(t *testing.T) {
 		return jsonHTTPResp(200, `{"ok":true,"result":{"message_id":999}}`), nil
 	})
 
-	msgID, err := client.SendMessage(context.Background(), "**bold** & `code`")
+	msgIDs, err := client.SendMessage(context.Background(), "**bold** & `code`")
 	if err != nil {
 		t.Fatalf("SendMessage with fallback: %v", err)
 	}
-	if msgID != "999" || len(calls) != 2 {
-		t.Fatalf("expected 2 attempts returning msgID 999, got id=%q calls=%d", msgID, len(calls))
+	if len(msgIDs) != 1 || msgIDs[0] != "999" || len(calls) != 2 {
+		t.Fatalf("expected 2 attempts returning msgID 999, got ids=%v calls=%d", msgIDs, len(calls))
 	}
 	if calls[0].ParseMode != "HTML" || calls[1].ParseMode != "" || calls[1].Text != "bold & code" {
 		t.Fatalf("unexpected fallback payloads: %+v", calls)
