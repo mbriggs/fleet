@@ -116,8 +116,9 @@ func (d *Daemon) handlePipelineError(ctx context.Context, sid fleet.SessionID, a
 		AgentID:   aid,
 		Status:    status,
 	})
-	d.applyCircuitOutcome(ctx, sid, aid, snap, status, &errStr)
-	d.dispatchCompletionNotification(ctx, sid, aid, snap.RoutineID, snap.Notify, status, nil, &errStr)
+	if !d.applyCircuitOutcome(ctx, sid, aid, snap, status, &errStr) {
+		d.dispatchCompletionNotification(ctx, sid, aid, snap.RoutineID, snap.Notify, status, nil, &errStr)
+	}
 	return status
 }
 
@@ -544,25 +545,23 @@ func (d *Daemon) runHarnessAndFinalize(
 		AgentID:   agentID,
 		Status:    status,
 	})
-	d.applyCircuitOutcome(ctx, sessionID, agentID, snap, status, errMsg)
-	d.dispatchCompletionNotification(ctx, sessionID, agentID, snap.RoutineID, snap.Notify, status, agg.Summary, errMsg)
+	if !d.applyCircuitOutcome(ctx, sessionID, agentID, snap, status, errMsg) {
+		d.dispatchCompletionNotification(ctx, sessionID, agentID, snap.RoutineID, snap.Notify, status, agg.Summary, errMsg)
+	}
 	return status, nil
 }
 
-func (d *Daemon) applyCircuitOutcome(ctx context.Context, sid fleet.SessionID, aid fleet.AgentID, snap fleet.ExecutionSnapshot, status fleet.SessionStatus, errMsg *string) {
+func (d *Daemon) applyCircuitOutcome(ctx context.Context, sid fleet.SessionID, aid fleet.AgentID, snap fleet.ExecutionSnapshot, status fleet.SessionStatus, errMsg *string) bool {
 	res, err := d.db.RecordCircuitOutcome(ctx, aid, snap.RoutineID, status, snap.Guardrails.MaxConsecutiveFailures, errMsg)
 	if err != nil || !res.NewlyTripped {
-		return
+		return false
 	}
 	target := formatNotificationTarget(aid, snap.RoutineID)
-	kind := "Agent"
-	if snap.RoutineID != nil {
-		kind = "Routine"
-	}
-	msg := formatCircuitTrippedNotification(target, kind, res.Runtime.ScheduleState.ConsecutiveFailures, errMsg)
+	msg := formatCircuitTrippedNotification(target, res.Runtime.ScheduleState.ConsecutiveFailures)
 	sidCopy := sid
 	aidCopy := aid
-	_, _ = d.sendNotificationInternal(ctx, &sidCopy, &aidCopy, fleet.NotifySourceDaemon, msg)
+	_, err = d.sendNotificationInternal(ctx, &sidCopy, &aidCopy, fleet.NotifySourceDaemon, msg)
+	return err == nil
 }
 
 func checkPostDrainGuardrails(agg parsedAggregate, snap fleet.ExecutionSnapshot) *string {

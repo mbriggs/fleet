@@ -119,33 +119,37 @@ func TestFormatNotificationsQuestionsSplittingAndStrip(t *testing.T) {
 	t.Parallel()
 	gs, _ := fleet.ParseAgentID("gs")
 
+	ops := fleet.AgentID("ops")
+	if got := FormatNotificationHTML(&ops, "I paused the job."); got != "I paused the job." {
+		t.Fatal(got)
+	}
 	if got, want := FormatNotificationHTML(&gs, "Deploy #529 finished (`completed`)."),
-		"<b>[gs]</b> Deploy #529 finished (<code>completed</code>)."; got != want {
+		"Deploy #529 finished (<code>completed</code>).\n\n<i>— gs</i>"; got != want {
 		t.Fatalf("short inline notification mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 	if got, want := FormatNotificationHTML(&gs, "**gs:infra failed**\n\nworkspace error\n\n```\npnpm: command not found\n```"),
-		"<b>[gs]</b>\n<b>gs:infra failed</b>\n\nworkspace error\n\n<pre>pnpm: command not found</pre>"; got != want {
+		"<b>gs:infra failed</b>\n\nworkspace error\n\n<pre>pnpm: command not found</pre>\n\n<i>— gs</i>"; got != want {
 		t.Fatalf("multiline notification mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 	longSingleLine := strings.Repeat("word ", 25) + "end."
 	if got, want := FormatNotificationHTML(&gs, longSingleLine),
-		"<b>[gs]</b>\n"+longSingleLine; got != want {
+		longSingleLine+"\n\n<i>— gs</i>"; got != want {
 		t.Fatalf("long single-line notification mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 	if got, want := FormatNotificationHTML(&gs, "# Weekly Report\n- Item 1"),
-		"<b>[gs]</b>\n<b>Weekly Report</b>\n• Item 1"; got != want {
+		"<b>Weekly Report</b>\n• Item 1\n\n<i>— gs</i>"; got != want {
 		t.Fatalf("heading notification mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 	if got, want := FormatNotificationHTML(&gs, "- Finding 1\n- Finding 2"),
-		"<b>[gs]</b>\n• Finding 1\n• Finding 2"; got != want {
+		"• Finding 1\n• Finding 2\n\n<i>— gs</i>"; got != want {
 		t.Fatalf("list notification mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 	if got, want := FormatQuestionHTML(&gs, "Run `deploy` now?\n- Yes\n- No"),
-		"<b>[gs]</b> · <i>Question</i>\nRun <code>deploy</code> now?\n• Yes\n• No"; got != want {
+		"Run <code>deploy</code> now?\n• Yes\n• No\n\n<i>— gs</i>"; got != want {
 		t.Fatalf("question mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 	if got, want := FormatQuestionHTML(nil, "Proceed?"),
-		"<i>Question</i>\nProceed?"; got != want {
+		"Proceed?"; got != want {
 		t.Fatalf("unscoped question mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 	longBulletQ := "**gs:infra can't read AWS**\n\n- **Error:** " + strings.Repeat("details ", 16) + "end.\n- **Needed:** unlock 1Password and retry."
@@ -387,8 +391,8 @@ func TestBridgeSlashCommandsOffsetPersistenceAndOpsReply(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WaitForSession 2: %v", err)
 	}
-	if got := daemon.FormatTelegramReply(d2); !strings.HasPrefix(got, "Error (failed):") || strings.Contains(got, "first-reply") {
-		t.Fatalf("expected Error (failed) without stale summary, got %q", got)
+	if got := daemon.FormatTelegramReply(d2); !strings.HasPrefix(got, "I couldn’t finish") || strings.Contains(got, "first-reply") {
+		t.Fatalf("expected a direct reply without stale summary, got %q", got)
 	}
 }
 

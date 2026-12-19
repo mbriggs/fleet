@@ -69,7 +69,7 @@ func TestDaemonOutboxRetriesNotificationsQuestionsAndOpsReplies(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\noverlap: queue\n---\necho \"FLEET_SUMMARY=ops-reply-body\"\n"
+	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\noverlap: queue\nnotify: always\n---\necho \"FLEET_SUMMARY=ops-reply-body\"\n"
 	if _, err := d.UpdateAgentSource(op, "ops", opsMD); err != nil {
 		t.Fatal(err)
 	}
@@ -525,5 +525,48 @@ func TestDaemonAgentMemoryWriteBriefingIndexNotificationsAndReadOnlyRoutine(t *t
 	}
 	if canonicalToolSignature("Bash", nil) != "Bash:{}" {
 		t.Fatalf("unexpected empty canonical signature: %q", canonicalToolSignature("Bash", nil))
+	}
+}
+
+type slowTelegram struct {
+	recordingOutbound
+	started chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (o *slowTelegram) SendNotification(ctx context.Context, aid *fleet.AgentID, body string) (*string, error) {
+	if o.calls.Add(1) == 1 {
+		close(o.started)
+		<-o.release
+	}
+	return o.recordingOutbound.SendNotification(ctx, aid, body)
+}
+
+func TestConcurrentTelegramDelivery(t *testing.T) {
+	out := &slowTelegram{started: make(chan struct{}), release: make(chan struct{})}
+	d := bootTestDaemon(t, fleet.DefaultConfig(), out)
+	ctx := t.Context()
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.Notify(ctx, fleet.OperatorCaller(), nil, "I paused the job.")
+		done <- err
+	}()
+	select {
+	case <-out.started:
+	case err := <-done:
+		t.Fatalf("notification never sent: %v", err)
+	}
+	now := time.Now().Add(time.Second)
+	rows, err := d.db.ListDueNotificationDeliveries(ctx, fleet.NewTimestamp(now), 1)
+	flushErr := d.FlushOutboxAt(ctx, now)
+	close(out.release)
+	if sendErr := <-done; sendErr != nil || err != nil || flushErr != nil || len(rows) != 1 {
+		t.Fatalf("send=%v list=%v flush=%v rows=%d", sendErr, err, flushErr, len(rows))
+	}
+	// A flush that read before the send finished may also arrive late.
+	d.attemptNotificationDelivery(ctx, rows[0], now)
+	if n := out.calls.Load(); n != 1 {
+		t.Fatalf("sent the same alert %d times", n)
 	}
 }

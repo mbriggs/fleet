@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 	"sync"
 
 	"github.com/mbriggs/fleet/internal/fleet"
@@ -32,6 +31,7 @@ type Daemon struct {
 	workspaces *workspace.Manager
 	events     *EventBus
 	outbound   Outbound
+	delivering sync.Map // typed outbox row IDs currently being sent
 	reg        *sessionRegistry
 	telemetry  *daemonTelemetry
 
@@ -114,11 +114,10 @@ func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config, outbound Out
 	}
 
 	if len(interrupted) > 0 {
-		ids := make([]string, len(interrupted))
-		for i, r := range interrupted {
-			ids[i] = r.SessionID.Short()
+		msg := fmt.Sprintf("I restarted while %d jobs were running. Check their progress in Fleet before resuming them.", len(interrupted))
+		if len(interrupted) == 1 {
+			msg = "I restarted while a job was running. Check its progress in Fleet before resuming it."
 		}
-		msg := fmt.Sprintf("Daemon restarted and recovered %d interrupted session(s): %s", len(interrupted), strings.Join(ids, ", "))
 		d.spawnBackground(func() {
 			_, _ = d.sendNotificationInternal(d.shutdownCtx, nil, nil, fleet.NotifySourceDaemon, msg)
 		})

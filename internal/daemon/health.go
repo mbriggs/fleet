@@ -394,11 +394,7 @@ func (d *Daemon) findOpsTrippedCircuit(ctx context.Context, ops fleet.AgentDef, 
 		return nil, err
 	}
 	if opsRT.ScheduleState.IsCircuitTripped() {
-		detail := "unknown error"
-		if opsRT.ScheduleState.LastError != nil {
-			detail = *opsRT.ScheduleState.LastError
-		}
-		msg := fmt.Sprintf("'%s' circuit breaker tripped after %d consecutive failures (%s)", ops.Meta.Name, opsRT.ScheduleState.ConsecutiveFailures, detail)
+		msg := fmt.Sprintf("%s is paused after repeated failures", ops.Meta.Name)
 		return &msg, nil
 	}
 	for _, r := range scheduled {
@@ -408,11 +404,7 @@ func (d *Daemon) findOpsTrippedCircuit(ctx context.Context, ops fleet.AgentDef, 
 			return nil, err
 		}
 		if rt.ScheduleState.IsCircuitTripped() {
-			detail := "unknown error"
-			if rt.ScheduleState.LastError != nil {
-				detail = *rt.ScheduleState.LastError
-			}
-			msg := fmt.Sprintf("'%s:%s' circuit breaker tripped after %d consecutive failures (%s)", ops.Meta.Name, rid, rt.ScheduleState.ConsecutiveFailures, detail)
+			msg := fmt.Sprintf("%s:%s is paused after repeated failures", ops.Meta.Name, rid)
 			return &msg, nil
 		}
 	}
@@ -451,7 +443,7 @@ func (d *Daemon) detectOpsSilenceProblem(
 			r := *existing.LastReason
 			return &r, nil
 		}
-		msg := fmt.Sprintf("'%s' still has not completed a check-in", ops.Meta.Name)
+		msg := fmt.Sprintf("I’m still waiting for the first check-in from %s", ops.Meta.Name)
 		return &msg, nil
 	}
 	ref := startedAt.Time
@@ -462,7 +454,7 @@ func (d *Daemon) detectOpsSilenceProblem(
 	}
 	silenceSecs := uint64(max(int64(now.Sub(ref).Seconds()), 0))
 	if silenceSecs >= maxSilenceSecs {
-		msg := fmt.Sprintf("'%s' has not completed a check-in in %dm (threshold %dm)", ops.Meta.Name, silenceSecs/60, maxSilenceSecs/60)
+		msg := fmt.Sprintf("I haven’t heard from %s in %d minutes", ops.Meta.Name, silenceSecs/60)
 		return &msg, nil
 	}
 	return nil, nil
@@ -488,7 +480,7 @@ func (d *Daemon) handleOpsWatchdogHealthy(ctx context.Context, existing *fleet.O
 	}); err != nil {
 		return false, err
 	}
-	msg := fmt.Sprintf("Watchdog: `%s` recovered and checked in.", opsID)
+	msg := fmt.Sprintf("I heard back from %s. Check-ins are working again.", opsID)
 	aid := opsID
 	_, _ = d.sendNotificationInternal(ctx, nil, &aid, fleet.NotifySourceWatchdog, msg)
 	return true, nil
@@ -531,7 +523,7 @@ func (d *Daemon) handleOpsWatchdogAlert(
 		return false, err
 	}
 	mins := (backoffSecs + 59) / 60
-	msg := fmt.Sprintf("**Watchdog alert #%d**\n\n%s\n\nNext reminder in %dm unless `%s` checks in.", nextCount, reason, mins, opsID)
+	msg := fmt.Sprintf("%s. I’ll check back in %d minutes if %s is still quiet.", reason, mins, opsID)
 	aid := opsID
 	_, _ = d.sendNotificationInternal(ctx, nil, &aid, fleet.NotifySourceWatchdog, msg)
 	return true, nil
