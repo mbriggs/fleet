@@ -177,6 +177,10 @@ wrap.addEventListener('click', (event) => {
 });
 $('activityList').addEventListener('click', () => $('activityDialog').close());
 
+$('workBoard').addEventListener('toggle', (event) => {
+  if (!event.target.open) renderWork();
+});
+
 export function renderWork() {
   const items = state.work;
   const sessions = history || [];
@@ -191,9 +195,22 @@ export function renderWork() {
     counts.set(name, (counts.get(name) || 0) + 1);
   }
   const stats = [...counts].map(([key, count]) => `${count} ${key.replaceAll('_', ' ')}`).join(' · ');
+  const attention = [
+    active && `${active} open ${plural(active, 'item', 'items')}`,
+    gaps && `${gaps} coverage ${plural(gaps, 'gap', 'gaps')}`,
+  ].filter(Boolean).join(' · ');
   board.querySelector('summary').textContent = items
-    ? [`${active} open`, `${gaps} coverage ${plural(gaps, 'gap', 'gaps')}`, runs.length ? `${runs.length} scheduled runs` : ''].filter(Boolean).join('   /   ')
+    ? attention || 'Run history and coverage'
     : 'Work and coverage unavailable';
+  // Keep the controls in place while someone is reviewing the last item.
+  if (board.hidden) board.open = false;
+  if (!board.open) {
+    if (items && !attention) {
+      if (board.previousElementSibling !== $('rosterWrap')) $('rosterWrap').after(board);
+    } else if (board.nextElementSibling !== $('statusFilters')) {
+      $('statusFilters').before(board);
+    }
+  }
   const rows = (items || []).map((w, index) => {
     const actions = w.kind === 'coverage' ? ['Retire'] : w.kind === 'outcome' ? ['Acknowledge'] : ['Verify', 'Dismiss'];
     const buttons = actions.map((action) => `<button type="button" class="btn btn-subtle" data-item="${index}">${action}</button>`).join(' ');
@@ -210,7 +227,11 @@ export function renderWork() {
       <div><small title="${esc(w.updated)}">${esc(checkpoint)}</small><div class="work-actions">${buttons}</div></div>
     </div>`;
   }).join('');
-  const markup = (stats ? `<p>Scheduled results in the latest ${sessions.length} sessions · ${esc(stats)}</p>` : '') + rows;
+  const allHealthy = counts.get('healthy') === sessions.length && sessions.length < limit;
+  const summary = allHealthy
+    ? runs.length === 1 ? '1 healthy scheduled run' : `All ${runs.length} scheduled runs healthy`
+    : `${runs.length} scheduled ${plural(runs.length, 'run', 'runs')} in the latest ${sessions.length} ${plural(sessions.length, 'session', 'sessions')} · ${stats}`;
+  const markup = (stats ? `<p>${esc(summary)}</p>` : '') + rows;
   const body = $('workRows');
   if (body.innerHTML !== markup) body.innerHTML = markup;
   body.onclick = (event) => {

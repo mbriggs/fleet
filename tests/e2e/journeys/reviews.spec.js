@@ -18,6 +18,9 @@ test('Ops reviews stay quiet, preserve corrections and require an operator to di
   await expect(page.locator('.ops-line')).toHaveCount(0);
   await page.locator('#navOps').click();
   await expect(page.locator('#opsLog')).toContainText('Prioritize p95 latency.');
+  const filters = page.locator('#opsFilters');
+  await filters.getByLabel('Workspace').selectOption('perf-check');
+  await filters.getByLabel('Action').selectOption({ label: 'Dismissal recommended' });
   await page.getByLabel('Corrected only').check();
   await expect(page.locator('#opsLog article')).toHaveCount(1);
   await expect(page.locator('#opsLog')).toContainText(review.reason);

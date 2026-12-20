@@ -1,3 +1,4 @@
+import { collectMonitorAlerts, decisionCounts, needsOpsDecision } from './triage.js';
 import { api, postJson } from '../api.js';
 import { scheduleRefresh } from '../app.js';
 import { renderMarkdown, wireCopyAndCharts } from '../markdown.js';
@@ -8,7 +9,7 @@ import {
 import { reviewLine, wireOps, threadHistory } from './ops.js';
 import { resolveItem } from './activity.js';
 import { openRawModal } from './panels.js';
-import { agentGlyph, gateHtml, wireGates } from './roster.js';
+import { agentGlyph, gateHtml, wireGates, refreshRoster } from './roster.js';
 
 const CLOSED = new Set(['verified', 'dismissed']);
 const SLUG_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/;
@@ -40,11 +41,6 @@ function previewText(raw) {
     .replaceAll(/\s+/g, ' ')
     .trim()
     .slice(0, 360);
-}
-
-function needsOpsDecision(t) {
-  const a = t.review;
-  return a && (a.action === 'escalate' || a.action === 'recommend-dismiss' || a.result === 'unconfirmed' || a.result.startsWith('failed'));
 }
 
 function matchesThreadFilter(t, filter) {
@@ -86,20 +82,23 @@ function visibleThreads() {
 }
 
 function threadsAnnouncement() {
-  const pending = (state.pending || []).length + state.threads.filter(needsOpsDecision).length;
+  if (state.unavailable.length) return { tone: 'failed', text: 'Status incomplete', detail: '' };
+  const { text } = decisionCounts();
+  const alerts = collectMonitorAlerts().length;
   const open = (state.threads || []).filter((t) => !CLOSED.has(t.disposition));
   const working = open.filter((t) => t.working).length;
   const blocked = open.filter((t) => t.disposition === 'blocked' || t.last_failed).length;
   const delivered = open.filter((t) => t.disposition === 'delivered').length;
 
-  if (pending > 0) {
+  if (text) {
     return {
       tone: 'needs',
-      text: `${pending} ${plural(pending, 'decision', 'decisions')} waiting`,
+      text,
       detail: open.length ? `${open.length} open` : '',
     };
   }
-  if (working > 0) {
+  if (alerts) return { tone: 'failed', text: `${alerts} monitor ${plural(alerts, 'alert', 'alerts')}`, detail: '' };
+  if (working > 0 && !blocked) {
     return {
       tone: 'working',
       text: `${working} ${plural(working, 'thread', 'threads')} running`,
@@ -152,48 +151,9 @@ function renderThreadsGates() {
   });
 }
 
-function collectMonitorAlerts() {
-  const alerts = [];
-  const coveredAgents = new Set();
-  const monitorItems = (state.work || []).filter(
-    (w) => (w.kind === 'coverage' && w.state !== 'healthy') || w.kind === 'outcome',
-  );
-  for (const item of monitorItems) {
-    coveredAgents.add(item.agent);
-    alerts.push({
-      kind: item.kind,
-      label: item.kind === 'outcome' ? `${item.agent} run` : `${item.agent} · ${item.key}`,
-      state: item.state.replaceAll('_', ' '),
-      detail: item.detail,
-      href: item.kind === 'outcome' ? `#/runs/${enc(item.session)}` : `#/agents/${enc(item.agent)}`,
-      action: item.kind === 'coverage' ? 'Retire' : 'Acknowledge',
-      item,
-    });
-  }
-  for (const a of state.agents || []) {
-    if (coveredAgents.has(a.name)) continue;
-    const failed = a.last_session_status === 'failed' || a.last_session_status === 'timed_out' || a.circuit_open;
-    if (failed) {
-      alerts.push({
-        kind: 'agent',
-        label: a.name,
-        state: a.circuit_open ? 'circuit open' : 'failed',
-        detail: a.last_session_error || 'Last monitor run failed',
-        href: `#/agents/${enc(a.name)}`,
-      });
-    }
-  }
-  return alerts;
-}
-
 function renderAttentionStrip() {
   const strip = $('attentionStrip');
   const alerts = collectMonitorAlerts();
-  const dot = $('crumbMonitorAlert');
-  if (dot) {
-    dot.classList.toggle('hidden', alerts.length === 0);
-    dot.setAttribute('title', `${alerts.length} monitor ${plural(alerts.length, 'alert', 'alerts')}`);
-  }
   if (!strip) return;
   strip.classList.toggle('hidden', alerts.length === 0);
   if (!alerts.length) {
@@ -378,7 +338,7 @@ export function renderThreadsView() {
   const filters = $('threadFilters');
   const all = state.threads || [];
   if (filters) {
-    for (const btn of filters.children) {
+    for (const btn of filters.querySelectorAll('button[data-filter]')) {
       const f = btn.dataset.filter;
       btn.setAttribute('aria-pressed', String(state.threadFilter === f));
       const scoped = state.threadAgent ? all.filter((t) => t.agent_id === state.threadAgent) : all;
@@ -386,10 +346,24 @@ export function renderThreadsView() {
     }
   }
 
+  const more = $('threadMore');
+  const secondary = [...filters.querySelectorAll('[data-secondary]')];
+  more.replaceChildren(new Option('More', ''), ...secondary.map((btn) =>
+    new Option(btn.textContent.trim(), btn.dataset.filter)));
+  more.value = secondary.some((btn) => btn.dataset.filter === state.threadFilter) ? state.threadFilter : '';
   const wrap = $('threadsWrap');
   if (!wrap) return;
   const list = visibleThreads();
   if (!list.length) {
+    if (state.unavailable.includes('threads') && !all.length) {
+      wrap.replaceChildren();
+      return;
+    }
+    const alertOnly = !all.length && (collectMonitorAlerts().length || state.unavailable.length);
+    if (alertOnly) {
+      wrap.innerHTML = '<p class="muted">No open threads.</p>';
+      return;
+    }
     const emptyMsg = all.length
       ? 'No threads match the current filter.'
       : 'No open threads yet. Start a thread here, message a workspace agent, or let a monitor report a finding.';
@@ -421,16 +395,8 @@ export function renderThreadsView() {
     </div>`;
 }
 
-export async function refreshThreads() {
-  const list = await api('/api/threads?all=true&limit=200').catch(() => null);
-  if (list) state.threads = list;
-  const openCount = (state.threads || []).filter((t) => !CLOSED.has(t.disposition)).length;
-  const badge = $('crumbThreadCount');
-  if (badge) {
-    badge.textContent = String(openCount);
-    badge.setAttribute('title', `${openCount} open ${plural(openCount, 'thread', 'threads')}`);
-  }
-  if (state.view === 'threads') renderThreadsView();
+export function refreshThreads() {
+  return refreshRoster();
 }
 
 // ---------- Single Thread Detail ----------
@@ -684,6 +650,36 @@ $('threadFilters')?.addEventListener('click', (e) => {
   state.threadFilter = btn.dataset.filter;
   renderThreadsView();
 });
+
+$('threadMore').addEventListener('change', (event) => {
+  state.threadFilter = event.target.value || 'open';
+  renderThreadsView();
+});
+
+for (const id of ['crumbAlert', 'reviewAlert']) {
+  $(id).addEventListener('click', (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const jump = () => {
+      if (state.view !== 'threads') return;
+      if (id === 'crumbAlert') {
+        $('threadsGateStack').scrollIntoView({ block: 'start' });
+        return;
+      }
+      state.threadFilter = 'needs';
+      state.threadAgent = '';
+      state.threadQuery = '';
+      $('threadSearch').value = '';
+      renderThreadsView();
+      $('threadsWrap').querySelector('.ops-line')?.scrollIntoView({ block: 'center' });
+    };
+    if (state.view === 'threads') {
+      event.preventDefault();
+      jump();
+    } else {
+      window.addEventListener('hashchange', jump, { once: true });
+    }
+  });
+}
 
 $('threadAgentFilter')?.addEventListener('change', (e) => {
   state.threadAgent = e.target.value;

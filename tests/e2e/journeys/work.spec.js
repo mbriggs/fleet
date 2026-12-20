@@ -15,6 +15,8 @@ test('a clean exit can leave an actionable coverage gap', async ({ page, fleet }
   expect((await fleet.api('/api/work')).map((w) => w.kind)).toEqual(['coverage', 'coverage']);
 
   const board = page.locator('#workBoard');
+  await expect(page.locator('#workBoard + #statusFilters')).toBeVisible();
+  await expect(board.locator('summary')).toHaveText('1 coverage gap');
   await expect(board).toContainText('dashboard inventory');
   await expect(board).toContainText('Last healthy');
   await board.locator('summary').click();
@@ -25,7 +27,7 @@ test('a clean exit can leave an actionable coverage gap', async ({ page, fleet }
   await dialog.getByLabel('Reason for this decision').fill('Removed');
   await dialog.getByRole('button', { name: 'Retire' }).click();
   await expect(board).not.toContainText('dashboard inventory');
-  await expect(board).toContainText('0 coverage gaps');
+  await expect(board.locator('summary')).toHaveText('Run history and coverage');
   await expect(page.locator('#announceText')).not.toContainText('Partial');
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(board).toBeInViewport();
@@ -75,4 +77,18 @@ test('a work decision leaves a separate session block visible until acknowledged
   await expect(board).not.toContainText('Billing quota exhausted');
   await expect(page.locator('#announceText')).not.toContainText('Blocked');
   expect((await fleet.api(`/api/sessions/${session.id}`)).session.outcome).toBe('blocked');
+});
+
+test('quiet scheduled runs stay below the roster with totals inside the disclosure', async ({ page, fleet }) => {
+  await page.route('**/api/sessions?limit=*', (route) => route.fulfill({ json:
+    Array.from({ length: 91 }, (_, id) => ({
+      id, agent_id: 'ops', trigger: 'schedule', status: 'completed', outcome: 'healthy',
+      created_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:01:00Z',
+    })),
+  }));
+  await openMonitors(page, fleet);
+  const summary = page.locator('#rosterWrap + #workBoard summary');
+  await expect(summary).toHaveText('Run history and coverage');
+  await summary.click();
+  await expect(page.locator('#workRows')).toHaveText('All 91 scheduled runs healthy');
 });

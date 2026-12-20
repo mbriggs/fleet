@@ -1,3 +1,4 @@
+import { activeIssue, agentFailures, collectMonitorAlerts, decisionCounts } from './triage.js';
 import { labelQuestions, paintActivity, renderWork } from './activity.js';
 import {
   state, reducedMotion, $, enc, esc, plural, isToday, fmtClock, fmtWhen, relTime,
@@ -58,10 +59,9 @@ export function agentState(a) {
 }
 
 function operationalState(a) {
-  if (a.circuit_tripped) return { key: 'failed', label: 'Tripped', plate: '' };
-  if (a.routines?.some((r) => r.circuit_tripped)) return { key: 'failed', label: 'Routine tripped', plate: '' };
-  if (a.last_status === 'failed' || a.last_status === 'timed_out') return { key: 'failed', label: 'Failed', plate: '' };
-  const gap = state.work?.find((w) => w.agent === a.name && w.attention);
+  const [failure] = agentFailures(a);
+  if (failure) return { key: 'failed', label: failure.state, plate: '' };
+  const gap = activeIssue(a);
   if (gap) {
     const label = ['review', 'in_progress'].includes(gap.state) ? 'partial' : gap.state;
     return { key: 'failed', label: label[0].toUpperCase() + label.slice(1), plate: '' };
@@ -128,14 +128,18 @@ export function updateTopbarCounts() {
   }
   $('crumbCount').textContent = String(n);
   $('crumbCount').setAttribute('title', `${n} ${plural(n, 'agent', 'agents')}`);
-  const alertEl = $('crumbAlert');
-  if (p > 0) {
-    alertEl.textContent = `${p} ${plural(p, 'decision', 'decisions')}`;
-    alertEl.setAttribute('aria-label', `${p} ${plural(p, 'decision', 'decisions')} waiting`);
-    alertEl.classList.remove('hidden');
-  } else {
-    alertEl.classList.add('hidden');
+  const { reviews } = decisionCounts();
+  for (const [id, count, name] of [['crumbAlert', p, 'question'], ['reviewAlert', reviews, 'Ops review']]) {
+    const link = $(id);
+    link.classList.toggle('hidden', !count);
+    link.textContent = `${count} ${plural(count, name, `${name}s`)}`;
   }
+  const alerts = collectMonitorAlerts().length;
+  $('crumbMonitorAlert').classList.toggle('hidden', !alerts);
+  const alertText = alerts ? `, ${alerts} monitor ${plural(alerts, 'alert', 'alerts')}` : '';
+  $('crumbAgents').setAttribute('aria-label', `Monitors, ${n} ${plural(n, 'agent', 'agents')}${alertText}`);
+  $('crumbMonitorAlert').title = alertText.slice(2);
+
 }
 
 function matchesStatus(agent, status) {
@@ -241,7 +245,12 @@ export function renderRoster() {
     const isOps = a.kind === 'ops';
     const hasRepo = Boolean(a.repo_path);
     const routinesCount = (a.routines || []).length;
-    const latest = ask
+    const issue = !ask && activeIssue(a);
+    const issueHref = issue && (issue.kind === 'work'
+      ? `#/threads/${enc(`${a.name}:${issue.key}`)}` : `#/runs/${enc(issue.session)}`);
+    const latest = issue
+      ? `<a class="line issue-link" href="${issueHref}">${esc(issue.detail || issue.key)}</a><span class="cell-sub">${esc(relTime(issue.updated))}</span>`
+      : ask
       ? `<span class="line"><strong>Awaiting your answer</strong></span><span class="cell-sub">asked ${esc(relTime(ask.created_at))}</span>`
       : a.last_line
         ? `<span class="line">${a.last_line.from === 'you' ? '<span class="from-you">You: </span>' : ''}${esc(a.last_line.text)}</span><span class="cell-sub">${esc(relTime(a.last_line.at))}</span>`
@@ -251,13 +260,13 @@ export function renderRoster() {
     const count = routinesCount ? `${routinesCount} ${plural(routinesCount, 'routine', 'routines')}` : '';
     return `
       <div class="activity-row">
-      <a class="agent-row${s.key === 'needs' ? ' is-needs' : ''}${arriving ? ' is-arriving' : ''}${idx === state.rosterIdx ? ' is-kbd' : ''}" href="#/agents/${enc(a.name)}" data-agent="${esc(a.name)}">
+      <div class="agent-row${s.key === 'needs' ? ' is-needs' : ''}${arriving ? ' is-arriving' : ''}${idx === state.rosterIdx ? ' is-kbd' : ''}" data-agent="${esc(a.name)}">
         <span class="plate ${s.plate}" aria-hidden="true">${agentGlyph(a.name, a.avatar_version)}</span>
-        <span class="agent-id"><strong>${esc(a.name)}</strong>${count ? `<span class="routine-count">${count}</span>` : ''}<span class="cell-sub" title="${esc(hasRepo ? a.repo_path : sub)}">${esc(sub)}</span></span>
+        <span class="agent-id"><a class="agent-open" href="#/agents/${enc(a.name)}"><strong>${esc(a.name)}</strong></a>${count ? `<span class="routine-count">${count}</span>` : ''}<span class="cell-sub" title="${esc(hasRepo ? a.repo_path : sub)}">${esc(sub)}</span></span>
         <span class="agent-latest">${latest}</span>
         <span class="agent-next${next.quiet ? ' is-quiet' : ''}">${esc(next.main)}${next.sub ? `<span class="cell-sub" title="${esc(next.sub)}">${esc(next.sub)}</span>` : ''}</span>
         <span class="agent-state">${agentStatus(a, flipped)}</span>
-      </a>
+      </div>
       <button type="button" class="activity-lane" data-lane="${esc(a.name)}" aria-haspopup="dialog"></button>
       </div>
       ${split ? a.routines.map((r) => routineRow(a, r)).join('') : ''}`;
@@ -363,8 +372,9 @@ export async function answerQuestion(id, answer) {
 }
 
 export function boardAnnouncement() {
-  const p = state.pending.length;
-  if (p) return { tone: 'needs', text: `${p} ${plural(p, 'decision', 'decisions')} waiting for you`, detail: '' };
+  if (state.unavailable.length) return { tone: 'failed', text: 'Status incomplete', detail: '' };
+  const { text } = decisionCounts();
+  if (text) return { tone: 'needs', text, detail: 'Waiting for you' };
   const h = state.health;
   if (h?.ops_watchdog?.consecutive_alerts > 0) {
     return {
@@ -425,16 +435,16 @@ export function renderAnnouncement() {
 }
 
 export function updateTabSignals() {
-  const p = state.pending.length;
+  const { text } = decisionCounts();
   const working = state.agents.reduce((n, a) => n + (a.running || 0), 0);
   const where = state.view === 'agent' && state.agentName ? `${state.agentName} · ` : '';
-  document.title = p ? `(${p}) Decision needed · fleet`
+  document.title = text ? `${text} · fleet`
     : working ? `${where}${working} running · fleet`
     : state.view === 'agent' && state.agentName ? `${state.agentName} · fleet`
     : state.view === 'thread' && state.threadDetail?.thread?.title ? `${state.threadDetail.thread.title} · fleet`
     : state.view === 'threads' ? 'fleet — Threads'
-    : state.view === 'memory' ? 'Memory · fleet' : 'fleet — Agents';
-  const key = p ? 'needs' : working ? 'working' : 'rest';
+    : state.view === 'memory' ? 'Memory · fleet' : state.view === 'ops' ? 'Ops activity · fleet' : 'fleet — Monitors';
+  const key = text ? 'needs' : working ? 'working' : 'rest';
   if (key === state.faviconKey) return;
   state.faviconKey = key;
   const fill = { needs: '#FFD52A', working: '#154DDA', rest: '#181915' }[key];
@@ -445,20 +455,33 @@ export function updateTabSignals() {
   $('favicon').href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
+const sources = [
+  ['agents', '/api/agents', 'agents'],
+  ['pending', '/api/questions?pending=true', 'questions'],
+  ['health', '/api/health', 'daemon health'],
+  ['work', '/api/work', 'work and coverage'],
+  ['threads', '/api/threads?all=true&limit=200', 'threads'],
+];
+let request = 0;
+
 export async function refreshRoster() {
-  const [agents, pending, health, work, threads] = await Promise.all([
-    api('/api/agents'),
-    api('/api/questions?pending=true'),
-    api('/api/health'),
-    api('/api/work').catch(() => null),
-    api('/api/threads?all=true&limit=200').catch(() => null),
-  ]);
-  state.agents = agents;
-  state.work = work;
-  state.pending = pending;
-  state.health = health;
-  if (threads) state.threads = threads;
-  $('versionLabel').textContent = `v${health.version}`;
+  const token = ++request;
+  const results = await Promise.allSettled(sources.map(([, path]) => api(path)));
+  if (token !== request) return;
+  state.unavailable = [];
+  results.forEach((result, i) => {
+    const [key, , label] = sources[i];
+    if (result.status === 'fulfilled' && result.value != null) state[key] = result.value;
+    else state.unavailable.push(label);
+  });
+  if (!state.unavailable.length) state.lastRefresh = new Date().toISOString();
+  for (const notice of document.querySelectorAll('.refresh-warning')) {
+    notice.hidden = !state.unavailable.length;
+    const since = state.lastRefresh ? ` Last complete update ${fmtWhen(state.lastRefresh)}.` : '';
+    notice.querySelector('span').textContent = `Could not refresh ${state.unavailable.join(', ')}.${since}`;
+    notice.querySelector('button').onclick = () => refreshRoster();
+  }
+  if (state.health) $('versionLabel').textContent = `v${state.health.version}`;
   rebuildPlateMap();
   updateTopbarCounts();
   updateIndex();

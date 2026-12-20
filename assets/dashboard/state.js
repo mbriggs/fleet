@@ -14,6 +14,8 @@ export const state = {
   threadSessionEvents: new Map(),
   threadOpenTraces: new Set(),
   work: [],
+  unavailable: [],
+  lastRefresh: null,
   pending: [],
   health: null,
   detail: null,
