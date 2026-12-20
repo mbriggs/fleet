@@ -26,6 +26,7 @@ type RunSpec struct {
 	ResumeSessionID *string
 	RuntimeContext  *string
 	Message         *string
+	TrustProject    bool
 }
 
 // CommandSpec is the concrete subprocess invocation produced by an Adapter.

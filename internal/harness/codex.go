@@ -2,8 +2,11 @@ package harness
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
@@ -49,6 +52,9 @@ func appendCodexCommonFlags(args []string, spec RunSpec) []string {
 		args = append(args, "--model", *spec.Model)
 	}
 	args = append(args, "--skip-git-repo-check")
+	if spec.TrustProject {
+		args = append(args, "--trust")
+	}
 	args = append(args, FilterExtraArgs(spec.ExtraArgs, spec.Permissions)...)
 
 	switch spec.Permissions {
@@ -89,6 +95,63 @@ func (codexImpl) NewParser(_ PriorUsage) OutputParser {
 
 func (codexImpl) FormatApprovalResponse(_ ApprovalRequest, _ ApprovalDecision) (string, bool) {
 	return "", false
+}
+
+// CodexConfigPath returns the active Codex config.toml path ($CODEX_HOME/config.toml or ~/.codex/config.toml).
+func CodexConfigPath() string {
+	if dir := strings.TrimSpace(os.Getenv("CODEX_HOME")); dir != "" {
+		return filepath.Join(dir, "config.toml")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".codex", "config.toml")
+}
+
+// CodexWorktreeInheritsTrust reports whether Codex should be passed --trust for a
+// linked worktree whose parent repository is already trusted in Codex's config.toml.
+// It returns false when workdir is already explicitly configured (trusted or untrusted),
+// equals primaryRepo, or primaryRepo is not marked trusted.
+func CodexWorktreeInheritsTrust(workdir, primaryRepo string) bool {
+	return codexWorktreeInheritsTrustFromFile(CodexConfigPath(), workdir, primaryRepo)
+}
+
+type codexTrustConfig struct {
+	Projects map[string]struct {
+		TrustLevel string `toml:"trust_level"`
+	} `toml:"projects"`
+}
+
+func codexWorktreeInheritsTrustFromFile(configPath, workdir, primaryRepo string) bool {
+	if configPath == "" || strings.TrimSpace(workdir) == "" || strings.TrimSpace(primaryRepo) == "" {
+		return false
+	}
+	workCanon := canonicalProjectPath(workdir)
+	primaryCanon := canonicalProjectPath(primaryRepo)
+	if workCanon == primaryCanon {
+		return false
+	}
+	var cfg codexTrustConfig
+	if _, err := toml.DecodeFile(configPath, &cfg); err != nil || len(cfg.Projects) == 0 {
+		return false
+	}
+	levels := make(map[string]string, len(cfg.Projects))
+	for rawPath, proj := range cfg.Projects {
+		levels[canonicalProjectPath(rawPath)] = strings.ToLower(strings.TrimSpace(proj.TrustLevel))
+	}
+	if _, explicit := levels[workCanon]; explicit {
+		return false
+	}
+	return levels[primaryCanon] == "trusted"
+}
+
+func canonicalProjectPath(p string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(p))
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return cleaned
 }
 
 type codexParser struct {
