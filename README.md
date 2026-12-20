@@ -75,7 +75,7 @@ Inspect newly opened GitHub issues. Implement clear fixes in a lane and open a P
 Call `fleet ask` before changing public APIs or making product tradeoffs.
 ```
 
-Built-in agent templates in `internal/fleet/agent.go` are `workspace`, `home`, and `ops`. Built-in routine templates in `internal/fleet/routine.go` are `default`, `patrol`, `issue-triage`, `perf-monitor`, `infra-monitor`, and `retro`.
+Built-in agent templates in `internal/fleet/agent.go` are `workspace`, `home`, and `ops`. Built-in routine templates in `internal/fleet/routine.go` are `default`, `patrol`, `issue-triage`, `perf-monitor`, `infra-monitor`, `thread-review`, and `retro`.
 
 ```sh
 # Set up ops, a catch-all home workspace, and a code workspace
@@ -94,6 +94,34 @@ fleet send my-app "Add pagination to the events endpoint" --mode design
 ```
 
 `fleet agent calibrate --apply` computes `max_turns`, `timeout_secs`, and budget guardrails from completed runs and updates the agent file. For repo-backed workspace agents, `fleet send` (or `fleet message`) accepts `--mode send` to implement and report back, `--mode ask` for a read-only answer, or `--mode design` to agree on a plan first. For `ops`, `fleet send` continues its conversation thread.
+
+### Review changed threads with Ops
+
+For an existing Ops coordinator with `dispatch_agents` and an LLM harness, enable the review routine once.
+
+```sh
+fleet routine init ops:review --template thread-review
+fleet thread list --needs-review --json
+fleet ops log --agent my-app
+```
+
+The routine runs every 15 minutes by default. Fleet skips the harness when nothing is eligible. It excludes closed threads, rolling inboxes, threads awaiting the owner or an operator decision, and threads already reviewed at their current revision. Existing eligible threads join the first review queue. The template asks Ops to handle five at a time.
+
+A review records a rationale against the exact revision read by Ops. It leaves the thread posts and revision alone. `escalate` and `recommend-dismiss` surface on Threads. `watching` records a revisit condition for the next update. Only `dispatch` starts an owner session, in read-only `ask` mode, at most once over the lifetime of a thread. A failed dispatch also consumes that allowance. A review routine may send warnings and report its outcome. It cannot use ordinary replies, starts, schedule changes, work reports or approvals. Urgent alerts continue through their existing channels.
+
+```sh
+fleet thread show my-app:latency --json
+fleet thread review my-app:latency --revision 3 --verdict dispatch \
+  --question 'Which requests account for the p95 change?' \
+  --evidence 'p95 increased on three consecutive checks' \
+  --expected 'Identify the affected customer operation' \
+  'We need to establish customer impact before proposing a change.'
+fleet ops log --thread my-app:latency --json
+```
+
+Open **Ops** to filter by workspace, action, UTC day or corrected decisions. Each thread also links its history. **Accept dismissal** checks the reviewed revision. **Correct Ops** keeps the original decision, records your feedback and optionally sends a read-only question or saves a one-line preference to Ops, workspace or shared memory. A correction alone leaves work open and does not dispatch anything. Use `fleet pause ops:review` to stop scheduled reviews.
+
+**Upgrade note.** Schema 10 adds the action log and queued handoff modes. Update existing coordinator scripts to include `--why 'reason and evidence'` on Fleet mutations, including dispatch, schedule changes, memory writes, metrics and artifacts. Reviews supply their own reason. Notifications, questions and reports can use their message or detail as the rationale. Operator CLI calls and ordinary workspace agents keep their existing syntax. Fleet records intent before an accepted coordinator mutation and appends the API result. An unconfirmed result means no receipt was recorded. Check the affected resource before retrying. Urgent notifications still proceed if recording fails. The log covers Fleet API actions, not arbitrary shell commands.
 
 ### Track work with Threads and Monitors
 

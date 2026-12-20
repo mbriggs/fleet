@@ -80,6 +80,7 @@ func newRootCommand(paths fleet.Paths) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.PersistentFlags().StringVar(&client.Rationale, "why", "", "Rationale for an Ops action")
 	root.SetVersionTemplate("fleet {{.Version}}\n")
 
 	root.AddCommand(
@@ -99,6 +100,7 @@ func newRootCommand(paths fleet.Paths) *cobra.Command {
 		newUnpauseCmd(client),
 		newMessageCmd(client),
 		newThreadCmd(client),
+		newOpsCmd(client),
 		newSessionsCmd(client),
 		newLogsCmd(client),
 		newResumeCmd(client),

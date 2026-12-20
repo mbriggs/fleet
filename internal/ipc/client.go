@@ -32,6 +32,7 @@ func IsAgentEnv() bool {
 
 // Client is a zero-TLS HTTP/1.1 client over admin.sock or agent.sock with peer UID verification.
 type Client struct {
+	Rationale   string
 	socketPath  string
 	bearerToken string
 	http        *http.Client
@@ -127,6 +128,9 @@ func (c *Client) sendJSON(ctx context.Context, method, pathAndQuery string, body
 	req.Host = "localhost"
 	if hasBody {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.Rationale != "" {
+		req.Header.Set("X-Fleet-Reason", strings.Join(strings.Fields(c.Rationale), " "))
 	}
 	if c.bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+c.bearerToken)

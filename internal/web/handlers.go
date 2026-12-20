@@ -23,6 +23,9 @@ type handlers struct {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	if out, ok := w.(*opsWriter); ok {
+		out.record(status, v)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)

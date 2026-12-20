@@ -189,6 +189,7 @@ type ThreadPost struct {
 
 // ThreadSummary pairs a durable ThreadRecord with live derived execution and gate state.
 type ThreadSummary struct {
+	Review *OpsDecision `json:"review,omitempty"`
 	ThreadRecord
 	OpenedByKind     ThreadAuthorKind `json:"opened_by_kind,omitempty"`
 	Working          bool             `json:"working"`
@@ -215,6 +216,7 @@ type TelegramMessageRecord struct {
 
 // ThreadFilter scopes thread listing queries across store, daemon, and transports.
 type ThreadFilter struct {
+	NeedsReview     bool
 	AgentID         *AgentID
 	IncludeClosed   bool
 	OnlyDisposition *ThreadDisposition

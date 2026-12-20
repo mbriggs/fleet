@@ -10,7 +10,7 @@ import (
 )
 
 func (h handlers) apiListThreads(w http.ResponseWriter, r *http.Request) {
-	filter := fleet.ThreadFilter{
+	filter := fleet.ThreadFilter{NeedsReview: parseBoolQuery(r, "needs_review"),
 		IncludeClosed: parseBoolQuery(r, "include_closed") || parseBoolQuery(r, "all"),
 		Limit:         parsePositiveIntQuery(r, "limit", 100, 500),
 	}

@@ -8,6 +8,7 @@ import (
 
 // SessionAuth binds an authenticated agent session token to its agent and granted capabilities.
 type SessionAuth struct {
+	ReviewOnly   bool              `json:"review_only,omitempty"`
 	SessionID    SessionID         `json:"session_id"`
 	AgentID      AgentID           `json:"agent_id"`
 	Capabilities []AgentCapability `json:"capabilities"`

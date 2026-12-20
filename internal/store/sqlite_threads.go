@@ -444,6 +444,9 @@ func (d *Database) ListThreads(ctx context.Context, filter ThreadFilter) ([]flee
 	lim := clampLimit(filter.Limit, 100, 500)
 	var where []string
 	var args []any
+	if filter.NeedsReview {
+		where = append(where, reviewEligible)
+	}
 	if filter.AgentID != nil {
 		where = append(where, "t.agent_id = ?")
 		args = append(args, string(*filter.AgentID))
@@ -470,7 +473,9 @@ func (d *Database) ListThreads(ctx context.Context, filter ThreadFilter) ([]flee
 			(SELECT p.body FROM thread_posts p WHERE p.thread_id = t.id ORDER BY p.id DESC LIMIT 1) AS latest_post_body,
 			(SELECT p.created_at FROM thread_posts p WHERE p.thread_id = t.id ORDER BY p.id DESC LIMIT 1) AS latest_post_at,
 			(SELECT a.location FROM artifacts a WHERE a.thread_id = t.id AND a.kind = 'pr' ORDER BY a.id DESC LIMIT 1) AS pr_url,
-			COALESCE((SELECT p.author_kind FROM thread_posts p WHERE p.thread_id = t.id ORDER BY p.id ASC LIMIT 1), '') AS opened_by_kind
+			COALESCE((SELECT p.author_kind FROM thread_posts p WHERE p.thread_id = t.id ORDER BY p.id ASC LIMIT 1), '') AS opened_by_kind,
+            (SELECT json_set(a.payload,'$.id',a.id,'$.result',coalesce((SELECT result FROM ops_results WHERE decision=a.id),'unconfirmed')) FROM ops_actions a WHERE a.thread_id=t.id AND a.revision=t.revision AND a.is_review=1
+             AND NOT EXISTS (SELECT 1 FROM ops_actions c WHERE c.parent=a.id AND c.action='correct'))
 		FROM threads t
 	`, fleet.ExecutingStatusesSQL)
 	if len(where) > 0 {
@@ -569,12 +574,13 @@ func (d *Database) EnqueueThreadPendingMessage(
 	threadID fleet.ThreadID,
 	body string,
 	replyChannel *string,
+	mode *fleet.HandoffMode,
 ) (fleet.PendingMessage, error) {
 	createdAt := fleet.Now()
 	res, err := d.db.ExecContext(ctx, `
-		INSERT INTO pending_messages (agent_id, thread_id, body, reply_channel, created_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, string(agentID), string(threadID), body, replyChannel, createdAt)
+		INSERT INTO pending_messages (agent_id, thread_id, body, reply_channel, created_at, handoff_mode)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, string(agentID), string(threadID), body, replyChannel, createdAt, mode)
 	if err != nil {
 		return fleet.PendingMessage{}, sqlErr(err)
 	}
@@ -586,6 +592,7 @@ func (d *Database) EnqueueThreadPendingMessage(
 		ThreadID:     &tidCopy,
 		Body:         body,
 		ReplyChannel: replyChannel,
+		Mode:         mode,
 		CreatedAt:    createdAt,
 	}, nil
 }
@@ -835,6 +842,7 @@ func scanThread(s rowScanner) (fleet.ThreadRecord, error) {
 }
 
 func scanThreadSummary(s rowScanner) (fleet.ThreadSummary, error) {
+	var review sql.NullString
 	var (
 		idStr, aidStr, title, dispStr, createdStr, updatedStr string
 		keyStr, srcStr, branchStr, workdirStr, closedStr      sql.NullString
@@ -847,7 +855,7 @@ func scanThreadSummary(s rowScanner) (fleet.ThreadSummary, error) {
 		&idStr, &aidStr, &keyStr, &title, &dispStr, &revision,
 		&srcStr, &branchStr, &workdirStr, &createdStr, &updatedStr, &closedStr,
 		&workingInt, &pendingQ, &pendingApp, &lastFailed, &postCnt,
-		&latestBody, &latestAtStr, &prURL, &openedByKind,
+		&latestBody, &latestAtStr, &prURL, &openedByKind, &review,
 	); err != nil {
 		return fleet.ThreadSummary{}, sqlErr(err)
 	}
@@ -859,7 +867,14 @@ func scanThreadSummary(s rowScanner) (fleet.ThreadSummary, error) {
 	if err != nil {
 		return fleet.ThreadSummary{}, err
 	}
+	var decision *fleet.OpsDecision
+	if review.Valid {
+		if err := json.Unmarshal([]byte(review.String), &decision); err != nil {
+			return fleet.ThreadSummary{}, sqlErr(err)
+		}
+	}
 	return fleet.ThreadSummary{
+		Review:           decision,
 		ThreadRecord:     rec,
 		OpenedByKind:     fleet.ThreadAuthorKind(openedByKind),
 		Working:          workingInt != 0,
@@ -1004,7 +1019,7 @@ func parseThreadPostRow(
 
 func readThreadPendingMessages(ctx context.Context, q queryer, threadID fleet.ThreadID) ([]fleet.PendingMessage, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, agent_id, thread_id, body, reply_channel, created_at
+		SELECT id, agent_id, thread_id, body, reply_channel, created_at, handoff_mode
 		FROM pending_messages
 		WHERE thread_id = ?
 		ORDER BY id ASC
@@ -1021,7 +1036,8 @@ func readThreadPendingMessages(ctx context.Context, q queryer, threadID fleet.Th
 			aidStr, tidStr, body, tsStr string
 			replyChan                   sql.NullString
 		)
-		if err := rows.Scan(&id, &aidStr, &tidStr, &body, &replyChan, &tsStr); err != nil {
+		var mode *fleet.HandoffMode
+		if err := rows.Scan(&id, &aidStr, &tidStr, &body, &replyChan, &tsStr, &mode); err != nil {
 			return nil, sqlErr(err)
 		}
 		aid, err := fleet.ParseAgentID(aidStr)
@@ -1042,6 +1058,7 @@ func readThreadPendingMessages(ctx context.Context, q queryer, threadID fleet.Th
 			ThreadID:     &tid,
 			Body:         body,
 			ReplyChannel: nullStrPtr(replyChan),
+			Mode:         mode,
 			CreatedAt:    ts,
 		})
 	}

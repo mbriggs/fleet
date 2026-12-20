@@ -281,10 +281,10 @@ func TestThreadPendingMessagesAndTelegramChunkRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch := "telegram"
-	if _, err := db.EnqueueThreadPendingMessage(ctx, "gs", thr.ID, "first follow-up", &ch); err != nil {
+	if _, err := db.EnqueueThreadPendingMessage(ctx, "gs", thr.ID, "first follow-up", &ch, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.EnqueueThreadPendingMessage(ctx, "gs", thr.ID, "second follow-up", nil); err != nil {
+	if _, err := db.EnqueueThreadPendingMessage(ctx, "gs", thr.ID, "second follow-up", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waiting, err := db.ListThreadsWithPendingMessages(ctx)

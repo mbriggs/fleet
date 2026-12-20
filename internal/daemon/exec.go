@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -227,6 +228,7 @@ func (d *Daemon) runPipelineNew(session fleet.SessionRecord, opening sessionOpen
 		AgentID:      session.AgentID,
 		Capabilities: snap.Capabilities,
 		MemoryAccess: snap.MemoryAccess,
+		ReviewOnly:   snap.ReviewOnly,
 	})
 
 	if _, err := d.db.TransitionSession(dbCtx, session.ID, fleet.StatusPreparing, nil); err != nil {
@@ -234,6 +236,23 @@ func (d *Daemon) runPipelineNew(session fleet.SessionRecord, opening sessionOpen
 	}
 	ctrl.SetStatus(fleet.StatusPreparing)
 
+	if snap.ReviewOnly {
+		if !slices.Contains(snap.Capabilities, fleet.CapDispatchAgents) {
+			return "", fleet.Forbidden("thread review requires dispatch_agents")
+		}
+		items, err := d.db.ListThreads(dbCtx, fleet.ThreadFilter{NeedsReview: true, Limit: 1})
+		if err != nil {
+			return "", err
+		}
+		if len(items) == 0 {
+			summary := "No threads need review"
+			_, err = d.db.FinishSession(dbCtx, session.ID, store.FinishSessionUpdate{Status: fleet.StatusSkipped, Summary: &summary})
+			if err == nil {
+				d.emit(fleet.DomainEvent{Type: fleet.DomainSessionUpdated, SessionID: session.ID, AgentID: session.AgentID, Status: fleet.StatusSkipped})
+			}
+			return fleet.StatusSkipped, err
+		}
+	}
 	if snap.PreCheck != nil {
 		ok, err := d.runPreCheck(session, *snap.PreCheck, repoPath, token, cfg, ctrl)
 		if err != nil {
@@ -372,6 +391,7 @@ func (d *Daemon) runPipelineResume(existing fleet.SessionRecord, followupPrompt 
 		AgentID:      existing.AgentID,
 		Capabilities: effectiveSnap.Capabilities,
 		MemoryAccess: effectiveSnap.MemoryAccess,
+		ReviewOnly:   effectiveSnap.ReviewOnly,
 	})
 
 	fallbackBranch := fmt.Sprintf("fleet-%s-%s", existing.AgentID, existing.ID.Short())

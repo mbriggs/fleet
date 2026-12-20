@@ -163,7 +163,7 @@ func (d *Daemon) sendMessageInternal(
 	if err != nil {
 		return fleet.SessionRecord{}, err
 	}
-	_, sess, err := d.replyThreadLocked(ctx, caller, agent, inbox, trimmed, nil, replyChannel)
+	_, sess, err := d.replyThreadLocked(ctx, caller, agent, inbox, trimmed, nil, replyChannel, 0)
 	return sess, err
 }
 

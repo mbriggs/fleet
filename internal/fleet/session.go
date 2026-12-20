@@ -145,6 +145,7 @@ func (t TriggerKind) HumanLabel() string {
 
 // ExecutionSnapshot freezes the execution policy captured when a session is created.
 type ExecutionSnapshot struct {
+	ReviewOnly      bool              `json:"review_only,omitempty"`
 	Harness         HarnessKind       `json:"harness"`
 	Model           *string           `json:"model"`
 	Effort          *string           `json:"effort"`
@@ -246,6 +247,7 @@ func SnapshotFromRoutine(agent AgentDef, routine RoutineDef) ExecutionSnapshot {
 	if routine.Meta.PreCheck != nil {
 		snap.PreCheck = cloneStrPtr(routine.Meta.PreCheck)
 	}
+	snap.ReviewOnly = routine.Meta.ReviewOnly
 	rid := routine.Meta.Name
 	snap.RoutineID = &rid
 
