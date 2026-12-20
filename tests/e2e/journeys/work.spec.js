@@ -1,6 +1,7 @@
-import { test, expect, FLEET_BIN } from '../support/fleet.js';
+import { test, expect, FLEET_BIN, openMonitors } from '../support/fleet.js';
 
 test('a clean exit can leave an actionable coverage gap', async ({ page, fleet }) => {
+  await openMonitors(page, fleet);
   const endpoint = '/api/agents/perf-check/source';
   const { content } = await fleet.api(endpoint);
   const reports = `"${FLEET_BIN}" report coverage web healthy "ready"
@@ -46,6 +47,7 @@ test('a clean collector advances coverage without starting a harness', async ({ 
 });
 
 test('a work decision leaves a separate session block visible until acknowledged', async ({ page, fleet }) => {
+  await openMonitors(page, fleet);
   const endpoint = '/api/agents/perf-check/source';
   const { content } = await fleet.api(endpoint);
   const reports = `"${FLEET_BIN}" report work issue-1 in_progress "Still investigating"

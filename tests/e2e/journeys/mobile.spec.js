@@ -1,4 +1,4 @@
-import { test, expect, openAgent, agentRow } from '../support/fleet.js';
+import { test, expect, openAgent, openMonitors, agentRow } from '../support/fleet.js';
 
 test.describe('On a phone', () => {
   test.use({ viewport: { width: 390, height: 844 } });
@@ -9,6 +9,7 @@ test.describe('On a phone', () => {
   };
 
   test('the roster reads as cards and fits the screen', async ({ page, fleet }) => {
+    await openMonitors(page, fleet);
     await fleet.runToEnd('perf-check');
     await expect(agentRow(page, 'perf-check')).toContainText('p95 steady');
     await expect(page.locator('.roster-head')).toBeHidden();

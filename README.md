@@ -95,9 +95,22 @@ fleet send my-app "Add pagination to the events endpoint" --mode design
 
 `fleet agent calibrate --apply` computes `max_turns`, `timeout_secs`, and budget guardrails from completed runs and updates the agent file. For repo-backed workspace agents, `fleet send` (or `fleet message`) accepts `--mode send` to implement and report back, `--mode ask` for a read-only answer, or `--mode design` to agree on a plan first. For `ops`, `fleet send` continues its conversation thread.
 
-### Track work and coverage
+### Track work with Threads and Monitors
 
-The dashboard work board lets operators verify or dismiss work, retire coverage, and acknowledge a blocked, partial or failed session outcome. Each decision requires a reason. Retiring a check resets its last healthy time. A routine has at most one standalone alert. The next reported result from that routine replaces it, including a successful quiet check. Runs without a routine share one agent-level alert. Follow the run link to inspect the evidence before acknowledging it. Closing an item preserves run history.
+Fleet splits unattended automation into two views:
+
+- **Threads (`#/`)** hold discrete, keyed, closable units of work—interactive `send`/`ask`/`design` handoffs and routine findings (`fleet report work <key>`). Each thread belongs to one agent, carries append-only posts with collapsed execution traces, keeps pending decisions and tool approvals visible at the top, and closes through optimistic-concurrency `verify` or `dismiss` actions.
+- **Monitors (`#/monitors`)** keep recurring schedules, `pre_check` quiet runs, coverage checkpoints, and the Multitrack Score quiet by default. Only monitor alerts, failures, or coverage gaps surface in the Attention Strip on Threads.
+
+```sh
+fleet thread list --agent gs
+fleet thread start gs "Add pagination to /events" --mode design --key events-pagination
+fleet thread reply gs:events-pagination "Use keyset pagination and open the PR" --mode send
+fleet thread verify gs:events-pagination "Confirmed fix in production"
+fleet thread dismiss gs:duplicate-565 "Tracked under issue-565"
+```
+
+The Monitors work board (`fleet work` / `fleet work --json`) also lets operators retire coverage checkpoints and acknowledge blocked, partial, or failed monitor outcomes. Each decision requires a reason. Retiring a check resets its last healthy time. A routine has at most one standalone alert. The next reported result from that routine replaces it, including a successful quiet check. Runs without a routine share one agent-level alert. Follow the run link to inspect the evidence before acknowledging it. Closing an item preserves run history.
 
 Run `fleet work` or `fleet work --json` to see unresolved obligations and the last healthy observation for each subsystem. The roster also shows outcomes for scheduled runs among the latest 100 sessions. Older runs without a report count as unreported. The process status drives scheduling. A valid quiet collector result counts as a successful check for the circuit breaker and ops watchdog. A plain skip does neither. Interruptions remain separate from failures.
 
@@ -175,7 +188,7 @@ min_free_gib = 20
 - Failure patrols are off by default. A failed or blocked cron run outside ops queues the existing scheduled ops patrol one minute later. Running or pending patrols and patrol one-shots created in the past 15 minutes suppress duplicates. Pauses and circuit breakers still apply.
 - Coverage age limits are per agent and subsystem. A previously healthy check becomes stale after its configured age. An unobserved subsystem has no checkpoint.
 - Question expiry is off by default. Once a minute, Fleet cancels parked cron and one-shot sessions for the specified routine when all pending questions exceed the limit. An accepted answer protects the session from expiry during resume. Expiration grants no approval and removes only unchanged lanes. The policy also applies to already parked sessions.
-- The first start migrates the local SQLite database to schema 8. Fleet retains the report history and operator decisions without automatic pruning. Back up the database before upgrading if you need to roll back to an older binary.
+- The first start migrates the local SQLite database to schema 9, backfilling legacy `work` reports into keyed threads while preserving monitor coverage and report history without automatic pruning. Back up the database before upgrading if you need to roll back to an older binary.
 
 ### Answer questions, resume, and take over sessions
 

@@ -52,6 +52,12 @@ func operatorAPIMux(d *daemon.Daemon) *http.ServeMux {
 	mux.HandleFunc("PUT /api/agents/{name}/source", h.apiPutAgentSource)
 	mountRoutineRoutes(mux, h)
 
+	mux.HandleFunc("GET /api/threads", h.apiListThreads)
+	mux.HandleFunc("POST /api/threads", h.apiStartThread)
+	mux.HandleFunc("GET /api/threads/{ref}", h.apiGetThread)
+	mux.HandleFunc("POST /api/threads/{ref}/replies", h.apiReplyThread)
+	mux.HandleFunc("POST /api/threads/{ref}/resolve", h.apiResolveThread)
+
 	mux.HandleFunc("GET /api/work", h.apiWork)
 	mux.HandleFunc("GET /api/sessions", h.apiListSessions)
 	mux.HandleFunc("GET /api/sessions/{id}", h.apiGetSession)
@@ -95,6 +101,11 @@ func agentAPIMux(d *daemon.Daemon) *http.ServeMux {
 	mux.HandleFunc("POST /api/agents/{name}/pause", h.apiPauseAgent)
 	mux.HandleFunc("POST /api/agents/{name}/unpause", h.apiUnpauseAgent)
 	mountRoutineRoutes(mux, h)
+
+	mux.HandleFunc("GET /api/threads", h.apiListThreads)
+	mux.HandleFunc("POST /api/threads", h.apiStartThread)
+	mux.HandleFunc("GET /api/threads/{ref}", h.apiGetThread)
+	mux.HandleFunc("POST /api/threads/{ref}/replies", h.apiReplyThread)
 
 	mux.HandleFunc("GET /api/work", h.apiWork)
 	mux.HandleFunc("GET /api/sessions", h.apiListSessions)

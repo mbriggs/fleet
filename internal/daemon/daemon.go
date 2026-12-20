@@ -13,10 +13,11 @@ import (
 )
 
 // Outbound is the narrow outbound channel interface (implemented by internal/telegram.Outbound).
+// Each send returns every delivered external chunk ID so multi-chunk messages remain reply-routable.
 type Outbound interface {
-	SendNotification(ctx context.Context, agentID *fleet.AgentID, body string) (*string, error)
-	SendQuestion(ctx context.Context, questionID fleet.QuestionID, agentID *fleet.AgentID, body string, options []string) (*string, error)
-	SendReply(ctx context.Context, body string) (*string, error)
+	SendNotification(ctx context.Context, agentID *fleet.AgentID, body string) ([]string, error)
+	SendQuestion(ctx context.Context, questionID fleet.QuestionID, agentID *fleet.AgentID, body string, options []string) ([]string, error)
+	SendReply(ctx context.Context, body string) ([]string, error)
 }
 
 // Daemon is the single authoritative capability facade owning every domain invariant,

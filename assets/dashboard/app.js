@@ -10,6 +10,9 @@ import {
 } from './views/roster.js';
 import { openAgent, refreshAgent } from './views/conversation.js';
 import {
+  openThread, refreshActiveThread, renderThreadsView, toggleNewThread,
+} from './views/threads.js';
+import {
   setPanel, saveDefinitionEditor, saveRoutineEditor, closeRawModal, openKbdModal, closeKbdModal,
   loadMemoryPanel, saveMemoryPath, loadMemoryPage,
 } from './views/panels.js';
@@ -38,14 +41,18 @@ export function showView(view) {
   $('directory').hidePopover();
   $('activityDialog').close();
   state.view = view;
+  $('view-threads').classList.toggle('active', view === 'threads');
+  $('view-thread').classList.toggle('active', view === 'thread');
   $('view-roster').classList.toggle('active', view === 'roster');
   $('view-agent').classList.toggle('active', view === 'agent');
   $('view-memory').classList.toggle('active', view === 'memory');
+  $('crumbThreads').classList.toggle('current', view === 'threads');
   $('crumbAgents').classList.toggle('current', view === 'roster');
   $('navMemory').classList.toggle('current', view === 'memory');
   $('btnNewAgentTop').classList.toggle('hidden', view === 'roster');
-  $('crumbSep').classList.toggle('hidden', view !== 'agent');
-  $('crumbAgent').classList.toggle('hidden', view !== 'agent');
+  const showDetailCrumb = view === 'agent' || view === 'thread';
+  $('crumbSep').classList.toggle('hidden', !showDetailCrumb);
+  $('crumbAgent').classList.toggle('hidden', !showDetailCrumb);
   updateIndex();
 }
 
@@ -58,14 +65,18 @@ export function parseHash() {
     }
   };
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(safeDecode);
+  if (parts[0] === 'threads' && parts[1]) return { view: 'thread', ref: parts[1] };
+  if (parts[0] === 'threads') return { view: 'threads' };
+  if (parts[0] === 'monitors') return { view: 'roster' };
   if (parts[0] === 'agents' && parts[1] && parts[2] === 'routines') {
     return { view: 'agent', name: parts[1], panel: 'details', routine: parts[3] || '' };
   }
   if (parts[0] === 'agents' && parts[1]) return { view: 'agent', name: parts[1], panel: ['details', 'memory'].includes(parts[2]) ? parts[2] : null };
+  if (parts[0] === 'agents') return { view: 'roster' };
   if (parts[0] === 'runs' && parts[1]) return { view: 'run', id: parts[1] };
   if (parts[0] === 'jobs' && parts[1]) return { view: 'legacy-job', name: parts[1] };
   if (parts[0] === 'memory') return { view: 'memory', path: parts.slice(1).join('/') || null };
-  return { view: 'roster' };
+  return { view: 'threads' };
 }
 
 let lastAppliedHash = location.hash;
@@ -81,7 +92,23 @@ export async function applyRoute() {
   lastAppliedHash = location.hash;
   $('avatarDialog').close();
   const r = parseHash();
+  if (r.view === 'thread') {
+    state.agentName = null;
+    showView('thread');
+    await openThread(r.ref);
+    updateTabSignals();
+    return;
+  }
+  if (r.view === 'threads') {
+    state.agentName = null;
+    state.threadRef = null;
+    showView('threads');
+    renderThreadsView();
+    updateTabSignals();
+    return;
+  }
   if (r.view === 'agent') {
+    state.threadRef = null;
     await openAgent(r.name, r.panel);
     if (r.routine !== undefined && location.hash === lastAppliedHash && state.agentName === r.name && state.panel === 'details') {
       const item = r.routine
@@ -99,6 +126,7 @@ export async function applyRoute() {
   if (r.view === 'legacy-job') { location.replace(`#/agents/${enc(r.name)}/details`); return; }
   if (r.view === 'memory') {
     state.agentName = null;
+    state.threadRef = null;
     showView('memory');
     if (r.path) memState.selected = r.path;
     updateTabSignals();
@@ -108,7 +136,11 @@ export async function applyRoute() {
     try {
       const detail = await api(`/api/sessions/${enc(r.id)}`);
       state.focusRun = detail.session.id;
-      location.replace(`#/agents/${enc(detail.session.agent_id)}`);
+      if (detail.session.thread_id) {
+        location.replace(`#/threads/${enc(detail.session.thread_id)}`);
+      } else {
+        location.replace(`#/agents/${enc(detail.session.agent_id)}`);
+      }
     } catch (err) {
       showToast(`Could not find session ${shortId(r.id)}: ${err.message}`, true);
       location.replace('#/');
@@ -116,6 +148,7 @@ export async function applyRoute() {
     return;
   }
   state.agentName = null;
+  state.threadRef = null;
   showView('roster');
   refreshActivity();
   renderRoster();
@@ -171,14 +204,30 @@ document.addEventListener('keydown', (e) => {
     if (isTyping(document.activeElement)) { document.activeElement.blur(); return; }
     if (state.view === 'agent' && state.panel) { setPanel(null); e.preventDefault(); return; }
     if (!$('newAgentForm').classList.contains('hidden')) { toggleNewAgent(false); return; }
+    if (!$('newThreadForm').classList.contains('hidden')) { toggleNewThread(false); return; }
     return;
   }
   if (isTyping(document.activeElement)) return;
 
   if (e.key === '?') { e.preventDefault(); openKbdModal(document.activeElement); return; }
-  if (e.key === 'n') { e.preventDefault(); toggleNewAgent(true); return; }
+  if (e.key === 'n') {
+    e.preventDefault();
+    if (state.view === 'threads') toggleNewThread(true);
+    else toggleNewAgent(true);
+    return;
+  }
 
-  if (state.view === 'roster') {
+  if (state.view === 'threads') {
+    if (e.key === '/') {
+      e.preventDefault();
+      $('threadSearch').focus();
+    }
+  } else if (state.view === 'thread') {
+    if (e.key === '/') {
+      e.preventDefault();
+      $('threadReplyInput').focus();
+    }
+  } else if (state.view === 'roster') {
     const list = visibleRosterAgents();
     if (e.key === '/') {
       e.preventDefault();
@@ -216,18 +265,20 @@ function pulseLiveDot() {
   dot.classList.add('pulse');
 }
 
-let pendingRefresh = { roster: false, agent: false };
+let pendingRefresh = { roster: false, agent: false, thread: false };
 
-export function scheduleRefresh(delay = 180, { roster = true, agent = true } = {}) {
+export function scheduleRefresh(delay = 180, { roster = true, agent = true, thread = true } = {}) {
   pendingRefresh.roster = pendingRefresh.roster || roster;
   pendingRefresh.agent = pendingRefresh.agent || agent;
+  pendingRefresh.thread = pendingRefresh.thread || thread;
   clearTimeout(state.refreshTimer);
   state.refreshTimer = setTimeout(async () => {
     const need = { ...pendingRefresh };
-    pendingRefresh = { roster: false, agent: false };
+    pendingRefresh = { roster: false, agent: false, thread: false };
     try {
       if (need.roster) await refreshRoster();
       if (need.agent && state.view === 'agent') await refreshAgent();
+      if (need.thread && state.view === 'thread') await refreshActiveThread();
     } catch (err) {
       console.warn('refresh failed', err);
     }
@@ -256,8 +307,12 @@ function handleLiveEvent(data) {
     if (state.view === 'agent' && state.panel === 'memory') loadMemoryPanel();
     return;
   }
+  if (ev.type === 'changed' && ev.scope === 'threads') {
+    scheduleRefresh(120, { roster: true, agent: false, thread: state.view === 'thread' });
+    return;
+  }
   if (ev.type === 'changed' && ev.scope === 'health') {
-    scheduleRefresh(180, { roster: true, agent: false });
+    scheduleRefresh(180, { roster: true, agent: false, thread: false });
     return;
   }
   if (ev.type === 'session_output') {
@@ -324,7 +379,7 @@ setInterval(() => {
 
 setInterval(() => {
   if (document.hidden) return;
-  if (state.view === 'roster') scheduleRefresh(0, { roster: true });
+  if (state.view === 'roster' || state.view === 'threads') scheduleRefresh(0, { roster: true, agent: false, thread: false });
 }, 60000);
 
 function bootstrap() {

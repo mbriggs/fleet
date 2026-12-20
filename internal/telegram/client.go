@@ -180,17 +180,17 @@ func (c *Client) GetMe(ctx context.Context) (string, error) {
 }
 
 // SendMessage converts Markdown to Telegram HTML and delivers it in balanced UTF-16 chunks.
-func (c *Client) SendMessage(ctx context.Context, text string) (string, error) {
+func (c *Client) SendMessage(ctx context.Context, text string) ([]string, error) {
 	return c.sendHTML(ctx, MarkdownToTelegramHTML(text), nil)
 }
 
 // SendNotification delivers a notification formatted as Telegram HTML.
-func (c *Client) SendNotification(ctx context.Context, agentID *fleet.AgentID, body string) (string, error) {
+func (c *Client) SendNotification(ctx context.Context, agentID *fleet.AgentID, body string) ([]string, error) {
 	return c.sendHTML(ctx, FormatNotificationHTML(agentID, body), nil)
 }
 
 // SendQuestion delivers a fleet ask question with optional inline keyboard buttons.
-func (c *Client) SendQuestion(ctx context.Context, questionID fleet.QuestionID, agentID *fleet.AgentID, body string, options []string) (string, error) {
+func (c *Client) SendQuestion(ctx context.Context, questionID fleet.QuestionID, agentID *fleet.AgentID, body string, options []string) ([]string, error) {
 	html := FormatQuestionHTML(agentID, body)
 	var markup *inlineKeyboardMarkup
 	if len(options) > 0 {
@@ -206,10 +206,10 @@ func (c *Client) SendQuestion(ctx context.Context, questionID fleet.QuestionID, 
 	return c.sendHTML(ctx, html, markup)
 }
 
-func (c *Client) sendHTML(ctx context.Context, html string, markup *inlineKeyboardMarkup) (string, error) {
+func (c *Client) sendHTML(ctx context.Context, html string, markup *inlineKeyboardMarkup) ([]string, error) {
 	chunks := SplitTelegramHTML(html, maxTelegramLen, maxOutboundChunks)
 	lastIdx := len(chunks) - 1
-	lastID := ""
+	ids := make([]string, 0, len(chunks))
 	for idx, chunk := range chunks {
 		var chunkMarkup *inlineKeyboardMarkup
 		if idx == lastIdx {
@@ -223,11 +223,13 @@ func (c *Client) sendHTML(ctx context.Context, html string, markup *inlineKeyboa
 		}
 		id, err := c.postSendMessage(ctx, payload)
 		if err != nil {
-			return "", err
+			return ids, err
 		}
-		lastID = id
+		if id != "" {
+			ids = append(ids, id)
+		}
 	}
-	return lastID, nil
+	return ids, nil
 }
 
 // AnswerCallback sends toast feedback for a Telegram inline keyboard callback query.

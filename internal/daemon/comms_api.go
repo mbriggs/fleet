@@ -357,7 +357,7 @@ func (d *Daemon) ListMetrics(ctx context.Context, caller fleet.Caller, agentID *
 	return d.db.ListMetrics(ctx, effectiveAgent, metricName, limit)
 }
 
-func (d *Daemon) AddArtifact(ctx context.Context, caller fleet.Caller, kind, label, location string) (fleet.ArtifactRecord, error) {
+func (d *Daemon) AddArtifact(ctx context.Context, caller fleet.Caller, kind, label, location string, threadRef *string) (fleet.ArtifactRecord, error) {
 	if err := caller.Validate(); err != nil {
 		return fleet.ArtifactRecord{}, err
 	}
@@ -380,7 +380,38 @@ func (d *Daemon) AddArtifact(ctx context.Context, caller fleet.Caller, kind, lab
 	if err := d.reg.checkQuota(auth.SessionID, quotaArtifact); err != nil {
 		return fleet.ArtifactRecord{}, err
 	}
-	return d.db.AddArtifact(ctx, auth.SessionID, auth.AgentID, k, l, cleanLoc)
+	var explicitThreadID *fleet.ThreadID
+	if threadRef != nil && strings.TrimSpace(*threadRef) != "" {
+		thr, err := d.resolveAgentThreadRef(ctx, caller, auth.AgentID, *threadRef)
+		if err != nil {
+			return fleet.ArtifactRecord{}, err
+		}
+		tid := thr.ID
+		explicitThreadID = &tid
+	}
+	art, err := d.db.AddArtifact(ctx, auth.SessionID, auth.AgentID, explicitThreadID, k, l, cleanLoc)
+	if err != nil {
+		return fleet.ArtifactRecord{}, err
+	}
+	d.appendThreadArtifactPost(ctx, art)
+	return art, nil
+}
+
+func (d *Daemon) resolveAgentThreadRef(ctx context.Context, caller fleet.Caller, agentID fleet.AgentID, ref string) (fleet.ThreadRecord, error) {
+	trimmed := strings.TrimSpace(ref)
+	if !strings.Contains(trimmed, ":") && !strings.HasPrefix(trimmed, "thr_") {
+		if thr, found, err := d.db.GetThreadByKey(ctx, agentID, trimmed); err == nil && found {
+			return thr, nil
+		}
+	}
+	thr, err := d.db.ResolveThreadRef(ctx, trimmed)
+	if err != nil {
+		return fleet.ThreadRecord{}, err
+	}
+	if err := caller.AuthorizeAgentScope(thr.AgentID); err != nil {
+		return fleet.ThreadRecord{}, err
+	}
+	return thr, nil
 }
 
 func (d *Daemon) ListArtifacts(ctx context.Context, caller fleet.Caller, idOrPrefix string) ([]fleet.ArtifactRecord, error) {
@@ -563,6 +594,7 @@ func (d *Daemon) Report(ctx context.Context, caller fleet.Caller, r fleet.Report
 	if err := d.db.Report(ctx, auth.SessionID, r); err != nil {
 		return err
 	}
+	d.syncWorkReportToThread(ctx, auth.SessionID, auth.AgentID, r)
 	d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeAgents})
 	return nil
 }
@@ -574,7 +606,14 @@ func (d *Daemon) ResolveWork(ctx context.Context, caller fleet.Caller, agent fle
 	if err := d.db.ResolveWork(ctx, agent, r, revision); err != nil {
 		return err
 	}
-	d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeAgents})
+	if r.Kind == fleet.ReportWork {
+		if disp, ok := fleet.ThreadDispositionFromReport(r.State); ok && disp.IsTerminal() {
+			if thr, found, err := d.db.GetThreadByKey(ctx, agent, r.Key); err == nil && found {
+				_, _, _ = d.db.ResolveThread(ctx, thr.ID, disp, r.Detail, "operator", 0)
+			}
+		}
+	}
+	d.emitThreadChanged()
 	return nil
 }
 

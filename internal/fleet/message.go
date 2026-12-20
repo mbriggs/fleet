@@ -112,10 +112,11 @@ type OutboundReplyRecord struct {
 	CreatedAt        Timestamp       `json:"created_at"`
 }
 
-// PendingMessage is a queued inbound message waiting to coalesce into the next turn of a serialized agent.
+// PendingMessage is a queued inbound message waiting to coalesce into the next turn of a serialized agent or thread.
 type PendingMessage struct {
 	ID           int64     `json:"id"`
 	AgentID      AgentID   `json:"agent_id"`
+	ThreadID     *ThreadID `json:"thread_id,omitempty"`
 	Body         string    `json:"body"`
 	ReplyChannel *string   `json:"reply_channel,omitempty"`
 	CreatedAt    Timestamp `json:"created_at"`
@@ -150,6 +151,7 @@ type ArtifactRecord struct {
 	ID        int64     `json:"id"`
 	SessionID SessionID `json:"session_id"`
 	AgentID   AgentID   `json:"agent_id"`
+	ThreadID  *ThreadID `json:"thread_id,omitempty"`
 	Kind      string    `json:"kind"`
 	Label     string    `json:"label"`
 	Location  string    `json:"location"`

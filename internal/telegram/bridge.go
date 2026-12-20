@@ -23,37 +23,16 @@ func NewOutbound(client *Client) *Outbound {
 	return &Outbound{client: client}
 }
 
-func (o *Outbound) SendNotification(ctx context.Context, agentID *fleet.AgentID, body string) (*string, error) {
-	msgID, err := o.client.SendNotification(ctx, agentID, body)
-	if err != nil {
-		return nil, err
-	}
-	if msgID == "" {
-		return nil, nil
-	}
-	return &msgID, nil
+func (o *Outbound) SendNotification(ctx context.Context, agentID *fleet.AgentID, body string) ([]string, error) {
+	return o.client.SendNotification(ctx, agentID, body)
 }
 
-func (o *Outbound) SendQuestion(ctx context.Context, questionID fleet.QuestionID, agentID *fleet.AgentID, body string, options []string) (*string, error) {
-	msgID, err := o.client.SendQuestion(ctx, questionID, agentID, body, options)
-	if err != nil {
-		return nil, err
-	}
-	if msgID == "" {
-		return nil, nil
-	}
-	return &msgID, nil
+func (o *Outbound) SendQuestion(ctx context.Context, questionID fleet.QuestionID, agentID *fleet.AgentID, body string, options []string) ([]string, error) {
+	return o.client.SendQuestion(ctx, questionID, agentID, body, options)
 }
 
-func (o *Outbound) SendReply(ctx context.Context, body string) (*string, error) {
-	msgID, err := o.client.SendMessage(ctx, body)
-	if err != nil {
-		return nil, err
-	}
-	if msgID == "" {
-		return nil, nil
-	}
-	return &msgID, nil
+func (o *Outbound) SendReply(ctx context.Context, body string) ([]string, error) {
+	return o.client.SendMessage(ctx, body)
 }
 
 // RunPollingLoop runs the long-polling Telegram inbound loop until the daemon shuts down.
@@ -205,6 +184,11 @@ func resolveCallbackOption(ctx context.Context, d *daemon.Daemon, questionID fle
 }
 
 func handleReplyMessage(ctx context.Context, client *Client, d *daemon.Daemon, replyToExternalID, text string) {
+	if rec, err := d.LookupTelegramMessage(ctx, fleet.OperatorCaller(), replyToExternalID); err == nil && rec != nil {
+		if routeRecordedTelegramReply(ctx, client, d, rec, text) {
+			return
+		}
+	}
 	q, err := d.FindQuestionByExternalID(ctx, fleet.OperatorCaller(), replyToExternalID)
 	if err == nil && q != nil && q.Status == fleet.QuestionPending {
 		reply := answerQuestionReply(ctx, d, q.ID, text)
@@ -223,6 +207,29 @@ func handleReplyMessage(ctx context.Context, client *Client, d *daemon.Daemon, r
 		text = withAlertReference(recent, replyToExternalID, text)
 	}
 	forwardToOps(ctx, client, d, text)
+}
+
+func routeRecordedTelegramReply(ctx context.Context, client *Client, d *daemon.Daemon, rec *fleet.TelegramMessageRecord, text string) bool {
+	if rec.QuestionID != nil {
+		if q, err := d.GetQuestion(ctx, fleet.OperatorCaller(), *rec.QuestionID); err == nil && q != nil && q.Status == fleet.QuestionPending {
+			reply := answerQuestionReply(ctx, d, q.ID, text)
+			_, _ = client.SendMessage(ctx, reply)
+			return true
+		}
+	}
+	if strings.HasPrefix(text, "/") {
+		cmd, args := splitSlashCommand(text)
+		reply := HandleSlashCommand(ctx, d, cmd, args)
+		_, _ = client.SendMessage(ctx, reply)
+		return true
+	}
+	if rec.ThreadID == nil {
+		return false
+	}
+	if _, _, err := d.ReplyTelegramThread(ctx, fleet.OperatorCaller(), *rec.ThreadID, text); err != nil {
+		_, _ = client.SendMessage(ctx, "Could not reply to thread: "+safeTelegramError(err))
+	}
+	return true
 }
 
 func withAlertReference(recent []fleet.NotificationRecord, externalID, text string) string {
@@ -366,7 +373,7 @@ func cmdHandoff(ctx context.Context, d *daemon.Daemon, cmd, args string) string 
 	if err != nil {
 		return fmt.Sprintf("Usage: /%s <agent> <brief>", cmd)
 	}
-	sess, err := d.SendMessage(ctx, fleet.OperatorCaller(), agentID, text, &mode)
+	_, sess, err := d.StartTelegramThread(ctx, fleet.OperatorCaller(), agentID, text, mode)
 	if err != nil {
 		return "Error: " + safeTelegramError(err)
 	}

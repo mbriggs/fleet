@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>fleet — Agents</title>
+  <title>fleet — Threads</title>
   <link id="favicon" rel="icon" type="image/svg+xml">
   <link rel="preload" href="/assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/assets/styles.css">
@@ -11,7 +11,7 @@
 <body>
   <header class="topbar">
     <div class="topbar-left">
-      <a class="brand" href="#/" aria-label="fleet agents">
+      <a class="brand" href="#/" aria-label="fleet threads">
         <svg class="brand-mark" width="28" height="28" viewBox="0 0 28 28" fill="currentColor" aria-hidden="true">
           <path d="M8 2h20l-2 6H6z"/>
           <path d="M5 11h17l-2 6H3z"/>
@@ -21,8 +21,9 @@
         <span class="brand-version" id="versionLabel"></span>
       </a>
       <nav class="crumbs" aria-label="Location">
-        <a class="crumb current" id="crumbAgents" href="#/"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7 5h11M7 10h11M7 15h11M2 5h2M2 10h2M2 15h2"/></svg>Agents<span class="crumb-count" id="crumbCount" title="0 agents">0</span></a>
+        <a class="crumb current" id="crumbThreads" href="#/"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 4h14v9H8l-5 4zM6 8h8M6 11h5"/></svg>Threads<span class="crumb-count" id="crumbThreadCount" title="0 open threads">0</span></a>
         <a class="crumb-alert hidden" id="crumbAlert" href="#/" aria-label="0 decisions waiting"><span class="sr-only">Decisions</span></a>
+        <a class="crumb" id="crumbAgents" href="#/monitors"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7 5h11M7 10h11M7 15h11M2 5h2M2 10h2M2 15h2"/></svg>Monitors<span class="crumb-count" id="crumbCount" title="0 agents">0</span></a>
         <span class="crumb-sep hidden" id="crumbSep" aria-hidden="true">/</span>
         <a class="crumb crumb-agent current hidden" id="crumbAgent" href="#/"><span class="sr-only">Agent</span></a>
         <a class="crumb crumb-memory" id="navMemory" href="#/memory"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="2" width="14" height="16" rx="2"/><path d="M7 2v16m3-11h4"/></svg>Memory</a>
@@ -91,8 +92,106 @@
     <div id="activityList"></div>
   </dialog>
   <main class="workspace">
-    <!-- Roster -->
-    <section id="view-roster" class="view active" aria-label="Agents">
+    <!-- Threads / Triage (default landing view) -->
+    <section id="view-threads" class="view active" aria-label="Threads">
+      <div class="page">
+        <div class="board-head">
+          <div class="board-title-lockup">
+            <div class="board-title-stack">
+              <h1>Threads</h1>
+              <div class="board-announce" id="threadsAnnounce" role="status" aria-live="polite">
+                <span class="sem" id="threadsAnnounceSem" aria-hidden="true"></span>
+                <span class="board-announce-text" id="threadsAnnounceText">Loading threads…</span>
+                <span class="board-announce-detail" id="threadsAnnounceDetail"></span>
+              </div>
+            </div>
+          </div>
+          <div class="board-head-actions">
+            <label class="sr-only" for="threadSearch">Search threads</label>
+            <input class="input roster-search" id="threadSearch" type="search" placeholder="Search threads   /" autocomplete="off" />
+            <button class="btn btn-primary" id="btnNewThread" type="button" title="Start a new thread">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+              New thread
+            </button>
+          </div>
+        </div>
+
+        <form id="newThreadForm" class="form-panel hidden" novalidate>
+          <div class="form-panel-head">
+            <h2>New thread</h2>
+            <fieldset class="seg hidden" id="ntMode" aria-label="Handoff mode">
+              <button type="button" data-mode="send" aria-pressed="true">Send</button>
+              <button type="button" data-mode="ask" aria-pressed="false">Ask</button>
+              <button type="button" data-mode="design" aria-pressed="false">Design</button>
+            </fieldset>
+          </div>
+          <div class="form-grid">
+            <div class="field"><label for="ntAgent">Agent</label><select id="ntAgent" class="select"></select></div>
+            <div class="field"><label for="ntKey">Key (optional slug)</label><input id="ntKey" class="input" type="text" placeholder="issue-565" autocomplete="off" /></div>
+            <div class="field"><label for="ntTitle">Title (optional)</label><input id="ntTitle" class="input" type="text" placeholder="Derived from message if blank" autocomplete="off" /></div>
+          </div>
+          <div class="field" style="margin-top:12px;">
+            <label for="ntBody">Message</label>
+            <textarea id="ntBody" class="input thread-new-body" rows="3" placeholder="Describe the task, question, or issue…"></textarea>
+          </div>
+          <div class="form-actions">
+            <button class="btn btn-primary" type="submit" id="btnCreateThread">Start thread</button>
+            <button class="btn btn-subtle" type="button" id="btnCancelThread">Cancel</button>
+            <span class="form-err" id="ntErr" role="alert"></span>
+          </div>
+        </form>
+
+        <div class="gate-stack" id="threadsGateStack" aria-live="polite"></div>
+        <section class="attention-strip hidden" id="attentionStrip" aria-label="Monitor alerts"></section>
+        <div class="thread-toolbar">
+          <div id="threadFilters" class="filters" role="group" aria-label="Filter threads">
+            <button type="button" data-filter="open" aria-pressed="true">Open <span>0</span></button>
+            <button type="button" data-filter="needs" aria-pressed="false">Needs you <span>0</span></button>
+            <button type="button" data-filter="blocked" aria-pressed="false">Blocked <span>0</span></button>
+            <button type="button" data-filter="delivered" aria-pressed="false">Delivered <span>0</span></button>
+            <button type="button" data-filter="all" aria-pressed="false">All <span>0</span></button>
+          </div>
+          <label class="sr-only" for="threadAgentFilter">Filter by agent</label>
+          <select id="threadAgentFilter" class="select" aria-label="Filter threads by agent">
+            <option value="">All agents</option>
+          </select>
+        </div>
+        <div id="threadsWrap"></div>
+      </div>
+    </section>
+
+    <!-- Single Thread Detail -->
+    <section id="view-thread" class="view" aria-label="Thread">
+      <div class="page thread-page">
+        <div class="thread-head" id="threadHead"></div>
+        <div class="gate-stack" id="threadGates" aria-live="polite"></div>
+        <div class="thread-artifacts hidden" id="threadArtifacts"></div>
+        <div class="thread-posts" id="threadPosts"></div>
+        <div class="thread-approval-warn hidden" id="threadApprovalWarn" role="status">
+          Pending tool approval above. Click Allow or Deny on the approval card before posting a reply.
+        </div>
+        <form class="composer thread-composer" id="threadReplyForm" novalidate>
+          <div class="composer-box">
+            <label class="sr-only" for="threadReplyInput">Reply to thread</label>
+            <textarea id="threadReplyInput" rows="2" placeholder="Reply to continue this thread…"></textarea>
+            <div class="composer-foot">
+              <div class="composer-left">
+                <fieldset class="seg hidden" id="threadReplyMode" aria-label="Handoff mode for this reply">
+                  <button type="button" data-mode="send" aria-pressed="true">Send</button>
+                  <button type="button" data-mode="ask" aria-pressed="false">Ask</button>
+                  <button type="button" data-mode="design" aria-pressed="false">Design</button>
+                </fieldset>
+                <span class="composer-hint">Enter to reply · Shift+Enter for a new line</span>
+              </div>
+              <button class="btn btn-primary" type="submit" id="btnThreadReply">Reply</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- Monitors / Multitrack Score (Roster) -->
+    <section id="view-roster" class="view" aria-label="Monitors">
       <div class="page">
         <div class="board-head">
           <div class="board-title-lockup">

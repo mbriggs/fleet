@@ -260,7 +260,7 @@ func TestSessionLifecycleCASOverlapAndRecovery(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateQuestion: %v", err)
 	}
-	if _, err := db.AddArtifact(ctx, sid, "ops", "pr", "PR #1", "https://github.com/mbriggs/fleet/pull/1"); err != nil {
+	if _, err := db.AddArtifact(ctx, sid, "ops", nil, "pr", "PR #1", "https://github.com/mbriggs/fleet/pull/1"); err != nil {
 		t.Fatalf("AddArtifact: %v", err)
 	}
 

@@ -95,6 +95,7 @@ type SessionSummaryDTO struct {
 	ID              fleet.SessionID             `json:"id"`
 	AgentID         fleet.AgentID               `json:"agent_id"`
 	RoutineID       *fleet.RoutineID            `json:"routine_id"`
+	ThreadID        *fleet.ThreadID             `json:"thread_id,omitempty"`
 	Trigger         fleet.TriggerKind           `json:"trigger"`
 	HandoffMode     *fleet.HandoffMode          `json:"handoff_mode"`
 	Status          fleet.SessionStatus         `json:"status"`
@@ -269,9 +270,10 @@ type RecordMetricRequest struct {
 }
 
 type AddArtifactRequest struct {
-	Kind     string `json:"kind"`
-	Label    string `json:"label"`
-	Location string `json:"location"`
+	Kind     string  `json:"kind"`
+	Label    string  `json:"label"`
+	Location string  `json:"location"`
+	Thread   *string `json:"thread,omitempty"`
 }
 
 type AddScheduleRequest struct {
@@ -356,6 +358,7 @@ func ToSessionSummaryDTO(s fleet.SessionRecord) SessionSummaryDTO {
 		ID:              s.ID,
 		AgentID:         s.AgentID,
 		RoutineID:       s.RoutineID,
+		ThreadID:        s.ThreadID,
 		Trigger:         s.Trigger,
 		HandoffMode:     s.HandoffMode,
 		Status:          s.Status,
@@ -506,4 +509,75 @@ type ResolveWorkRequest struct {
 	Revision int64         `json:"revision,omitempty"`
 	Agent    fleet.AgentID `json:"agent"`
 	fleet.Report
+}
+
+type ThreadSummaryDTO = fleet.ThreadSummary
+type ThreadPostDTO = fleet.ThreadPost
+
+type ThreadDetailDTO struct {
+	Thread           fleet.ThreadSummary    `json:"thread"`
+	Posts            []fleet.ThreadPost     `json:"posts"`
+	Sessions         []SessionSummaryDTO    `json:"sessions"`
+	Artifacts        []fleet.ArtifactRecord `json:"artifacts"`
+	PendingQuestions []QuestionDTO          `json:"pending_questions"`
+}
+
+type StartThreadRequest struct {
+	AgentID fleet.AgentID      `json:"agent_id"`
+	Key     *string            `json:"key,omitempty"`
+	Title   string             `json:"title,omitempty"`
+	Body    string             `json:"body"`
+	Mode    *fleet.HandoffMode `json:"mode,omitempty"`
+}
+
+type StartThreadResponse struct {
+	Thread  fleet.ThreadRecord `json:"thread"`
+	Session SessionSummaryDTO  `json:"session"`
+}
+
+type ReplyThreadRequest struct {
+	Body string             `json:"body"`
+	Mode *fleet.HandoffMode `json:"mode,omitempty"`
+}
+
+type ReplyThreadResponse struct {
+	Post    fleet.ThreadPost  `json:"post"`
+	Session SessionSummaryDTO `json:"session"`
+}
+
+type ResolveThreadRequest struct {
+	Disposition fleet.ThreadDisposition `json:"disposition"`
+	Reason      string                  `json:"reason"`
+	Revision    int64                   `json:"revision,omitempty"`
+}
+
+type ResolveThreadResponse struct {
+	Thread fleet.ThreadRecord `json:"thread"`
+	Post   fleet.ThreadPost   `json:"post"`
+}
+
+func ToThreadDetailDTO(d daemon.ThreadDetail) ThreadDetailDTO {
+	sessions := make([]SessionSummaryDTO, len(d.Sessions))
+	for i, s := range d.Sessions {
+		sessions[i] = ToSessionSummaryDTO(s)
+	}
+	questions := make([]QuestionDTO, len(d.PendingQuestions))
+	for i, q := range d.PendingQuestions {
+		questions[i] = ToQuestionDTO(q)
+	}
+	posts := d.Posts
+	if posts == nil {
+		posts = []fleet.ThreadPost{}
+	}
+	arts := d.Artifacts
+	if arts == nil {
+		arts = []fleet.ArtifactRecord{}
+	}
+	return ThreadDetailDTO{
+		Thread:           d.Thread,
+		Posts:            posts,
+		Sessions:         sessions,
+		Artifacts:        arts,
+		PendingQuestions: questions,
+	}
 }

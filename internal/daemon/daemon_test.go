@@ -25,28 +25,25 @@ type mockOutbound struct {
 	fail atomic.Bool
 }
 
-func (m *mockOutbound) SendNotification(_ context.Context, _ *fleet.AgentID, _ string) (*string, error) {
+func (m *mockOutbound) SendNotification(_ context.Context, _ *fleet.AgentID, _ string) ([]string, error) {
 	if m.fail.Load() {
 		return nil, fleet.InternalErr("simulated telegram 502", nil)
 	}
-	id := "tg-msg-1"
-	return &id, nil
+	return []string{"tg-msg-1"}, nil
 }
 
-func (m *mockOutbound) SendQuestion(_ context.Context, _ fleet.QuestionID, _ *fleet.AgentID, _ string, _ []string) (*string, error) {
+func (m *mockOutbound) SendQuestion(_ context.Context, _ fleet.QuestionID, _ *fleet.AgentID, _ string, _ []string) ([]string, error) {
 	if m.fail.Load() {
 		return nil, fleet.InternalErr("simulated telegram 502", nil)
 	}
-	id := "tg-q-1"
-	return &id, nil
+	return []string{"tg-q-1"}, nil
 }
 
-func (m *mockOutbound) SendReply(_ context.Context, _ string) (*string, error) {
+func (m *mockOutbound) SendReply(_ context.Context, _ string) ([]string, error) {
 	if m.fail.Load() {
 		return nil, fleet.InternalErr("simulated telegram 502", nil)
 	}
-	id := "tg-r-1"
-	return &id, nil
+	return []string{"tg-r-1"}, nil
 }
 
 func bootTestDaemon(t *testing.T, cfg fleet.Config, out Outbound) *Daemon {

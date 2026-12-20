@@ -299,6 +299,7 @@ type SessionRecord struct {
 	ID              SessionID             `json:"id"`
 	AgentID         AgentID               `json:"agent_id"`
 	RoutineID       *RoutineID            `json:"routine_id"`
+	ThreadID        *ThreadID             `json:"thread_id,omitempty"`
 	Trigger         TriggerKind           `json:"trigger"`
 	HandoffMode     *HandoffMode          `json:"handoff_mode"`
 	Status          SessionStatus         `json:"status"`

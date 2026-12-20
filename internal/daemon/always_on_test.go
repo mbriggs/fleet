@@ -23,37 +23,34 @@ type recordingOutbound struct {
 	replies       []string
 }
 
-func (r *recordingOutbound) SendNotification(_ context.Context, _ *fleet.AgentID, body string) (*string, error) {
+func (r *recordingOutbound) SendNotification(_ context.Context, _ *fleet.AgentID, body string) ([]string, error) {
 	if r.fail.Load() {
 		return nil, fleet.InternalErr("telegram unavailable", nil)
 	}
 	r.mu.Lock()
 	r.notifications = append(r.notifications, body)
 	r.mu.Unlock()
-	id := "tg-n-1"
-	return &id, nil
+	return []string{"tg-n-1"}, nil
 }
 
-func (r *recordingOutbound) SendQuestion(_ context.Context, qid fleet.QuestionID, _ *fleet.AgentID, _ string, _ []string) (*string, error) {
+func (r *recordingOutbound) SendQuestion(_ context.Context, qid fleet.QuestionID, _ *fleet.AgentID, _ string, _ []string) ([]string, error) {
 	if r.fail.Load() {
 		return nil, fleet.InternalErr("telegram unavailable", nil)
 	}
 	r.mu.Lock()
 	r.questions = append(r.questions, qid)
 	r.mu.Unlock()
-	id := "tg-q-1"
-	return &id, nil
+	return []string{"tg-q-1"}, nil
 }
 
-func (r *recordingOutbound) SendReply(_ context.Context, body string) (*string, error) {
+func (r *recordingOutbound) SendReply(_ context.Context, body string) ([]string, error) {
 	if r.fail.Load() {
 		return nil, fleet.InternalErr("telegram unavailable", nil)
 	}
 	r.mu.Lock()
 	r.replies = append(r.replies, body)
 	r.mu.Unlock()
-	id := "tg-r-1"
-	return &id, nil
+	return []string{"tg-r-1"}, nil
 }
 
 func TestDaemonOutboxRetriesNotificationsQuestionsAndOpsReplies(t *testing.T) {
@@ -535,7 +532,7 @@ type slowTelegram struct {
 	calls   atomic.Int32
 }
 
-func (o *slowTelegram) SendNotification(ctx context.Context, aid *fleet.AgentID, body string) (*string, error) {
+func (o *slowTelegram) SendNotification(ctx context.Context, aid *fleet.AgentID, body string) ([]string, error) {
 	if o.calls.Add(1) == 1 {
 		close(o.started)
 		<-o.release

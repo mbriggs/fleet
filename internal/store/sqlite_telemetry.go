@@ -128,6 +128,7 @@ func (d *Database) AddArtifact(
 	ctx context.Context,
 	sessionID fleet.SessionID,
 	agentID fleet.AgentID,
+	threadID *fleet.ThreadID,
 	kind, label, location string,
 ) (fleet.ArtifactRecord, error) {
 	cleanLoc, err := fleet.ValidateArtifactLocation(location)
@@ -142,10 +143,19 @@ func (d *Database) AddArtifact(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	effectiveThreadID, err := resolveArtifactThreadID(ctx, tx, sessionID, threadID)
+	if err != nil {
+		return fleet.ArtifactRecord{}, err
+	}
+	var threadArg any
+	if effectiveThreadID != nil {
+		threadArg = string(*effectiveThreadID)
+	}
+
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO artifacts (session_id, agent_id, kind, label, location, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, string(sessionID), string(agentID), kind, label, cleanLoc, createdAt)
+		INSERT INTO artifacts (session_id, agent_id, thread_id, kind, label, location, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, string(sessionID), string(agentID), threadArg, kind, label, cleanLoc, createdAt)
 	if err != nil {
 		return fleet.ArtifactRecord{}, sqlErr(err)
 	}
@@ -164,6 +174,7 @@ func (d *Database) AddArtifact(
 		ID:        id,
 		SessionID: sessionID,
 		AgentID:   agentID,
+		ThreadID:  effectiveThreadID,
 		Kind:      kind,
 		Label:     label,
 		Location:  cleanLoc,
@@ -171,11 +182,34 @@ func (d *Database) AddArtifact(
 	}, nil
 }
 
+func resolveArtifactThreadID(ctx context.Context, tx *sql.Tx, sessionID fleet.SessionID, explicit *fleet.ThreadID) (*fleet.ThreadID, error) {
+	if explicit != nil {
+		v := *explicit
+		return &v, nil
+	}
+	var raw sql.NullString
+	if err := tx.QueryRowContext(ctx, "SELECT thread_id FROM sessions WHERE id = ?", string(sessionID)).Scan(&raw); err != nil {
+		return nil, sqlErr(err)
+	}
+	if !raw.Valid || raw.String == "" {
+		return nil, nil
+	}
+	parsed, err := fleet.ParseThreadID(raw.String)
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
+}
+
 func (d *Database) ListArtifacts(ctx context.Context, sessionID fleet.SessionID) ([]fleet.ArtifactRecord, error) {
-	rows, err := d.db.QueryContext(ctx, `
-		SELECT id, session_id, agent_id, kind, label, location, created_at
+	return queryArtifacts(ctx, d.db, `
+		SELECT id, session_id, agent_id, thread_id, kind, label, location, created_at
 		FROM artifacts WHERE session_id = ? ORDER BY created_at ASC LIMIT 200
 	`, string(sessionID))
+}
+
+func queryArtifacts(ctx context.Context, q queryer, query string, args ...any) ([]fleet.ArtifactRecord, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, sqlErr(err)
 	}
@@ -183,32 +217,45 @@ func (d *Database) ListArtifacts(ctx context.Context, sessionID fleet.SessionID)
 
 	out := []fleet.ArtifactRecord{}
 	for rows.Next() {
-		var a fleet.ArtifactRecord
-		var sidStr, aidStr, createdStr string
-		if err := rows.Scan(&a.ID, &sidStr, &aidStr, &a.Kind, &a.Label, &a.Location, &createdStr); err != nil {
-			return nil, sqlErr(err)
-		}
-		sid, err := fleet.ParseSessionID(sidStr)
+		a, err := scanArtifact(rows)
 		if err != nil {
 			return nil, err
 		}
-		aid, err := fleet.ParseAgentID(aidStr)
-		if err != nil {
-			return nil, err
-		}
-		ts, err := fleet.ParseTimestamp(createdStr)
-		if err != nil {
-			return nil, fleet.StoreErr("invalid artifact timestamp", err)
-		}
-		a.SessionID = sid
-		a.AgentID = aid
-		a.CreatedAt = ts
 		out = append(out, a)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, sqlErr(err)
+	return out, sqlErr(rows.Err())
+}
+
+func scanArtifact(s rowScanner) (fleet.ArtifactRecord, error) {
+	var a fleet.ArtifactRecord
+	var sidStr, aidStr, createdStr string
+	var tidStr sql.NullString
+	if err := s.Scan(&a.ID, &sidStr, &aidStr, &tidStr, &a.Kind, &a.Label, &a.Location, &createdStr); err != nil {
+		return fleet.ArtifactRecord{}, sqlErr(err)
 	}
-	return out, nil
+	sid, err := fleet.ParseSessionID(sidStr)
+	if err != nil {
+		return fleet.ArtifactRecord{}, err
+	}
+	aid, err := fleet.ParseAgentID(aidStr)
+	if err != nil {
+		return fleet.ArtifactRecord{}, err
+	}
+	if tidStr.Valid && tidStr.String != "" {
+		tid, err := fleet.ParseThreadID(tidStr.String)
+		if err != nil {
+			return fleet.ArtifactRecord{}, err
+		}
+		a.ThreadID = &tid
+	}
+	ts, err := fleet.ParseTimestamp(createdStr)
+	if err != nil {
+		return fleet.ArtifactRecord{}, fleet.StoreErr("invalid artifact timestamp", err)
+	}
+	a.SessionID = sid
+	a.AgentID = aid
+	a.CreatedAt = ts
+	return a, nil
 }
 
 func (d *Database) UpsertMemoryDoc(ctx context.Context, path fleet.RelMemoryPath, scope, content string) error {

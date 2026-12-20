@@ -86,7 +86,7 @@ test.describe('Agent details', () => {
 
   test('pausing from Details updates the roster in another tab', async ({ page, context, fleet }) => {
     const other = await context.newPage();
-    await other.goto(`${fleet.baseURL}/`);
+    await other.goto(`${fleet.baseURL}/#/monitors`);
     await openAgent(page, fleet, 'nightly', 'details');
     await page.locator('#btnPause').click();
     await expect(other.locator('.agent-row[data-agent="nightly"] .status-cell')).toHaveText('Schedules paused');
