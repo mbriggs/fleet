@@ -38,7 +38,7 @@ test.describe('Threads and Triage landing view', () => {
     await dialog.getByLabel('Reason for this decision').fill('Release checklist verified');
     await dialog.getByRole('button', { name: 'Verify' }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.locator('#threadHead')).toContainText('verified');
+    await expect(page.locator('#threadHead')).toContainText('Verified');
 
     // Back to Threads landing: verified thread hidden from Open filter, visible under All.
     await page.locator('#crumbThreads').click();
@@ -56,9 +56,12 @@ test.describe('Threads and Triage landing view', () => {
     await fleet.api(endpoint, { method: 'PUT', body: { content: content + reports } });
     await fleet.runToEnd('perf-check', ['completed']);
 
-    await expect(page.locator('.thread-row')).toContainText('perf-check:issue-565');
-    await expect(page.locator('.thread-row')).toContainText('blocked');
+    await expect(page.locator('.thread-row')).toContainText('Landing check blocked');
+    await expect(page.locator('.thread-row')).toHaveAttribute('data-ref', 'perf-check:issue-565');
+    await expect(page.locator('.thread-row')).toContainText('Blocked');
     await expect(page.locator('#attentionStrip')).toBeVisible();
+    await expect(page.locator('#attentionStrip summary')).toContainText('1 monitor alert');
+    await page.locator('#attentionStrip summary').click();
     await expect(page.locator('#attentionStrip')).toContainText('Dashboard inventory denied');
 
     // Parked fleet ask surfaces right at the top of Threads in the yellow decision gate.

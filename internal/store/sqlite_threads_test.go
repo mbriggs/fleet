@@ -214,7 +214,7 @@ func TestThreadLifecycleCASUpsertAndDerivedSummary(t *testing.T) {
 			gotSum = s
 		}
 	}
-	if !gotSum.Working || !gotSum.NeedsYou || gotSum.PendingQuestions != 1 || gotSum.PendingApprovals != 1 || gotSum.PostCount != 2 {
+	if !gotSum.Working || !gotSum.NeedsYou || gotSum.PendingQuestions != 1 || gotSum.PendingApprovals != 1 || gotSum.PostCount != 2 || gotSum.OpenedByKind != fleet.AuthorOperator {
 		t.Fatalf("unexpected derived summary: %+v", gotSum)
 	}
 	if gotSum.PRURL == nil || *gotSum.PRURL != "https://github.com/org/gs/pull/612" {

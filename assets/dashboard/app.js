@@ -49,7 +49,8 @@ export function showView(view) {
   $('crumbThreads').classList.toggle('current', view === 'threads');
   $('crumbAgents').classList.toggle('current', view === 'roster');
   $('navMemory').classList.toggle('current', view === 'memory');
-  $('btnNewAgentTop').classList.toggle('hidden', view === 'roster');
+  $('btnNewAgentTop').classList.toggle('hidden', view === 'roster' || view === 'threads' || view === 'thread');
+  document.querySelector('.directory-toggle')?.classList.toggle('hidden', view === 'threads' || view === 'thread');
   const showDetailCrumb = view === 'agent' || view === 'thread';
   $('crumbSep').classList.toggle('hidden', !showDetailCrumb);
   $('crumbAgent').classList.toggle('hidden', !showDetailCrumb);

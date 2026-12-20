@@ -23,7 +23,7 @@
       <nav class="crumbs" aria-label="Location">
         <a class="crumb current" id="crumbThreads" href="#/"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 4h14v9H8l-5 4zM6 8h8M6 11h5"/></svg>Threads<span class="crumb-count" id="crumbThreadCount" title="0 open threads">0</span></a>
         <a class="crumb-alert hidden" id="crumbAlert" href="#/" aria-label="0 decisions waiting"><span class="sr-only">Decisions</span></a>
-        <a class="crumb" id="crumbAgents" href="#/monitors"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7 5h11M7 10h11M7 15h11M2 5h2M2 10h2M2 15h2"/></svg>Monitors<span class="crumb-count" id="crumbCount" title="0 agents">0</span></a>
+        <a class="crumb" id="crumbAgents" href="#/monitors"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7 5h11M7 10h11M7 15h11M2 5h2M2 10h2M2 15h2"/></svg>Monitors<span class="crumb-count" id="crumbCount" title="0 agents">0</span><span class="crumb-dot hidden" id="crumbMonitorAlert" title="Monitors need attention" aria-hidden="true"></span></a>
         <span class="crumb-sep hidden" id="crumbSep" aria-hidden="true">/</span>
         <a class="crumb crumb-agent current hidden" id="crumbAgent" href="#/"><span class="sr-only">Agent</span></a>
         <a class="crumb crumb-memory" id="navMemory" href="#/memory"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="2" width="14" height="16" rx="2"/><path d="M7 2v16m3-11h4"/></svg>Memory</a>
@@ -163,6 +163,10 @@
     <!-- Single Thread Detail -->
     <section id="view-thread" class="view" aria-label="Thread">
       <div class="page thread-page">
+        <a class="thread-back" href="#/">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg>
+          All threads
+        </a>
         <div class="thread-head" id="threadHead"></div>
         <div class="gate-stack" id="threadGates" aria-live="polite"></div>
         <div class="thread-artifacts hidden" id="threadArtifacts"></div>
