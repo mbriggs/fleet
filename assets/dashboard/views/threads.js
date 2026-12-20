@@ -7,14 +7,38 @@ import {
 } from '../state.js';
 import { resolveItem } from './activity.js';
 import { openRawModal } from './panels.js';
-import {
-  agentGlyph, agentState, boardAnnouncement, gateHtml, wireGates,
-} from './roster.js';
+import { agentGlyph, gateHtml, wireGates } from './roster.js';
 
 const CLOSED = new Set(['verified', 'dismissed']);
+const SLUG_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/;
+const CHEVRON_SVG = '<svg class="chevron-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>';
+
+let attentionOpen = false;
 
 export function threadRefLabel(t) {
   return t.key ? `${t.agent_id}:${t.key}` : shortId(t.id);
+}
+
+export function displayThreadTitle(t) {
+  const raw = (t?.title || '').trim();
+  if (!raw) return threadRefLabel(t);
+  const isSlug = (t.key && raw === t.key) || SLUG_RE.test(raw);
+  if (!isSlug) return raw;
+  const spaced = raw.replaceAll(/[-_]+/g, ' ').trim();
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function previewText(raw) {
+  if (!raw) return '';
+  return raw
+    .replaceAll(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replaceAll(/`([^`]+)`/g, '$1')
+    .replaceAll(/\*\*([^*]+)\*\*/g, '$1')
+    .replaceAll(/__([^_]+)__/g, '$1')
+    .replaceAll(/(^|\s)[#>-]+\s+/g, '$1')
+    .replaceAll(/\s+/g, ' ')
+    .trim()
+    .slice(0, 360);
 }
 
 function matchesThreadFilter(t, filter) {
@@ -49,13 +73,58 @@ function visibleThreads() {
       if (agent && t.agent_id !== agent) return false;
       if (!matchesThreadFilter(t, state.threadFilter)) return false;
       if (!q) return true;
-      const hay = `${t.title} ${t.agent_id} ${t.key || ''} ${t.id} ${t.latest_post_body || ''}`.toLowerCase();
+      const hay = `${t.title} ${displayThreadTitle(t)} ${t.agent_id} ${t.key || ''} ${t.id} ${t.latest_post_body || ''}`.toLowerCase();
       return hay.includes(q);
     });
 }
 
+function threadsAnnouncement() {
+  const pending = (state.pending || []).length;
+  const open = (state.threads || []).filter((t) => !CLOSED.has(t.disposition));
+  const working = open.filter((t) => t.working).length;
+  const blocked = open.filter((t) => t.disposition === 'blocked' || t.last_failed).length;
+  const delivered = open.filter((t) => t.disposition === 'delivered').length;
+
+  if (pending > 0) {
+    return {
+      tone: 'needs',
+      text: `${pending} ${plural(pending, 'decision', 'decisions')} waiting`,
+      detail: open.length ? `${open.length} open` : '',
+    };
+  }
+  if (working > 0) {
+    return {
+      tone: 'working',
+      text: `${working} ${plural(working, 'thread', 'threads')} running`,
+      detail: `${open.length} open`,
+    };
+  }
+  if (blocked > 0) {
+    return {
+      tone: 'failed',
+      text: `${blocked} blocked`,
+      detail: `${open.length} open`,
+    };
+  }
+  if (delivered > 0) {
+    return {
+      tone: 'ok',
+      text: `${delivered} ready to verify`,
+      detail: `${open.length} open`,
+    };
+  }
+  if (open.length > 0) {
+    return {
+      tone: 'ok',
+      text: `${open.length} open ${plural(open.length, 'thread', 'threads')}`,
+      detail: 'Nothing blocked',
+    };
+  }
+  return { tone: 'ok', text: 'All clear. Nothing needs you.', detail: '' };
+}
+
 function renderThreadsAnnouncement() {
-  const a = boardAnnouncement();
+  const a = threadsAnnouncement();
   const sem = $('threadsAnnounceSem');
   if (sem?.parentElement) sem.parentElement.className = `board-announce st-${a.tone}`;
   const text = $('threadsAnnounceText');
@@ -76,27 +145,14 @@ function renderThreadsGates() {
   });
 }
 
-function renderAttentionStrip() {
-  const strip = $('attentionStrip');
-  if (!strip) return;
+function collectMonitorAlerts() {
   const alerts = [];
-
-  for (const a of state.agents || []) {
-    const s = agentState(a);
-    if (s.key === 'failed') {
-      alerts.push({
-        kind: 'agent',
-        label: a.name,
-        state: s.label,
-        detail: a.description || 'Check monitor details',
-        href: `#/agents/${enc(a.name)}`,
-      });
-    }
-  }
+  const coveredAgents = new Set();
   const monitorItems = (state.work || []).filter(
     (w) => (w.kind === 'coverage' && w.state !== 'healthy') || w.kind === 'outcome',
   );
   for (const item of monitorItems) {
+    coveredAgents.add(item.agent);
     alerts.push({
       kind: item.kind,
       label: item.kind === 'outcome' ? `${item.agent} run` : `${item.agent} · ${item.key}`,
@@ -107,27 +163,74 @@ function renderAttentionStrip() {
       item,
     });
   }
+  for (const a of state.agents || []) {
+    if (coveredAgents.has(a.name)) continue;
+    const failed = a.last_session_status === 'failed' || a.last_session_status === 'timed_out' || a.circuit_open;
+    if (failed) {
+      alerts.push({
+        kind: 'agent',
+        label: a.name,
+        state: a.circuit_open ? 'circuit open' : 'failed',
+        detail: a.last_session_error || 'Last monitor run failed',
+        href: `#/agents/${enc(a.name)}`,
+      });
+    }
+  }
+  return alerts;
+}
 
+function renderAttentionStrip() {
+  const strip = $('attentionStrip');
+  const alerts = collectMonitorAlerts();
+  const dot = $('crumbMonitorAlert');
+  if (dot) {
+    dot.classList.toggle('hidden', alerts.length === 0);
+    dot.setAttribute('title', `${alerts.length} monitor ${plural(alerts.length, 'alert', 'alerts')}`);
+  }
+  if (!strip) return;
   strip.classList.toggle('hidden', alerts.length === 0);
   if (!alerts.length) {
     strip.innerHTML = '';
+    attentionOpen = false;
     return;
   }
+
+  const lead = alerts.slice(0, 2).map((al) => al.label).join(', ');
+  const rest = alerts.length > 2 ? ` +${alerts.length - 2} more` : '';
+  const summaryMeta = `${lead}${rest}`;
+
   strip.innerHTML = `
-    <div class="attention-head">
-      <strong>Monitor attention (${alerts.length})</strong>
-      <a href="#/monitors">Open Monitors</a>
-    </div>
-    <div class="attention-list">
-      ${alerts.map((al, idx) => `
-        <div class="attention-row">
-          <span class="status-cell st-failed"><span class="sem"></span>${esc(al.state)}</span>
-          <a class="attention-link" href="${al.href}"><strong>${esc(al.label)}</strong></a>
-          <span class="attention-detail">${esc(al.detail)}</span>
-          ${al.action ? `<button type="button" class="btn btn-subtle btn-sm" data-attn="${idx}">${esc(al.action)}</button>` : ''}
-        </div>`).join('')}
-    </div>`;
+    <details class="attention-bar"${attentionOpen ? ' open' : ''}>
+      <summary class="attention-summary">
+        <span class="attention-summary-left">
+          <span class="status-cell st-failed"><span class="sem"></span>${alerts.length} monitor ${plural(alerts.length, 'alert', 'alerts')}</span>
+          <span class="attention-summary-preview">${esc(summaryMeta)}</span>
+        </span>
+        <span class="attention-summary-right">
+          <a class="attention-open-link" href="#/monitors">Monitors</a>
+          ${CHEVRON_SVG}
+        </span>
+      </summary>
+      <div class="attention-list">
+        ${alerts.map((al, idx) => `
+          <div class="attention-row">
+            <span class="status-cell st-failed"><span class="sem"></span>${esc(al.state)}</span>
+            <a class="attention-link" href="${al.href}"><strong>${esc(al.label)}</strong></a>
+            <span class="attention-detail">${esc(al.detail)}</span>
+            ${al.action ? `<button type="button" class="btn btn-subtle btn-sm" data-attn="${idx}">${esc(al.action)}</button>` : ''}
+          </div>`).join('')}
+      </div>
+    </details>`;
+
+  const det = strip.querySelector('details.attention-bar');
+  det?.addEventListener('toggle', () => {
+    attentionOpen = det.open;
+  });
   strip.onclick = (event) => {
+    if (event.target.closest('a.attention-open-link')) {
+      event.stopPropagation();
+      return;
+    }
     const btn = event.target.closest('button[data-attn]');
     if (!btn) return;
     const entry = alerts[Number(btn.dataset.attn)];
@@ -135,7 +238,7 @@ function renderAttentionStrip() {
   };
 }
 
-function threadStatusBadges(t) {
+function threadRowStatus(t, { showOpen = false } = {}) {
   const badges = [];
   if (t.needs_you) {
     const label = t.pending_approvals > 0 ? 'Approval needed' : 'Needs you';
@@ -144,13 +247,20 @@ function threadStatusBadges(t) {
   if (t.working) {
     badges.push('<span class="status-cell st-working"><span class="sem"></span>Working</span>');
   }
-  if (t.last_failed && !t.working) {
+  if (t.last_failed && !t.working && t.disposition !== 'blocked') {
     badges.push('<span class="status-cell st-failed"><span class="sem"></span>Failed</span>');
   }
-  const dispClass = t.disposition === 'blocked' ? 'st-failed'
-    : t.disposition === 'delivered' || t.disposition === 'verified' ? 'st-ok'
-    : t.disposition === 'dismissed' ? 'st-paused' : 'st-new';
-  badges.push(`<span class="thread-disp ${dispClass}">${esc(t.disposition)}</span>`);
+  if (t.disposition === 'blocked') {
+    badges.push('<span class="status-cell st-failed"><span class="sem"></span>Blocked</span>');
+  } else if (t.disposition === 'delivered') {
+    badges.push('<span class="status-cell st-ok"><span class="sem"></span>Delivered</span>');
+  } else if (t.disposition === 'verified') {
+    badges.push('<span class="status-cell st-ok"><span class="sem"></span>Verified</span>');
+  } else if (t.disposition === 'dismissed') {
+    badges.push('<span class="status-cell st-paused"><span class="sem"></span>Dismissed</span>');
+  } else if (showOpen && !badges.length) {
+    badges.push('<span class="status-cell st-new"><span class="sem"></span>Open</span>');
+  }
   return badges.join('');
 }
 
@@ -177,6 +287,69 @@ function syncNewThreadModeVisibility() {
   if (!sel || !seg) return;
   const agent = state.agents.find((a) => a.name === sel.value);
   seg.classList.toggle('hidden', !agent?.repo_path);
+}
+
+function renderThreadRow(t) {
+  const plateClass = t.needs_you ? 'is-needs' : t.working ? 'is-working' : '';
+  const ref = threadRefLabel(t);
+  const title = displayThreadTitle(t);
+  const cleanPreview = previewText(t.latest_post_body);
+  const dupTitle = cleanPreview && cleanPreview.toLowerCase() === title.toLowerCase();
+  const previewHtml = !cleanPreview
+    ? '<span class="thread-preview muted">No posts yet</span>'
+    : dupTitle
+      ? ''
+      : `<span class="thread-preview">${esc(cleanPreview)}</span>`;
+  const statusHtml = threadRowStatus(t);
+  const rowClass = `thread-row${t.needs_you ? ' is-needs' : ''}${CLOSED.has(t.disposition) ? ' is-closed' : ''}`;
+
+  return `
+    <a class="${rowClass}" href="#/threads/${enc(t.id)}" data-thread="${esc(t.id)}" data-ref="${esc(ref)}">
+      <span class="plate ${plateClass}" aria-hidden="true">${agentGlyph(t.agent_id)}</span>
+      <span class="thread-main">
+        <span class="thread-title-line">
+          <strong class="thread-title">${esc(title)}</strong>
+          ${t.pr_url ? '<span class="thread-pr mono">PR</span>' : ''}
+        </span>
+        ${previewHtml}
+      </span>
+      <span class="thread-meta">
+        ${statusHtml ? `<span class="thread-badges">${statusHtml}</span>` : ''}
+        <span class="cell-sub">${esc(t.agent_id)} · ${t.post_count} ${plural(t.post_count, 'post', 'posts')} · ${esc(relTime(t.updated_at))}</span>
+      </span>
+    </a>`;
+}
+
+function groupThreads(list) {
+  if (state.threadQuery.trim() || !['open', 'all'].includes(state.threadFilter)) {
+    return [{ label: '', items: list }];
+  }
+  const attention = [];
+  const conversations = [];
+  const monitorFindings = [];
+  const resolved = [];
+
+  for (const t of list) {
+    if (CLOSED.has(t.disposition)) {
+      resolved.push(t);
+    } else if (t.needs_you || t.working || t.disposition === 'blocked' || t.last_failed) {
+      attention.push(t);
+    } else if (t.opened_by_kind === 'monitor') {
+      monitorFindings.push(t);
+    } else {
+      conversations.push(t);
+    }
+  }
+
+  const groups = [
+    { label: 'Needs attention', items: attention },
+    { label: 'Conversations', items: conversations },
+    { label: 'Monitor findings', items: monitorFindings },
+    { label: 'Resolved', items: resolved },
+  ].filter((g) => g.items.length > 0);
+
+  if (groups.length <= 1) return [{ label: '', items: list }];
+  return groups;
 }
 
 export function renderThreadsView() {
@@ -212,35 +385,20 @@ export function renderThreadsView() {
     return;
   }
 
-  const rows = list.map((t) => {
-    const plateClass = t.needs_you ? 'is-needs' : t.working ? 'is-working' : '';
-    const ref = threadRefLabel(t);
-    const preview = t.latest_post_body ? esc(t.latest_post_body.replace(/\s+/g, ' ').slice(0, 140)) : '<span class="muted">No posts yet</span>';
-    return `
-      <a class="thread-row${t.needs_you ? ' is-needs' : ''}" href="#/threads/${enc(t.id)}" data-thread="${esc(t.id)}">
-        <span class="plate ${plateClass}" aria-hidden="true">${agentGlyph(t.agent_id)}</span>
-        <span class="thread-main">
-          <span class="thread-title-line">
-            <strong>${esc(t.title)}</strong>
-            <span class="thread-ref mono">${esc(ref)}</span>
-            ${t.pr_url ? '<span class="thread-pr mono">PR</span>' : ''}
-          </span>
-          <span class="thread-preview">${preview}</span>
-        </span>
-        <span class="thread-meta">
-          <span class="thread-badges">${threadStatusBadges(t)}</span>
-          <span class="cell-sub">${esc(t.agent_id)} · ${t.post_count} ${plural(t.post_count, 'post', 'posts')} · ${esc(relTime(t.updated_at))}</span>
-        </span>
-      </a>`;
-  }).join('');
+  const groups = groupThreads(list);
+  const groupsHtml = groups.map((g) => `
+    <div class="thread-group">
+      ${g.label ? `<div class="thread-group-head"><span>${esc(g.label)}</span><span class="thread-group-count">${g.items.length}</span></div>` : ''}
+      <div class="threads-list" aria-label="${esc(g.label || 'Threads')}">
+        ${g.items.map(renderThreadRow).join('')}
+      </div>
+    </div>`).join('');
 
   wrap.innerHTML = `
-    <div class="roster threads-list" aria-label="Threads">
-      ${rows}
-    </div>
+    ${groupsHtml}
     <div class="board-end">
       <span class="board-end-left">${list.length} ${plural(list.length, 'thread', 'threads')}</span>
-      <span><a href="#/monitors">View Monitors &amp; Multitrack Score</a></span>
+      <span><a href="#/monitors">Open Monitors</a></span>
     </div>`;
 }
 
@@ -278,7 +436,7 @@ export async function refreshActiveThread() {
     state.threadDetail = detail;
     const crumb = $('crumbAgent');
     if (crumb) {
-      crumb.textContent = threadRefLabel(detail.thread);
+      crumb.textContent = displayThreadTitle(detail.thread);
       crumb.href = `#/threads/${enc(detail.thread.id)}`;
     }
     renderThreadDetail();
@@ -313,6 +471,7 @@ function renderRunTrace(sess) {
   return `
     <details class="run-trace" data-trace-session="${esc(sess.id)}" ${isOpen ? 'open' : ''}>
       <summary>
+        ${CHEVRON_SVG}
         <span class="mono">Run ${esc(shortId(sess.id))}</span>
         <span class="muted">${esc(meta)}</span>
         <button type="button" class="btn btn-subtle btn-sm trace-raw-btn" data-raw-run="${esc(sess.id)}">Raw log</button>
@@ -333,14 +492,13 @@ export function renderThreadDetail() {
       <div class="thread-head-id">
         <span class="plate plate-lg ${t.needs_you ? 'is-needs' : t.working ? 'is-working' : ''}" aria-hidden="true">${agentGlyph(t.agent_id)}</span>
         <div style="min-width:0">
-          <h1>${esc(t.title)}</h1>
+          <h1>${esc(displayThreadTitle(t))}</h1>
           <div class="thread-subline">
-            <span class="mono">${esc(threadRefLabel(t))}</span>
-            <span>·</span>
-            <a href="#/agents/${enc(t.agent_id)}">${esc(t.agent_id)}</a>
-            <span>·</span>
-            <span>rev ${t.revision}</span>
-            ${threadStatusBadges(t)}
+            <a class="thread-agent-link" href="#/agents/${enc(t.agent_id)}">${esc(t.agent_id)}</a>
+            <span aria-hidden="true">·</span>
+            <code class="thread-key-inline">${esc(threadRefLabel(t))}</code>
+            <span aria-hidden="true">·</span>
+            ${threadRowStatus(t, { showOpen: true })}
           </div>
         </div>
       </div>
@@ -378,9 +536,10 @@ export function renderThreadDetail() {
   const sessionMap = new Map((detail.sessions || []).map((s) => [s.id, s]));
   const renderedSessionIds = new Set();
 
+  let prevDisp = '';
   const postsHtml = (detail.posts || []).map((p) => {
     const authorLabel = p.author_kind === 'operator' ? 'You'
-      : p.author_kind === 'monitor' ? `Monitor · ${p.author_id}`
+      : p.author_kind === 'monitor' ? `${p.author_id} (monitor)`
       : p.author_kind === 'system' ? 'System'
       : p.author_id;
     let traceHtml = '';
@@ -388,13 +547,19 @@ export function renderThreadDetail() {
       renderedSessionIds.add(p.session_id);
       traceHtml = renderRunTrace(sessionMap.get(p.session_id));
     }
+    const showKindTag = ['resolution', 'artifact', 'decision', 'system'].includes(p.kind);
+    const dispChanged = Boolean(p.disposition && (p.disposition !== prevDisp || p.kind === 'resolution'));
+    if (p.disposition) prevDisp = p.disposition;
+    const dispTone = p.disposition === 'blocked' ? 'st-failed'
+      : p.disposition === 'delivered' || p.disposition === 'verified' ? 'st-ok'
+      : p.disposition === 'dismissed' ? 'st-paused' : 'st-new';
     return `
       <article class="thread-post author-${esc(p.author_kind)} kind-${esc(p.kind)}" data-post="${p.id}">
         <header class="thread-post-head">
           <strong>${esc(authorLabel)}</strong>
-          <span class="post-kind-tag">${esc(p.kind)}</span>
-          ${p.disposition ? `<span class="post-disp-tag">→ ${esc(p.disposition)}</span>` : ''}
-          <span class="cell-sub" title="${esc(p.created_at)}">${esc(fmtWhen(p.created_at))}</span>
+          ${showKindTag ? `<span class="post-kind-tag">${esc(p.kind)}</span>` : ''}
+          ${dispChanged ? `<span class="post-disp-tag ${dispTone}">${esc(p.disposition)}</span>` : ''}
+          <span class="cell-sub thread-post-time" title="${esc(p.created_at)}">${esc(fmtWhen(p.created_at))}</span>
         </header>
         <div class="thread-post-body">${renderMarkdown(p.body)}</div>
         ${traceHtml}
@@ -408,7 +573,7 @@ export function renderThreadDetail() {
       const active = ['queued', 'preparing', 'running', 'parking', 'finalizing'].includes(s.status);
       return `
         <div class="thread-live-run${active ? ' is-working' : ''}">
-          ${active ? `<span class="status-cell st-working"><span class="sem"></span>Working</span>` : ''}
+          ${active ? '<span class="status-cell st-working"><span class="sem"></span>Working</span>' : ''}
           ${renderRunTrace(s)}
         </div>`;
     }).join('');
@@ -418,10 +583,12 @@ export function renderThreadDetail() {
   wireCopyAndCharts(postsEl);
   wireThreadTraces(postsEl);
 
-  // Composer mode & approval gate guard.
+  // Composer mode, placeholder & approval gate guard.
   const hasApproval = t.pending_approvals > 0;
   $('threadApprovalWarn').classList.toggle('hidden', !hasApproval);
   $('threadReplyMode').classList.toggle('hidden', !agent?.repo_path);
+  const replyInput = $('threadReplyInput');
+  if (replyInput) replyInput.placeholder = `Reply to ${t.agent_id}…`;
 }
 
 function wireThreadTraces(root) {
@@ -460,8 +627,8 @@ function openResolveThreadDialog(thread, disposition, actionLabel) {
   const form = dialog.querySelector('form');
   const submit = form.querySelector('[type=submit]');
   const error = form.querySelector('[role=alert]');
-  $('resolveTitle').textContent = `${actionLabel} ${threadRefLabel(thread)}`;
-  $('resolveEvidence').textContent = thread.title;
+  $('resolveTitle').textContent = `${actionLabel} ${displayThreadTitle(thread)}`;
+  $('resolveEvidence').textContent = threadRefLabel(thread);
   error.textContent = '';
   submit.textContent = actionLabel;
   form.reset();

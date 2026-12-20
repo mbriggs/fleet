@@ -190,15 +190,16 @@ type ThreadPost struct {
 // ThreadSummary pairs a durable ThreadRecord with live derived execution and gate state.
 type ThreadSummary struct {
 	ThreadRecord
-	Working          bool       `json:"working"`
-	NeedsYou         bool       `json:"needs_you"`
-	PendingQuestions int        `json:"pending_questions"`
-	PendingApprovals int        `json:"pending_approvals"`
-	LastFailed       bool       `json:"last_failed"`
-	PostCount        int        `json:"post_count"`
-	LatestPostBody   *string    `json:"latest_post_body,omitempty"`
-	LatestPostAt     *Timestamp `json:"latest_post_at,omitempty"`
-	PRURL            *string    `json:"pr_url,omitempty"`
+	OpenedByKind     ThreadAuthorKind `json:"opened_by_kind,omitempty"`
+	Working          bool             `json:"working"`
+	NeedsYou         bool             `json:"needs_you"`
+	PendingQuestions int              `json:"pending_questions"`
+	PendingApprovals int              `json:"pending_approvals"`
+	LastFailed       bool             `json:"last_failed"`
+	PostCount        int              `json:"post_count"`
+	LatestPostBody   *string          `json:"latest_post_body,omitempty"`
+	LatestPostAt     *Timestamp       `json:"latest_post_at,omitempty"`
+	PRURL            *string          `json:"pr_url,omitempty"`
 }
 
 // TelegramMessageRecord maps an outbound Telegram message chunk ID back to its

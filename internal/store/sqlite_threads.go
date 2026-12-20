@@ -466,7 +466,8 @@ func (d *Database) ListThreads(ctx context.Context, filter ThreadFilter) ([]flee
 			(SELECT COUNT(*) FROM thread_posts p WHERE p.thread_id = t.id) AS post_count,
 			(SELECT p.body FROM thread_posts p WHERE p.thread_id = t.id ORDER BY p.id DESC LIMIT 1) AS latest_post_body,
 			(SELECT p.created_at FROM thread_posts p WHERE p.thread_id = t.id ORDER BY p.id DESC LIMIT 1) AS latest_post_at,
-			(SELECT a.location FROM artifacts a WHERE a.thread_id = t.id AND a.kind = 'pr' ORDER BY a.id DESC LIMIT 1) AS pr_url
+			(SELECT a.location FROM artifacts a WHERE a.thread_id = t.id AND a.kind = 'pr' ORDER BY a.id DESC LIMIT 1) AS pr_url,
+			COALESCE((SELECT p.author_kind FROM thread_posts p WHERE p.thread_id = t.id ORDER BY p.id ASC LIMIT 1), '') AS opened_by_kind
 		FROM threads t
 	`, fleet.ExecutingStatusesSQL)
 	if len(where) > 0 {
@@ -837,12 +838,13 @@ func scanThreadSummary(s rowScanner) (fleet.ThreadSummary, error) {
 		revision                                              int64
 		workingInt, pendingQ, pendingApp, lastFailed, postCnt int
 		latestBody, latestAtStr, prURL                        sql.NullString
+		openedByKind                                          string
 	)
 	if err := s.Scan(
 		&idStr, &aidStr, &keyStr, &title, &dispStr, &revision,
 		&srcStr, &branchStr, &workdirStr, &createdStr, &updatedStr, &closedStr,
 		&workingInt, &pendingQ, &pendingApp, &lastFailed, &postCnt,
-		&latestBody, &latestAtStr, &prURL,
+		&latestBody, &latestAtStr, &prURL, &openedByKind,
 	); err != nil {
 		return fleet.ThreadSummary{}, sqlErr(err)
 	}
@@ -856,6 +858,7 @@ func scanThreadSummary(s rowScanner) (fleet.ThreadSummary, error) {
 	}
 	return fleet.ThreadSummary{
 		ThreadRecord:     rec,
+		OpenedByKind:     fleet.ThreadAuthorKind(openedByKind),
 		Working:          workingInt != 0,
 		NeedsYou:         pendingQ+pendingApp > 0,
 		PendingQuestions: pendingQ,
