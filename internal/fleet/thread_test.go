@@ -98,4 +98,14 @@ func TestThreadDomainValidationAndMapping(t *testing.T) {
 	if _, err := ValidateThreadBody(strings.Repeat("a", maxThreadBodyBytes+1)); !IsKind(err, ErrInvalidInput) {
 		t.Fatalf("expected oversized body error, got %v", err)
 	}
+
+	if err := (Report{Kind: ReportWork, Key: "issue-565", Title: "Fix upload (#565)", State: StateBlocked, Detail: "Waiting on CI"}).Validate(); err != nil {
+		t.Fatalf("valid work report with title failed: %v", err)
+	}
+	if err := (Report{Kind: ReportCoverage, Key: "web", Title: "Nope", State: StateHealthy, Detail: "OK"}).Validate(); !IsKind(err, ErrInvalidInput) {
+		t.Fatalf("expected title rejected on non-work report, got %v", err)
+	}
+	if err := (Report{Kind: ReportWork, Key: "issue-565", Title: strings.Repeat("x", maxThreadTitleChars+1), State: StateBlocked, Detail: "Waiting"}).Validate(); !IsKind(err, ErrInvalidInput) {
+		t.Fatalf("expected oversized report title error, got %v", err)
+	}
 }

@@ -50,12 +50,13 @@ test.describe('Threads and Triage landing view', () => {
   test('parked decisions and monitor coverage gaps surface on Threads without noisy healthy runs', async ({ page, fleet }) => {
     const endpoint = '/api/agents/perf-check/source';
     const { content } = await fleet.api(endpoint);
-    const reports = `"${FLEET_BIN}" report work issue-565 blocked "Landing check blocked"
+    const reports = `"${FLEET_BIN}" report work issue-565 blocked "Landing check blocked" --title "Fix artwork upload (#565)"
 "${FLEET_BIN}" report coverage dashboards partial "Dashboard inventory denied"
 `;
     await fleet.api(endpoint, { method: 'PUT', body: { content: content + reports } });
     await fleet.runToEnd('perf-check', ['completed']);
 
+    await expect(page.locator('.thread-row')).toContainText('Fix artwork upload (#565)');
     await expect(page.locator('.thread-row')).toContainText('Landing check blocked');
     await expect(page.locator('.thread-row')).toHaveAttribute('data-ref', 'perf-check:issue-565');
     await expect(page.locator('.thread-row')).toContainText('Blocked');

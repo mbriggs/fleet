@@ -515,6 +515,7 @@ func (d *Daemon) syncWorkReportToThread(ctx context.Context, sessionID fleet.Ses
 	if _, _, err := d.db.UpsertKeyedThread(ctx, store.UpsertKeyedThreadPost{
 		AgentID:     agentID,
 		Key:         r.Key,
+		Title:       strings.TrimSpace(r.Title),
 		SessionID:   &sid,
 		AuthorKind:  authorKind,
 		AuthorID:    authorID,

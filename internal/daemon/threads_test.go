@@ -245,6 +245,11 @@ func TestMonitorReportSyncsKeyedThreadAndExplicitArtifactLink(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Report work: %v", err)
 	}
+	if err := d.Report(ctx, caller, fleet.Report{
+		Kind: fleet.ReportWork, Key: "issue-565", Title: "Fix artwork upload (#565)", State: fleet.StateBlocked, Detail: "Still waiting on CI fix",
+	}); err != nil {
+		t.Fatalf("Report work with title: %v", err)
+	}
 	ref := "issue-565"
 	if _, err := d.AddArtifact(ctx, caller, "pr", "PR 612", "https://github.com/org/gs/pull/612", &ref); err != nil {
 		t.Fatalf("AddArtifact --thread: %v", err)
@@ -254,7 +259,7 @@ func TestMonitorReportSyncsKeyedThreadAndExplicitArtifactLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetThreadDetail: %v", err)
 	}
-	if detail.Thread.Disposition != fleet.ThreadBlocked || len(detail.Artifacts) != 1 {
+	if detail.Thread.Title != "Fix artwork upload (#565)" || detail.Thread.Disposition != fleet.ThreadBlocked || len(detail.Artifacts) != 1 {
 		t.Fatalf("unexpected synced thread detail: %+v", detail)
 	}
 
