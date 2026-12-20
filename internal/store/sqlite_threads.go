@@ -291,6 +291,9 @@ func (d *Database) UpsertKeyedThread(ctx context.Context, req UpsertKeyedThreadP
 		updated, post, err = createKeyedThreadTx(ctx, tx, req, cleanKey, postReq, now)
 	} else {
 		postReq.ThreadID = cur.ID
+		if cleanTitle := strings.TrimSpace(req.Title); cleanTitle != "" {
+			cur.Title = fleet.DeriveThreadTitle(cleanTitle, cleanKey, req.Body)
+		}
 		updated, post, err = commitThreadUpdateTx(ctx, tx, cur, req.Disposition, postReq, now)
 	}
 	if err != nil {
@@ -360,9 +363,9 @@ func commitThreadUpdateTx(
 	nextRev := cur.Revision + 1
 	res, err := tx.ExecContext(ctx, `
 		UPDATE threads
-		SET disposition = ?, revision = ?, updated_at = ?, closed_at = ?
+		SET title = ?, disposition = ?, revision = ?, updated_at = ?, closed_at = ?
 		WHERE id = ? AND revision = ?
-	`, string(nextDisp), nextRev, now, closedArg, string(cur.ID), cur.Revision)
+	`, cur.Title, string(nextDisp), nextRev, now, closedArg, string(cur.ID), cur.Revision)
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, sqlErr(err)
 	}

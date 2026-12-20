@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -45,6 +46,7 @@ const (
 type Report struct {
 	Kind   ReportKind  `json:"kind"`
 	Key    string      `json:"key"`
+	Title  string      `json:"title,omitempty"`
 	State  ReportState `json:"state"`
 	Detail string      `json:"detail"`
 }
@@ -78,6 +80,14 @@ func (r Report) Validate() error {
 		}
 	} else if key, err := ValidateSlug(r.Key, "report key"); err != nil || key != r.Key {
 		return InvalidInput("use a lowercase slug for the report key")
+	}
+	if strings.TrimSpace(r.Title) != "" {
+		if r.Kind != ReportWork {
+			return InvalidInput("title is only supported for work reports")
+		}
+		if len([]rune(strings.TrimSpace(r.Title))) > maxThreadTitleChars {
+			return InvalidInput(fmt.Sprintf("report title must be %d characters or fewer", maxThreadTitleChars))
+		}
 	}
 	return validateDetail(r.Detail)
 }

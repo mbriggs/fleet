@@ -589,8 +589,9 @@ func newReportCmd(client *ipc.Client) *cobra.Command {
 		if kind == fleet.ReportOutcome {
 			usage, n = " <state> <detail>", 2
 		}
-		root.AddCommand(&cobra.Command{Use: string(kind) + usage, Args: cobra.ExactArgs(n), Short: "Report " + string(kind) + " (" + strings.Join(states, ", ") + ")", RunE: func(cmd *cobra.Command, args []string) error {
-			r := fleet.Report{Kind: kind}
+		var title string
+		sub := &cobra.Command{Use: string(kind) + usage, Args: cobra.ExactArgs(n), Short: "Report " + string(kind) + " (" + strings.Join(states, ", ") + ")", RunE: func(cmd *cobra.Command, args []string) error {
+			r := fleet.Report{Kind: kind, Title: strings.TrimSpace(title)}
 			if kind != fleet.ReportOutcome {
 				r.Key, args = args[0], args[1:]
 			}
@@ -600,7 +601,11 @@ func newReportCmd(client *ipc.Client) *cobra.Command {
 			}
 			var result api.ReportDTO
 			return client.Post(cmdCtx(cmd), "/api/report", r, &result)
-		}})
+		}}
+		if kind == fleet.ReportWork {
+			sub.Flags().StringVar(&title, "title", "", "Short plain-English title for the work thread")
+		}
+		root.AddCommand(sub)
 	}
 	return root
 }
