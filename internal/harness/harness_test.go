@@ -3,6 +3,8 @@ package harness
 import (
 	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -84,12 +86,16 @@ func TestCodexAdapterAndParser(t *testing.T) {
 	}
 
 	ww := ad.BuildHeadless(RunSpec{
-		Prompt:      "fix",
-		Workdir:     "/tmp",
-		Permissions: fleet.PermissionWorkspaceWrite,
+		Prompt:       "fix",
+		Workdir:      "/tmp",
+		Permissions:  fleet.PermissionWorkspaceWrite,
+		TrustProject: true,
 	})
-	if ww.InteractiveStdin || !slices.Contains(ww.Args, "approvals_reviewer=auto_review") {
+	if ww.InteractiveStdin || !slices.Contains(ww.Args, "approvals_reviewer=auto_review") || !slices.Contains(ww.Args, "--trust") {
 		t.Fatalf("unexpected codex ww cmd: %+v", ww)
+	}
+	if slices.Contains(ro.Args, "--trust") {
+		t.Fatalf("unexpected --trust without TrustProject: %v", ro.Args)
 	}
 	if _, ok := ad.FormatApprovalResponse(ApprovalRequest{RequestID: "1"}, ApprovalDecision{Allow: true}); ok {
 		t.Fatalf("codex should not advertise interactive approval response")
@@ -141,4 +147,62 @@ func TestAgyAndScriptAdapters(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(resp), "FLEET_APPROVAL_RESPONSE=")), &decoded); err != nil || decoded["decision"] != "deny" {
 		t.Fatalf("invalid script approval JSON: %v %+v", err, decoded)
 	}
+}
+
+func TestCodexWorktreeInheritsTrust(t *testing.T) {
+	dir := t.TempDir()
+	primary := filepath.Join(dir, "gs")
+	lane := filepath.Join(primary, ".claude", "worktrees", "lane-1")
+	trustedLane := filepath.Join(primary, ".claude", "worktrees", "lane-trusted")
+	untrustedLane := filepath.Join(primary, ".claude", "worktrees", "lane-untrusted")
+	otherRepo := filepath.Join(dir, "other")
+	otherLane := filepath.Join(otherRepo, ".claude", "worktrees", "lane-2")
+	for _, p := range []string{lane, trustedLane, untrustedLane, otherLane} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	codexHome := filepath.Join(dir, "codex-home")
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(codexHome, "config.toml")
+	cfgBody := "[projects." + quoteTOML(primary) + "]\ntrust_level = \"trusted\"\n\n" +
+		"[projects." + quoteTOML(trustedLane) + "]\ntrust_level = \"trusted\"\n\n" +
+		"[projects." + quoteTOML(untrustedLane) + "]\ntrust_level = \"untrusted\"\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("CODEX_HOME", codexHome)
+	if got := CodexConfigPath(); got != cfgPath {
+		t.Fatalf("CodexConfigPath() = %q, want %q", got, cfgPath)
+	}
+	if !CodexWorktreeInheritsTrust(lane, primary) {
+		t.Fatalf("expected linked worktree of trusted primary repo to inherit trust")
+	}
+	if CodexWorktreeInheritsTrust(primary, primary) {
+		t.Fatalf("expected primary repo itself not to need --trust inheritance")
+	}
+	if CodexWorktreeInheritsTrust(trustedLane, primary) {
+		t.Fatalf("expected already-trusted worktree not to re-pass --trust")
+	}
+	if CodexWorktreeInheritsTrust(untrustedLane, primary) {
+		t.Fatalf("expected explicitly untrusted worktree never to inherit trust")
+	}
+	if CodexWorktreeInheritsTrust(otherLane, otherRepo) {
+		t.Fatalf("expected worktree of untrusted repo not to inherit trust")
+	}
+	if codexWorktreeInheritsTrustFromFile(filepath.Join(dir, "missing.toml"), lane, primary) {
+		t.Fatalf("expected missing config file to return false")
+	}
+	if codexWorktreeInheritsTrustFromFile(cfgPath, "", primary) {
+		t.Fatalf("expected empty workdir to return false")
+	}
+}
+
+func quoteTOML(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

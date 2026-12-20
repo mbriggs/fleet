@@ -491,6 +491,9 @@ func (d *Daemon) runHarnessAndFinalize(
 	ctrl *SessionController,
 ) (fleet.SessionStatus, error) {
 	ctx := context.Background()
+	if snap.Harness == fleet.HarnessCodex && lease != nil && lease.PrimaryRepo != nil && !spec.TrustProject {
+		spec.TrustProject = harness.CodexWorktreeInheritsTrust(lease.Workdir, *lease.PrimaryRepo)
+	}
 	adapter := harness.For(snap.Harness)
 	cmdSpec := adapter.BuildHeadless(spec)
 	env, err := d.buildSessionEnv(ctrl.Context(), sessionID, agentID, token, snap, lease, cfg)
