@@ -19,7 +19,7 @@ func newThreadCmd(client *ipc.Client) *cobra.Command {
 		Short:   "List, inspect, start, reply to, and resolve threads",
 	}
 	cmd.AddCommand(
-		newThreadListCmd(client),
+		newReviewCmd(client), newThreadListCmd(client),
 		newThreadShowCmd(client),
 		newThreadStartCmd(client),
 		newThreadReplyCmd(client),
@@ -31,7 +31,7 @@ func newThreadCmd(client *ipc.Client) *cobra.Command {
 
 func newThreadListCmd(client *ipc.Client) *cobra.Command {
 	var agent, disposition string
-	var includeAll, asJSON bool
+	var includeAll, asJSON, needsReview bool
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "list",
@@ -44,6 +44,9 @@ func newThreadListCmd(client *ipc.Client) *cobra.Command {
 			}
 			if strings.TrimSpace(disposition) != "" {
 				q.Set("disposition", strings.TrimSpace(disposition))
+			}
+			if needsReview {
+				q.Set("needs_review", "true")
 			}
 			if includeAll {
 				q.Set("include_closed", "true")
@@ -74,6 +77,7 @@ func newThreadListCmd(client *ipc.Client) *cobra.Command {
 	}
 	bindAgentAndJobFlag(cmd, &agent, "Filter by owning agent")
 	cmd.Flags().StringVar(&disposition, "disposition", "", "Filter by disposition (open|blocked|delivered|verified|dismissed)")
+	cmd.Flags().BoolVar(&needsReview, "needs-review", false, "Only changed threads awaiting Ops review")
 	cmd.Flags().BoolVar(&includeAll, "all", false, "Include verified and dismissed threads")
 	cmd.Flags().IntVar(&limit, "limit", 100, "Maximum threads to list")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")

@@ -15,7 +15,9 @@ import (
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
-func mountRoutineRoutes(mux *http.ServeMux, h handlers) {
+func mountRoutineRoutes(mux interface {
+	HandleFunc(string, func(http.ResponseWriter, *http.Request))
+}, h handlers) {
 	mux.HandleFunc("GET /api/agents/{name}/routines", h.apiListRoutines)
 	mux.HandleFunc("POST /api/agents/{name}/routines", h.apiCreateRoutine)
 	mux.HandleFunc("DELETE /api/agents/{name}/routines/{routine}", h.apiDeleteRoutine)
@@ -52,10 +54,14 @@ func operatorAPIMux(d *daemon.Daemon) *http.ServeMux {
 	mux.HandleFunc("PUT /api/agents/{name}/source", h.apiPutAgentSource)
 	mountRoutineRoutes(mux, h)
 
+	mux.HandleFunc("POST /api/threads/{ref}/review", h.apiReview)
+	mux.HandleFunc("GET /api/ops", h.apiOps)
 	mux.HandleFunc("GET /api/threads", h.apiListThreads)
 	mux.HandleFunc("POST /api/threads", h.apiStartThread)
 	mux.HandleFunc("GET /api/threads/{ref}", h.apiGetThread)
 	mux.HandleFunc("POST /api/threads/{ref}/replies", h.apiReplyThread)
+	mux.HandleFunc("POST /api/ops/{id}/correct", h.apiCorrect)
+	mux.HandleFunc("POST /api/ops/{id}/accept", h.apiAccept)
 	mux.HandleFunc("POST /api/threads/{ref}/resolve", h.apiResolveThread)
 
 	mux.HandleFunc("GET /api/work", h.apiWork)
@@ -89,9 +95,9 @@ func operatorAPIMux(d *daemon.Daemon) *http.ServeMux {
 	return mux
 }
 
-func agentAPIMux(d *daemon.Daemon) *http.ServeMux {
+func agentAPIMux(d *daemon.Daemon) http.Handler {
 	h := handlers{d: d}
-	mux := http.NewServeMux()
+	mux := agentRoutes{http.NewServeMux(), d}
 	mux.HandleFunc("GET /api/health", h.apiHealth)
 	mux.HandleFunc("GET /api/doctor", h.apiDoctor)
 	mux.HandleFunc("GET /api/agents", h.apiListAgents)
@@ -102,6 +108,8 @@ func agentAPIMux(d *daemon.Daemon) *http.ServeMux {
 	mux.HandleFunc("POST /api/agents/{name}/unpause", h.apiUnpauseAgent)
 	mountRoutineRoutes(mux, h)
 
+	mux.HandleFunc("POST /api/threads/{ref}/review", h.apiReview)
+	mux.HandleFunc("GET /api/ops", h.apiOps)
 	mux.HandleFunc("GET /api/threads", h.apiListThreads)
 	mux.HandleFunc("POST /api/threads", h.apiStartThread)
 	mux.HandleFunc("GET /api/threads/{ref}", h.apiGetThread)

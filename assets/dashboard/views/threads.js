@@ -5,6 +5,7 @@ import {
   $, enc, esc, fmtCost, fmtDur, fmtWhen, plural, preserveFocus, relTime,
   shortId, showToast, state,
 } from '../state.js';
+import { reviewLine, wireOps, threadHistory } from './ops.js';
 import { resolveItem } from './activity.js';
 import { openRawModal } from './panels.js';
 import { agentGlyph, gateHtml, wireGates } from './roster.js';
@@ -41,17 +42,23 @@ function previewText(raw) {
     .slice(0, 360);
 }
 
+function needsOpsDecision(t) {
+  const a = t.review;
+  return a && (a.action === 'escalate' || a.action === 'recommend-dismiss' || a.result === 'unconfirmed' || a.result.startsWith('failed'));
+}
+
 function matchesThreadFilter(t, filter) {
   if (filter === 'all') return true;
   if (filter === 'open') return !CLOSED.has(t.disposition);
-  if (filter === 'needs') return Boolean(t.needs_you);
+  if (filter === 'reviewed') return Boolean(t.review);
+  if (filter === 'needs') return Boolean(t.needs_you || needsOpsDecision(t));
   if (filter === 'blocked') return t.disposition === 'blocked' || Boolean(t.last_failed);
   if (filter === 'delivered') return t.disposition === 'delivered';
   return true;
 }
 
 function threadSortRank(t) {
-  if (t.needs_you) return 0;
+  if (t.needs_you || needsOpsDecision(t)) return 0;
   if (t.disposition === 'blocked' || t.last_failed) return 1;
   if (t.working) return 2;
   if (t.disposition === 'delivered') return 3;
@@ -79,7 +86,7 @@ function visibleThreads() {
 }
 
 function threadsAnnouncement() {
-  const pending = (state.pending || []).length;
+  const pending = (state.pending || []).length + state.threads.filter(needsOpsDecision).length;
   const open = (state.threads || []).filter((t) => !CLOSED.has(t.disposition));
   const working = open.filter((t) => t.working).length;
   const blocked = open.filter((t) => t.disposition === 'blocked' || t.last_failed).length;
@@ -317,7 +324,7 @@ function renderThreadRow(t) {
         ${statusHtml ? `<span class="thread-badges">${statusHtml}</span>` : ''}
         <span class="cell-sub">${esc(t.agent_id)} · ${t.post_count} ${plural(t.post_count, 'post', 'posts')} · ${esc(relTime(t.updated_at))}</span>
       </span>
-    </a>`;
+    </a>${reviewLine(t)}`;
 }
 
 function groupThreads(list) {
@@ -327,12 +334,20 @@ function groupThreads(list) {
   const attention = [];
   const conversations = [];
   const monitorFindings = [];
+  const dismiss = [];
+  const watching = [];
   const resolved = [];
 
   for (const t of list) {
     if (CLOSED.has(t.disposition)) {
       resolved.push(t);
-    } else if (t.needs_you || t.working || t.disposition === 'blocked' || t.last_failed) {
+    } else if (t.needs_you || t.last_failed || t.review?.action === 'escalate' || t.review?.result.startsWith('failed') || t.review?.result === 'unconfirmed') {
+      attention.push(t);
+    } else if (t.review?.action === 'recommend-dismiss') {
+      dismiss.push(t);
+    } else if (t.review) {
+      watching.push(t);
+    } else if (t.working || t.disposition === 'blocked') {
       attention.push(t);
     } else if (t.opened_by_kind === 'monitor') {
       monitorFindings.push(t);
@@ -343,12 +358,14 @@ function groupThreads(list) {
 
   const groups = [
     { label: 'Needs attention', items: attention },
+    { label: 'Recommended dismissals', items: dismiss },
     { label: 'Conversations', items: conversations },
     { label: 'Monitor findings', items: monitorFindings },
+    { label: 'Watching and delegated', items: watching, quiet: true },
     { label: 'Resolved', items: resolved },
   ].filter((g) => g.items.length > 0);
 
-  if (groups.length <= 1) return [{ label: '', items: list }];
+  if (groups.length <= 1 && !list.some((t) => t.review)) return [{ label: '', items: list }];
   return groups;
 }
 
@@ -388,12 +405,14 @@ export function renderThreadsView() {
   const groups = groupThreads(list);
   const groupsHtml = groups.map((g) => `
     <div class="thread-group">
-      ${g.label ? `<div class="thread-group-head"><span>${esc(g.label)}</span><span class="thread-group-count">${g.items.length}</span></div>` : ''}
+      ${g.quiet ? `<details ${wrap.querySelector('details')?.open ? 'open' : ''}><summary>${g.label} · ${g.items.length}</summary>` : ''}
+      ${g.label && !g.quiet ? `<div class="thread-group-head"><span>${esc(g.label)}</span><span class="thread-group-count">${g.items.length}</span></div>` : ''}
       <div class="threads-list" aria-label="${esc(g.label || 'Threads')}">
         ${g.items.map(renderThreadRow).join('')}
-      </div>
+      </div>${g.quiet ? '</details>' : ''}
     </div>`).join('');
 
+  wireOps(wrap, list.map((t) => t.review));
   wrap.innerHTML = `
     ${groupsHtml}
     <div class="board-end">
@@ -418,6 +437,7 @@ export async function refreshThreads() {
 export async function openThread(ref) {
   state.threadRef = ref;
   state.threadDetail = null;
+  $('threadOps').replaceChildren();
   state.threadOpenTraces.clear();
   const crumb = $('crumbAgent');
   if (crumb) {
@@ -434,6 +454,7 @@ export async function refreshActiveThread() {
     const detail = await api(`/api/threads/${enc(state.threadRef)}`);
     if (token !== state.threadLoadToken) return;
     state.threadDetail = detail;
+    threadHistory(detail.thread.id);
     const crumb = $('crumbAgent');
     if (crumb) {
       crumb.textContent = displayThreadTitle(detail.thread);

@@ -26,10 +26,11 @@ type StartThreadReq struct {
 
 // ReplyThreadReq appends an operator reply to an existing thread and dispatches or queues its next turn.
 type ReplyThreadReq struct {
-	Ref          string
-	Body         string
-	Mode         *fleet.HandoffMode
-	ReplyChannel *string
+	ExpectedRevision int64
+	Ref              string
+	Body             string
+	Mode             *fleet.HandoffMode
+	ReplyChannel     *string
 }
 
 // ThreadDetail bundles a thread summary with its chronological posts, linked sessions, artifacts, and open gates.
@@ -107,7 +108,7 @@ func (d *Daemon) ReplyThread(ctx context.Context, caller fleet.Caller, req Reply
 		return fleet.ThreadPost{}, fleet.SessionRecord{}, err
 	}
 
-	return d.replyThreadLocked(ctx, caller, agent, thread, body, req.Mode, req.ReplyChannel)
+	return d.replyThreadLocked(ctx, caller, agent, thread, body, req.Mode, req.ReplyChannel, req.ExpectedRevision)
 }
 
 func (d *Daemon) replyThreadLocked(
@@ -118,6 +119,7 @@ func (d *Daemon) replyThreadLocked(
 	body string,
 	mode *fleet.HandoffMode,
 	replyChannel *string,
+	expected int64,
 ) (fleet.ThreadPost, fleet.SessionRecord, error) {
 	unlock := d.reg.lockThreadDispatch(thread.ID)
 	defer unlock()
@@ -137,12 +139,13 @@ func (d *Daemon) replyThreadLocked(
 		nextDisp = &open
 	}
 	_, post, err := d.db.AppendThreadPost(ctx, store.NewThreadPost{
-		ThreadID:    thread.ID,
-		AuthorKind:  authorKind,
-		AuthorID:    authorID,
-		Kind:        fleet.PostMessage,
-		Disposition: nextDisp,
-		Body:        body,
+		ThreadID:         thread.ID,
+		ExpectedRevision: expected,
+		AuthorKind:       authorKind,
+		AuthorID:         authorID,
+		Kind:             fleet.PostMessage,
+		Disposition:      nextDisp,
+		Body:             body,
 	})
 	if err != nil {
 		return fleet.ThreadPost{}, fleet.SessionRecord{}, err
@@ -154,7 +157,7 @@ func (d *Daemon) replyThreadLocked(
 		return post, fleet.SessionRecord{}, err
 	}
 	if active != nil {
-		if _, err := d.db.EnqueueThreadPendingMessage(ctx, agent.Meta.Name, thread.ID, body, replyChannel); err != nil {
+		if _, err := d.db.EnqueueThreadPendingMessage(ctx, agent.Meta.Name, thread.ID, body, replyChannel, mode); err != nil {
 			return post, fleet.SessionRecord{}, err
 		}
 		return post, *active, nil
@@ -167,6 +170,7 @@ func (d *Daemon) replyThreadLocked(
 		return post, fleet.SessionRecord{}, err
 	}
 	if len(pending) > 0 {
+		mode = pendingMode(pending, mode)
 		turnText, turnChannel = coalescePendingMessages(pending, &turnText, turnChannel)
 	}
 	sess, err := d.dispatchThreadTurn(ctx, agent, thread.ID, turnText, mode, turnChannel)
@@ -369,9 +373,10 @@ func (d *Daemon) drainThreadPendingMessages(threadID fleet.ThreadID) {
 	if text == "" {
 		return
 	}
-	if _, err := d.dispatchThreadTurn(ctx, agent, threadID, text, nil, replyChan); err != nil {
+	mode := pendingMode(pending, nil)
+	if _, err := d.dispatchThreadTurn(ctx, agent, threadID, text, mode, replyChan); err != nil {
 		slog.Warn("failed dispatching coalesced thread messages; re-enqueueing", "thread", threadID, "error", err)
-		_, _ = d.db.EnqueueThreadPendingMessage(context.Background(), thread.AgentID, threadID, text, replyChan)
+		_, _ = d.db.EnqueueThreadPendingMessage(context.Background(), thread.AgentID, threadID, text, replyChan, mode)
 	}
 }
 

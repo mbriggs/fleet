@@ -330,6 +330,12 @@ func buildBaseRuntimeContext(agentID fleet.AgentID, snap fleet.ExecutionSnapshot
 	b.WriteString("Use fleet schedule add <agent>[:<routine>] --at +30m for an authorized one-shot follow-up.\n")
 	b.WriteString("Write Telegram messages like a teammate. Answer directly, say what you checked or did and what happens next. Skip headings, status labels and raw errors. Only promise scheduled follow-up. Where alerts are authorized, use fleet notify for actionable changes. For urgent warnings send impact, urgency and next action immediately. Keep diagnostics local. If refused, record the unsent warning locally and finish without waiting. Never use fleet ask for warnings.\n")
 	b.WriteString("Use fleet ask for a decision that must precede action. If it prints PARKED (exit 75), stop immediately.\n")
+	if slices.Contains(snap.Capabilities, fleet.CapDispatchAgents) {
+		b.WriteString("For Ops dispatches, schedule changes, pauses, memory writes, metrics and artifacts supply --why '<reason and supporting evidence>' on each fleet command. Review decisions use their own reasoning argument. Use fleet ops log --json to inspect past decisions and corrections.\n")
+	}
+	if snap.ReviewOnly {
+		return b.String() + "Only review changed work. Use fleet thread review for decisions and fleet report outcome to finish."
+	}
 	if snap.RoutineID != nil {
 		fmt.Fprintf(&b, "\nRoutine %s. Check fleet work --json for unresolved items and last healthy times. Reuse each key across runs.\n", *snap.RoutineID)
 		b.WriteString("fleet report work <key> <finding|ready|in_progress|blocked|review|delivered|verified|dismissed> '<evidence and next action>'. Use a separate key per blocker. Only verified or dismissed closes work.\n")

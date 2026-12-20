@@ -1,3 +1,4 @@
+import { loadOps } from './views/ops.js';
 import { refreshActivity } from './views/activity.js';
 import {
   state, memState, reducedMotion, $, enc, esc, shortId, fmtSecs,
@@ -38,6 +39,8 @@ document.addEventListener('pointerenter', (event) => {
 
 // ---------- Routing ----------
 export function showView(view) {
+  $('view-ops').classList.toggle('active', view === 'ops');
+  $('navOps').classList.toggle('current', view === 'ops');
   $('directory').hidePopover();
   $('activityDialog').close();
   state.view = view;
@@ -49,7 +52,7 @@ export function showView(view) {
   $('crumbThreads').classList.toggle('current', view === 'threads');
   $('crumbAgents').classList.toggle('current', view === 'roster');
   $('navMemory').classList.toggle('current', view === 'memory');
-  $('btnNewAgentTop').classList.toggle('hidden', view === 'roster' || view === 'threads' || view === 'thread');
+  $('btnNewAgentTop').classList.toggle('hidden', view === 'roster' || view === 'threads' || view === 'thread' || view === 'ops');
   document.querySelector('.directory-toggle')?.classList.toggle('hidden', view === 'threads' || view === 'thread');
   const showDetailCrumb = view === 'agent' || view === 'thread';
   $('crumbSep').classList.toggle('hidden', !showDetailCrumb);
@@ -68,6 +71,7 @@ export function parseHash() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(safeDecode);
   if (parts[0] === 'threads' && parts[1]) return { view: 'thread', ref: parts[1] };
   if (parts[0] === 'threads') return { view: 'threads' };
+  if (parts[0] === 'ops') return { view: 'ops' };
   if (parts[0] === 'monitors') return { view: 'roster' };
   if (parts[0] === 'agents' && parts[1] && parts[2] === 'routines') {
     return { view: 'agent', name: parts[1], panel: 'details', routine: parts[3] || '' };
@@ -93,6 +97,13 @@ export async function applyRoute() {
   lastAppliedHash = location.hash;
   $('avatarDialog').close();
   const r = parseHash();
+  if (r.view === 'ops') {
+    state.agentName = null;
+    state.threadRef = null;
+    showView('ops');
+    await loadOps();
+    return;
+  }
   if (r.view === 'thread') {
     state.agentName = null;
     showView('thread');
