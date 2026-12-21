@@ -43,6 +43,7 @@ type Daemon struct {
 	delivering sync.Map    // typed outbox row IDs currently being sent
 	reg        *sessionRegistry
 	telemetry  *daemonTelemetry
+	opsClock   opsCheckClock
 
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc

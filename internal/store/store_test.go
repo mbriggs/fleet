@@ -615,3 +615,35 @@ func FuzzSanitizeFTSQuery(f *testing.F) {
 		}
 	})
 }
+
+func TestOpsChecksMigrateAndPersist(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	db, err := OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.Exec("DROP TABLE ops_checks; PRAGMA user_version = 10"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = OpenDB(path); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	now := fleet.Now()
+	want := fleet.OpsCheck{Key: "empty-reviews", Detail: "nothing decided", OpenedAt: now}
+	if err := db.SaveOpsCheck(t.Context(), want); err != nil {
+		t.Fatal(err)
+	}
+	want.OpsToldAt = &now
+	if err := db.SaveOpsCheck(t.Context(), want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.OpsChecks(t.Context())
+	if err != nil || len(got) != 1 || got[0].Key != want.Key || got[0].OpsToldAt == nil || got[0].OperatorToldAt != nil {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}

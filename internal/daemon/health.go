@@ -36,6 +36,7 @@ type HealthSummary struct {
 	Telegram            fleet.TelegramHealthState
 	Scheduler           fleet.SchedulerHealth
 	OpsWatchdog         *fleet.OpsWatchdogState
+	OpsChecks           []fleet.OpsCheck
 }
 
 type daemonTelemetry struct {
@@ -156,6 +157,13 @@ func (d *Daemon) HealthSummary(ctx context.Context, caller fleet.Caller) (Health
 	if err != nil {
 		return HealthSummary{}, err
 	}
+	// Checks quote thread titles, which not every agent may read.
+	var checks []fleet.OpsCheck
+	if caller.RequireDispatch() == nil {
+		if checks, err = d.db.OpsChecks(ctx); err != nil {
+			return HealthSummary{}, err
+		}
+	}
 	snap := d.snapshotTelemetry()
 	uptimeSecs := uint64(max(int64(time.Since(snap.startedAt.Time).Seconds()), 0))
 	return HealthSummary{
@@ -171,6 +179,7 @@ func (d *Daemon) HealthSummary(ctx context.Context, caller fleet.Caller) (Health
 		Telegram:            snap.telegram,
 		Scheduler:           snap.scheduler,
 		OpsWatchdog:         counts.WatchdogState,
+		OpsChecks:           checks,
 	}, nil
 }
 

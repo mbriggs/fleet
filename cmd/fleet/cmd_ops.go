@@ -85,6 +85,9 @@ func newStatusCmd(client *ipc.Client) *cobra.Command {
 				}
 				fmt.Printf("  watchdog:   ALERT #%d (%s)\n", h.OpsWatchdog.ConsecutiveAlerts, reason)
 			}
+			for _, c := range h.OpsChecks {
+				fmt.Printf("  ops check:  %s\n", c.Detail)
+			}
 			return nil
 		},
 	}

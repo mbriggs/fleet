@@ -28,6 +28,7 @@ type HealthResponse struct {
 	Telegram            fleet.TelegramHealthState `json:"telegram"`
 	Scheduler           fleet.SchedulerHealth     `json:"scheduler"`
 	OpsWatchdog         *fleet.OpsWatchdogState   `json:"ops_watchdog"`
+	OpsChecks           []fleet.OpsCheck          `json:"ops_checks"`
 }
 
 type AuthNonceResponse struct {

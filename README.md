@@ -125,6 +125,20 @@ Open **Ops** to filter by workspace, action, UTC day or corrected decisions. Eac
 
 **Upgrade note.** Schema 10 adds the action log and queued handoff modes. Update existing coordinator scripts to include `--why 'reason and evidence'` on Fleet mutations, including dispatch, schedule changes, memory writes, metrics and artifacts. Reviews supply their own reason. Notifications, questions and reports can use their message or detail as the rationale. Operator CLI calls and ordinary workspace agents keep their existing syntax. Fleet records intent before an accepted coordinator mutation and appends the API result. An unconfirmed result means no receipt was recorded. Check the affected resource before retrying. Urgent notifications still proceed if recording fails. The log covers Fleet API actions, not arbitrary shell commands.
 
+#### Checks on Ops
+
+Every minute the daemon checks that Ops is keeping up, without using a model:
+
+| Problem | Opens after | Setting in `[watchdog]` |
+| --- | --- | --- |
+| A thread is waiting for a review | 2 hours | `thread_wait_secs = 7200` |
+| Reviews in a row decide nothing while threads wait | 3 runs | `empty_reviews = 3` |
+| A scheduled Ops routine fails or misses its schedule | 1 hour | |
+
+Fleet posts new problems to the Ops inbox first. If the condition is still true an hour later (`ops_deadline_secs = 3600`), Fleet alerts you itself, once per problem. The last two problems can mean Ops is broken, so they reach you after 15 minutes (`ops_broken_deadline_secs = 900`). A check clears when the condition does, whatever Ops reports. The check on empty reviews stays open until a scheduled review records a decision. If Ops clears the threads by hand and it happens again, you hear at once.
+
+Waking the computer or restarting Fleet restarts the deadlines. Pausing Ops, or setting `enabled = false`, turns the checks off. Setting `thread_wait_secs` or `empty_reviews` to 0 turns off that check. If only the review routine is paused, waiting threads still count. `fleet status` lists open checks.
+
 ### Track work with Threads and Monitors
 
 Fleet splits unattended automation into two views:

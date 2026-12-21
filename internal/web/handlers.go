@@ -202,6 +202,7 @@ func (h handlers) apiHealth(w http.ResponseWriter, r *http.Request) {
 		Telegram:            summary.Telegram,
 		Scheduler:           summary.Scheduler,
 		OpsWatchdog:         summary.OpsWatchdog,
+		OpsChecks:           summary.OpsChecks,
 	})
 }
 
