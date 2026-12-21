@@ -1,5 +1,5 @@
 import {
-  state, reducedMotion, $, enc, esc, shortId, plural, fmtClock, fmtDay, fmtSecs,
+  state, reducedMotion, $, enc, esc, shortId, plural, fmtClock, fmtDay, isToday, fmtSecs,
   fmtTokens, shortPath, copyText, clearAllDirtyEdits,
   showToast, preserveFocus, wireTwoStep,
 } from '../state.js';
@@ -28,6 +28,15 @@ export function updateComposerHint() {
     ? `${modeDesc} · starts a new handoff`
     : routing;
 }
+
+$('directory').addEventListener('beforetoggle', (event) => {
+  if (event.newState !== 'open') return;
+  const { left, bottom } = $('agentName').getBoundingClientRect();
+  const menu = $('directory');
+  menu.style.left = `${Math.min(left, innerWidth - Math.min(320, innerWidth * .9) - 8)}px`;
+  menu.style.top = `${bottom + 6}px`;
+  menu.style.maxHeight = `calc(100dvh - ${bottom + 16}px)`;
+});
 
 export function renderAgentHead() {
   const a = state.detail?.agent;
@@ -59,7 +68,7 @@ export function renderAgentHead() {
   const sessions = state.detail.sessions || [];
   const first = sessions[sessions.length - 1];
   $('convMeta').textContent = sessions.length
-    ? `${sessions.length} ${plural(sessions.length, 'session', 'sessions')} since ${fmtDay(first.created_at).toLowerCase()}`
+    ? `${sessions.length} ${plural(sessions.length, 'session', 'sessions')} ${isToday(first.created_at) ? 'today' : `since ${fmtDay(first.created_at)}`}`
     : 'No sessions yet';
 }
 
@@ -132,7 +141,39 @@ export function toolInnerHtml(e, p, result) {
   </details>`;
 }
 
-export function renderSession(s, idx, sessions, agentName, liveMeta) {
+function updateRow(n, standalone = false) {
+  const day = standalone && !isToday(n.created_at) ? ` · ${esc(fmtDay(n.created_at))}` : '';
+  return rowHtml('row msg from-agent', fmtClock(n.created_at), 'node-agent', `
+    <div class="msg-body"><div class="speaker">Update${day}</div><div class="bubble">${renderMarkdown(n.body)}</div></div>`);
+}
+
+// The API transports agent-wide updates on the newest session, even across days.
+function timeline(sessions, liveMeta) {
+  const updates = sessions.flatMap(s => s.notifications || []).filter(n => !n.session_id)
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  const rows = [];
+  let next = 0;
+  for (const [i, s] of sessions.entries()) {
+    const run = s.session;
+    const start = Date.parse(run.started_at || run.created_at);
+    while (next < updates.length && Date.parse(updates[next].created_at) < start) {
+      rows.push(updateRow(updates[next++], true));
+    }
+    const notifications = (s.notifications || []).filter(n => n.session_id);
+    const following = sessions[i + 1]?.session;
+    const end = run.finished_at ? Date.parse(run.finished_at) : Infinity;
+    const until = following ? Math.min(end, Date.parse(following.started_at || following.created_at)) : end;
+    while (next < updates.length && Date.parse(updates[next].created_at) < until) {
+      notifications.push(updates[next++]);
+    }
+    rows.push(renderSession({ ...s, notifications }, i, sessions, liveMeta));
+  }
+  for (; next < updates.length; next++) rows.push(updateRow(updates[next], true));
+  return rows.join('');
+}
+
+function renderSession(s, idx, sessions, liveMeta) {
+  const agentName = state.detail?.agent?.name || 'Agent';
   const run = s.session;
   const live = ['running', 'queued', 'preparing', 'parking', 'finalizing'].includes(run.status);
   const parallelIdx = live && liveMeta.total > 1 ? liveMeta.order.indexOf(run.id) + 1 : 0;
@@ -151,7 +192,7 @@ export function renderSession(s, idx, sessions, agentName, liveMeta) {
   for (const e of events) items.push({ at: e.created_at, seq: e.seq, ev: e });
   for (const m of (s.questions || [])) items.push({ at: m.created_at, seq: 1e9, msg: m });
   for (const n of (s.notifications || [])) items.push({ at: n.created_at, seq: 1e9 + 1, msg: { ...n, kind: 'notify' } });
-  items.sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : x.seq - y.seq));
+  items.sort((x, y) => Date.parse(x.at) - Date.parse(y.at) || x.seq - y.seq);
 
   const out = [];
   const reason = sessionReason(run, briefing, idx === 0 && (state.detail?.sessions?.length || sessions.length) === 1);
@@ -225,8 +266,7 @@ export function renderSession(s, idx, sessions, agentName, liveMeta) {
           <div class="msg-body"><div class="speaker">Asked you</div><div class="bubble">${renderMarkdown(m.body)}</div>
           ${(m.options || []).length ? `<div class="ask-options">${m.options.map((o) => `<span class="ask-chip${o === m.answer ? ' is-picked' : ''}">${esc(o)}</span>`).join('')}</div>` : ''}</div>`));
       } else {
-        out.push(rowHtml('row msg from-agent', fmtClock(m.created_at), 'node-agent', `
-          <div class="msg-body"><div class="speaker">Update</div><div class="bubble">${renderMarkdown(m.body)}</div></div>`));
+        out.push(updateRow(m));
       }
       continue;
     }
@@ -344,6 +384,20 @@ export function renderSession(s, idx, sessions, agentName, liveMeta) {
     out.push(rowHtml('stop', fmtClock(finished), 'node-end', `<div class="stop-body"><div class="stop-title muted">Skipped</div><div class="stop-detail">${esc(run.summary || '')}</div></div>`));
   }
 
+  const quiet = run.status === 'skipped' && !run.outcome && !s.questions?.length && !s.notifications.length
+    && events.every(e => ['briefing', 'workspace', 'pre_check', 'post_check'].includes(e.kind));
+  if (quiet) {
+    const open = $(`session-${run.id}`)?.querySelector('details.skip')?.open;
+    const label = run.routine_id || reason.title;
+    return `<section class="session" data-run-id="${esc(run.id)}" id="session-${esc(run.id)}">
+      <details class="skip"${open ? ' open' : ''}>
+        <summary><span class="t">${esc(fmtClock(started))}</span><span class="track"><span class="node node-tool"></span></span>
+          <span class="skip-text"><strong>${esc(label)}</strong> · Skipped${run.summary ? ` · ${esc(run.summary)}` : ''}${isToday(started) ? '' : ` · ${esc(fmtDay(started))}`}</span>
+        </summary>
+        ${out.join('')}
+      </details>
+    </section>`;
+  }
   return `<section class="session${live ? ' is-live' : ''}${parallelIdx ? ' is-parallel' : ''}" data-run-id="${esc(run.id)}" id="session-${esc(run.id)}">${out.join('')}</section>`;
 }
 
@@ -380,7 +434,7 @@ export function renderConversation({ stickToBottom } = {}) {
     if (total > sessions.length) {
       html += `<div class="conv-earlier"><button class="btn btn-subtle btn-sm" type="button" id="btnEarlier">Show ${Math.min(30, total - sessions.length)} earlier ${plural(total - sessions.length, 'session', 'sessions')}</button></div>`;
     }
-    html += sessions.map((s, i) => renderSession(s, i, sessions, a?.name || 'Agent', liveMeta)).join('');
+    html += timeline(sessions, liveMeta);
     html += state.sending.map((m) => rowHtml('row msg from-you is-sending', fmtClock(new Date(m.at).toISOString()), 'node-you',
       `<div class="msg-body"><div class="speaker">You · sending</div><div class="bubble">${esc(m.text)}</div></div>`)).join('');
   }

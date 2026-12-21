@@ -17,7 +17,7 @@ test('questions and Ops reviews remain separately reachable on phones', async ({
   await expect(page.locator('#boardAnnounce')).toContainText(counts);
   for (const width of [320, 360, 430, 721, 800, 1151, 390]) {
     await page.setViewportSize({ width, height: 844 });
-    for (const selector of ['#navMemory', '.directory-toggle', '#reviewAlert', '#crumbAlert']) {
+    for (const selector of ['#navMemory', '#navOps', '#reviewAlert', '#crumbAlert']) {
       await page.locator(selector).click({ trial: true, timeout: 2000 });
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth), `width ${width}`).toBe(width);

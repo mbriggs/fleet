@@ -67,8 +67,10 @@ test.describe('Agent details', () => {
     });
     await openAgent(page, fleet, 'scratch', 'details');
     await expect(page.locator('#sidePanel')).toContainText('Pull request');
-    await page.getByRole('button', { name: 'Remove workspace' }).click();
-    await page.getByRole('button', { name: 'Confirm remove?' }).click();
+    await page.getByRole('button', { name: 'Delete agent' }).click();
+    const dialog = page.locator('#deleteAgent');
+    await dialog.getByRole('textbox').fill('scratch');
+    await dialog.getByRole('button', { name: 'Delete agent' }).click();
     await expect(page.locator('#view-roster')).toHaveClass(/active/);
     await expect(agentRow(page, 'scratch')).toHaveCount(0);
   });

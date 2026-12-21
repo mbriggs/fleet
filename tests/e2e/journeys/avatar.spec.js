@@ -37,6 +37,7 @@ test('an image follows its agent through a reload, decision, menu and reset', as
   await expect(agentRow(page, 'triage').locator('.plate img')).toHaveJSProperty('naturalHeight', 160);
   await expect(page.locator('#gateStack img.agent-image')).toBeVisible();
   await expect(agentRow(page, 'ops').locator('.plate img')).toHaveCount(0);
+  await agentRow(page, 'ops').click();
   await page.locator('.directory-toggle').click();
   await page.locator('#agentIndex a:has(img)').click();
   await page.locator('#agentPlate').click();

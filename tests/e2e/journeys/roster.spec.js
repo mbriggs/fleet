@@ -148,7 +148,7 @@ test.describe('Agent roster', () => {
   });
 });
 
-test('status filters keep pending decisions and the conversation index available', async ({ page, fleet }) => {
+test('status filters keep pending decisions visible', async ({ page, fleet }) => {
   await fleet.runToEnd('infra-check');
   await fleet.runToEnd('triage', ['parked']);
   const filters = page.getByRole('group', { name: 'Filter by status' });
@@ -159,12 +159,7 @@ test('status filters keep pending decisions and the conversation index available
   await filters.getByRole('button', { name: 'Working' }).click();
   await expect(page.getByText('No matching agents')).toBeVisible();
   await expect(page.locator('#gateStack .gate-item')).toBeVisible();
-  await page.getByRole('button', { name: 'Conversations' }).click();
-  const index = page.getByRole('navigation', { name: 'Conversations' });
-  await index.getByRole('link', { name: /perf-check/ }).click();
-  await expect(page.locator('#agentName')).toHaveText('perf-check');
-  await page.getByRole('button', { name: 'Conversations' }).click();
-  await expect(index.locator('[aria-current]')).toContainText('perf-check');
+  await expect(page.locator('.directory-toggle')).toBeHidden();
 });
 
 test('a session on the shared time axis opens its conversation at the right run', async ({ page, fleet }) => {
@@ -207,8 +202,10 @@ test('the time window clips old sessions and keeps overlapping work visible', as
     const bounds = await marks.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
     for (let i = 1; i < bounds.length; i++) expect(bounds[i].top).toBeGreaterThan(bounds[i - 1].bottom);
   }
-  await page.getByRole('button', { name: 'Conversations' }).click();
-  const index = page.getByRole('navigation', { name: 'Conversations' });
+  await agentRow(page, 'nightly').click();
+  await page.getByRole('button', { name: /switch agent/i }).click();
+  const index = page.getByRole('navigation', { name: 'Switch agent' });
+  await expect(index.locator('[aria-current]')).toContainText('nightly');
   await expect(index).toBeInViewport({ ratio: 1 });
   await index.getByRole('link', { name: /ops/ }).click();
   await expect(page.locator('#agentName')).toHaveText('ops');
