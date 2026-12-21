@@ -106,6 +106,48 @@ $('btnWidenPanel').addEventListener('click', () => {
   layoutPanel();
 });
 
+function confirmAgentDeletion(name) {
+  if (hasAnyUnsavedEdits()) {
+    showToast('Save or discard your edits before deleting this agent.', true);
+    return;
+  }
+  const dialog = $('deleteAgent');
+  const form = dialog.querySelector('form');
+  const input = form.elements.confirmation;
+  const submit = form.querySelector('[type=submit]');
+  const cancel = form.querySelector('[type=button]');
+  const error = form.querySelector('[role=alert]');
+  $('deleteAgentTitle').textContent = `Delete ${name}?`;
+  $('deleteAgentName').textContent = name;
+  input.value = '';
+  error.textContent = '';
+  submit.disabled = true;
+  input.oninput = () => { submit.disabled = input.value !== name; };
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = (event) => { if (input.disabled) event.preventDefault(); };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (submit.disabled || input.value !== name || state.agentName !== name) return;
+    input.disabled = cancel.disabled = submit.disabled = true;
+    const path = `/api/agents/${enc(name)}`;
+    try {
+      const { agent } = await api(path);
+      if (agent.running || agent.waiting) throw new Error('Finish active sessions and answer pending questions before deleting this agent.');
+      if (!dialog.open || state.agentName !== name) return;
+      await api(path, { method: 'DELETE' });
+      dialog.close();
+      if (state.agentName === name) location.replace('#/monitors');
+      showToast(`Deleted ${name}`);
+      await refreshRoster();
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      input.disabled = cancel.disabled = submit.disabled = false;
+    }
+  };
+  dialog.showModal();
+}
+
 export function renderDetailsPanel() {
   const body = $('panelBody');
   const d = state.detail;
@@ -137,7 +179,7 @@ export function renderDetailsPanel() {
   actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnPause">${a.paused || a.circuit_tripped ? 'Resume schedules' : 'Pause schedules'}</button>`);
   if (d.calibration) actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnCalibrate">Apply calibrated guardrails</button>`);
   actions.push(`<button class="btn btn-subtle btn-sm" type="button" id="btnEditDefinition">Edit definition</button>`);
-  if (!isOps) actions.push(`<button class="btn btn-subtle btn-sm is-destructive" type="button" id="btnRemoveRepo">Remove workspace</button>`);
+  if (!isOps) actions.push(`<button class="btn btn-subtle btn-sm is-destructive" type="button" id="btnDeleteAgent" aria-haspopup="dialog">Delete agent</button>`);
 
   const routineRows = routines.map((r) => {
     const rState = routineState(a, r);
@@ -238,6 +280,7 @@ export function renderDetailsPanel() {
         ${sessions.length ? `<div class="history-wrap"><table class="history" id="sessionsList"><thead><tr><th>Session</th><th>Status</th><th class="num">Time</th><th class="num">Cost</th><th class="num"><span class="sr-only">Log</span></th></tr></thead><tbody>${historyRows}</tbody></table></div>` : '<div class="mem-empty">No sessions yet.</div>'}
       </div>
     </section>`;
+  $('btnDeleteAgent')?.addEventListener('click', () => confirmAgentDeletion(a.name));
   $('btnAvatar').addEventListener('click', openAvatarEditor);
 
   $('btnRunNow')?.addEventListener('click', async () => {
@@ -263,17 +306,6 @@ export function renderDetailsPanel() {
     } catch (err) { showToast(err.message, true); }
   });
   $('btnEditDefinition')?.addEventListener('click', openDefinitionEditor);
-  wireTwoStep($('btnRemoveRepo'), {
-    key: `rm-repo:${a.name}`,
-    armLabel: 'Confirm remove?',
-    onConfirm: async () => {
-      await api(`/api/agents/${enc(a.name)}`, { method: 'DELETE' });
-      showToast(`Removed ${a.name}`);
-      await refreshRoster();
-      location.hash = '#/monitors';
-    },
-  });
-
   // Routine controls
   $('btnAddRoutine')?.addEventListener('click', () => {
     state.routineAdding = !state.routineAdding;

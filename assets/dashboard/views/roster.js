@@ -20,7 +20,7 @@ export function updateIndex() {
     return `<a href="#/agents/${enc(a.name)}" data-state="${status.key}" ${current ? 'aria-current="page"' : ''}
       title="${esc(a.name)} · ${esc(status.label)}">${avatarImage(a.name, a.avatar_version)}<span>${esc(a.name)}</span><span class="sr-only">${esc(status.label)}</span></a>`;
   }).join('');
-  document.querySelector('.directory-toggle').hidden = !agents.length;
+  document.querySelector('.directory-toggle').disabled = agents.length < 2;
   if (lastIndexMarkup === links) return;
   const focused = index.contains(document.activeElement) ? document.activeElement.href : null;
   index.innerHTML = links;

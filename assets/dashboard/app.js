@@ -53,7 +53,6 @@ export function showView(view) {
   $('crumbAgents').classList.toggle('current', view === 'roster');
   $('navMemory').classList.toggle('current', view === 'memory');
   $('btnNewAgentTop').classList.toggle('hidden', view === 'roster' || view === 'threads' || view === 'thread' || view === 'ops');
-  document.querySelector('.directory-toggle')?.classList.toggle('hidden', view === 'threads' || view === 'thread');
   const showDetailCrumb = view === 'agent' || view === 'thread';
   $('crumbSep').classList.toggle('hidden', !showDetailCrumb);
   $('crumbAgent').classList.toggle('hidden', !showDetailCrumb);
@@ -95,6 +94,7 @@ export async function applyRoute() {
     clearAllDirtyEdits();
   }
   lastAppliedHash = location.hash;
+  $('deleteAgent').close();
   $('avatarDialog').close();
   const r = parseHash();
   if (r.view === 'ops') {
@@ -184,7 +184,7 @@ export function trapModalTab(container, e) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if ($('avatarDialog').open || $('activityDialog').open || $('directory').matches(':popover-open')) return;
+  if (document.querySelector('dialog[open]') || $('directory').matches(':popover-open')) return;
   // Cmd/Ctrl+S saves active Definition, Routine, or Memory editor
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     if ($('routineEditor')) { e.preventDefault(); saveRoutineEditor(); return; }
