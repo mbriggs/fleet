@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/mbriggs/fleet/internal/fleet"
 	"github.com/mbriggs/fleet/internal/store"
@@ -20,6 +21,12 @@ type Outbound interface {
 	SendReply(ctx context.Context, body string) ([]string, error)
 }
 
+type outboundPending struct{ Outbound }
+
+// OutboundPending tells Boot that the channel is still being set up. Messages queue as
+// pending, without using up delivery attempts, until ConnectOutbound supplies it.
+var OutboundPending Outbound = outboundPending{}
+
 // Daemon is the single authoritative capability facade owning every domain invariant,
 // session actor, and persistence transition. Transports (web, telegram, CLI) call only Daemon.
 type Daemon struct {
@@ -31,8 +38,9 @@ type Daemon struct {
 	memory     *store.MemoryStore
 	workspaces *workspace.Manager
 	events     *EventBus
-	outbound   Outbound
-	delivering sync.Map // typed outbox row IDs currently being sent
+	outbound   atomic.Pointer[Outbound]
+	connecting atomic.Bool // outbound is expected but not ready
+	delivering sync.Map    // typed outbox row IDs currently being sent
 	reg        *sessionRegistry
 	telemetry  *daemonTelemetry
 
@@ -88,7 +96,11 @@ func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config, outbound Out
 
 	startedAt := fleet.Now()
 	var initTG fleet.TelegramHealthState
+	connecting := outbound == OutboundPending
 	switch {
+	case connecting:
+		outbound = nil
+		initTG = fleet.TelegramHealthInitFailed(telegramConnectingMessage)
 	case outbound != nil:
 		initTG = fleet.TelegramHealthConnected(nil, 0)
 	case cfg.Telegram.Enabled:
@@ -106,12 +118,16 @@ func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config, outbound Out
 		memory:         memory,
 		workspaces:     workspace.NewManager(),
 		events:         newEventBus(),
-		outbound:       outbound,
 		reg:            newSessionRegistry(),
 		telemetry:      newDaemonTelemetry(startedAt, len(interrupted), initTG),
 		shutdownCtx:    sCtx,
 		shutdownCancel: sCancel,
 		lockFile:       lockFile,
+	}
+
+	d.connecting.Store(connecting)
+	if outbound != nil {
+		d.outbound.Store(&outbound)
 	}
 
 	if len(interrupted) > 0 {
@@ -124,6 +140,25 @@ func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config, outbound Out
 		})
 	}
 	return d, nil
+}
+
+// ConnectOutbound supplies the channel promised by OutboundPending. Queued messages go out
+// on the next outbox flush.
+func (d *Daemon) ConnectOutbound(outbound Outbound) {
+	d.outbound.Store(&outbound)
+	d.connecting.Store(false)
+	d.updateTelemetry(func(t *daemonTelemetry) bool {
+		t.telegram = fleet.TelegramHealthConnected(nil, 0)
+		return true
+	})
+}
+
+// channel returns the outbound channel, or nil when none is ready.
+func (d *Daemon) channel() Outbound {
+	if p := d.outbound.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 func (d *Daemon) Paths() fleet.Paths { return d.paths }

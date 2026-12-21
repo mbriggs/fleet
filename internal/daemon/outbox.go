@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	outboxMaxAttempts      = 6
-	outboxFlushBatchLimit  = 50
-	replyChannelTelegram   = "telegram"
-	telegramUnavailMessage = "Telegram enabled in config.toml but client is unavailable (check secrets.toml)"
+	outboxMaxAttempts         = 6
+	outboxFlushBatchLimit     = 50
+	replyChannelTelegram      = "telegram"
+	telegramConnectingMessage = "Telegram is still connecting; waiting for its secrets"
+	telegramUnavailMessage    = "Telegram enabled in config.toml but client is unavailable (check secrets.toml)"
 )
 
 var outboxBackoffScheduleSecs = []uint64{10, 30, 90, 240, 600}
@@ -36,7 +37,7 @@ func outboxNextRetryAt(now time.Time, attempts int) *fleet.Timestamp {
 }
 
 func (d *Daemon) initialOutboxState(now time.Time) (fleet.DeliveryStatus, *fleet.Timestamp) {
-	if d.outbound != nil {
+	if d.channel() != nil || d.connecting.Load() {
 		ts := fleet.NewTimestamp(now.UTC())
 		return fleet.DeliveryPending, &ts
 	}
@@ -78,7 +79,7 @@ func (d *Daemon) sendNotificationInternal(
 		return "", err
 	}
 
-	if d.outbound != nil {
+	if d.channel() != nil {
 		notif = d.attemptNotificationDelivery(ctx, notif, now)
 	}
 
@@ -117,7 +118,7 @@ func (d *Daemon) attemptNotificationDelivery(ctx context.Context, notif fleet.No
 	}
 	defer d.delivering.Delete(notif.ID)
 	attempts := notif.DeliveryAttempts + 1
-	ids, err := d.outbound.SendNotification(ctx, notif.AgentID, notif.Body)
+	ids, err := d.channel().SendNotification(ctx, notif.AgentID, notif.Body)
 	d.recordDeliveredChunks(ctx, ids, d.sessionThreadID(ctx, notif.SessionID), nil, fleet.TelegramMsgNotification)
 	if err == nil {
 		d.ReportTelegramDeliveryOK()
@@ -160,9 +161,9 @@ func (d *Daemon) attemptNotificationDelivery(ctx context.Context, notif fleet.No
 
 func (d *Daemon) deliverQuestionOutbound(ctx context.Context, q fleet.QuestionRecord) {
 	now := time.Now().UTC()
-	if d.outbound != nil {
+	if d.channel() != nil {
 		d.attemptQuestionDelivery(ctx, q, now)
-	} else if d.Config().Telegram.Enabled {
+	} else if d.Config().Telegram.Enabled && !d.connecting.Load() {
 		errStr := telegramUnavailMessage
 		d.ReportTelegramDeliveryFailure(errStr)
 		_ = d.db.UpdateQuestionDelivery(ctx, q.ID, store.OutboxDeliveryUpdate{
@@ -185,7 +186,7 @@ func (d *Daemon) attemptQuestionDelivery(ctx context.Context, q fleet.QuestionRe
 	}
 	defer d.delivering.Delete(q.ID)
 	attempts := q.DeliveryAttempts + 1
-	ids, err := d.outbound.SendQuestion(ctx, q.ID, q.AgentID, q.Body, q.Options)
+	ids, err := d.channel().SendQuestion(ctx, q.ID, q.AgentID, q.Body, q.Options)
 	msgKind := fleet.TelegramMsgQuestion
 	if q.ToolApproval != nil {
 		msgKind = fleet.TelegramMsgApproval
@@ -234,7 +235,7 @@ func (d *Daemon) enqueueAndDeliverSessionReply(ctx context.Context, done fleet.S
 		slog.Warn("failed enqueueing durable session reply", "session", done.ID, "error", err)
 		return
 	}
-	if !enqueued || d.outbound == nil {
+	if !enqueued || d.channel() == nil {
 		return
 	}
 	d.attemptOutboundReplyDelivery(ctx, rec, now)
@@ -246,7 +247,7 @@ func (d *Daemon) attemptOutboundReplyDelivery(ctx context.Context, rec fleet.Out
 	}
 	defer d.delivering.Delete(rec.ID)
 	attempts := rec.DeliveryAttempts + 1
-	ids, err := d.outbound.SendReply(ctx, rec.Body)
+	ids, err := d.channel().SendReply(ctx, rec.Body)
 	d.recordDeliveredChunks(ctx, ids, d.sessionThreadID(ctx, rec.SessionID), nil, fleet.TelegramMsgThreadReply)
 	if err == nil {
 		d.ReportTelegramDeliveryOK()
@@ -276,7 +277,7 @@ func (d *Daemon) attemptOutboundReplyDelivery(ctx context.Context, rec fleet.Out
 
 // FlushOutboxAt delivers any due pending or retryable notifications, questions, and ops replies.
 func (d *Daemon) FlushOutboxAt(ctx context.Context, now time.Time) error {
-	if d.outbound == nil {
+	if d.channel() == nil {
 		return nil
 	}
 	nowTS := fleet.NewTimestamp(now.UTC())

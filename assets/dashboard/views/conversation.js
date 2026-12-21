@@ -6,7 +6,7 @@ import {
 import { api, postJson } from '../api.js';
 import { renderMarkdown, wireCopyAndCharts, highlightJson } from '../markdown.js';
 import { agentGlyph, agentState, agentStatus, nextLine, gateHtml, wireGates, updateTabSignals } from './roster.js';
-import { setPanel, renderDetailsPanel, openRawModal } from './panels.js';
+import { setPanel, renderDetailsPanel, loadMemoryPanel, openRawModal } from './panels.js';
 import { showView, scheduleRefresh } from '../app.js';
 
 export function updateComposerHint() {
@@ -523,6 +523,8 @@ export async function refreshAgent({ stickToBottom = false } = {}) {
     renderAgentHead();
     renderConversation({ stickToBottom });
     if (state.panel === 'details' && !state.defEditing && !state.routineEditing && !state.routineAdding) renderDetailsPanel();
+    // A direct link can open Memory before the agent is known, which leaves it on "Loading…".
+    if (state.panel === 'memory' && !$('panelBody').querySelector('.mem-block')) loadMemoryPanel();
     updateTabSignals();
   } catch (err) {
     if (token !== state.agentLoadToken) return;
