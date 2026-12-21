@@ -9,8 +9,8 @@ test.describe('Human decisions', () => {
     await expect(gate).toHaveCount(1);
     await expect(gate).toContainText('triage');
     await expect(gate).toContainText('Include the migration in PR 419');
-    await expect(page.locator('#announceText')).toHaveText('1 decision waiting for you');
-    await expect(page).toHaveTitle('(1) Decision needed · fleet');
+    await expect(page.locator('#announceText')).toHaveText('1 question');
+    await expect(page).toHaveTitle('1 question · fleet');
     await expect(page.locator('#crumbAlert')).toBeVisible();
     await expect(agentRow(page, 'triage').locator('.status-cell')).toHaveText('Needs you');
 
@@ -19,7 +19,7 @@ test.describe('Human decisions', () => {
     await expect(gate).toHaveCount(0);
     await expect(agentRow(page, 'triage')).toContainText('Resumed after decision and opened the PR');
     await expect(page.locator('#announceText')).toHaveText('All clear. Nothing needs you.');
-    await expect(page).toHaveTitle('fleet — Agents');
+    await expect(page).toHaveTitle('fleet — Monitors');
     expect((await fleet.pendingMessages()).length).toBe(0);
 
     await agentRow(page, 'triage').click();

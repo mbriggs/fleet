@@ -6,6 +6,12 @@ const labels = new Map([
   ['escalate', 'Escalated to you'], ['recommend-dismiss', 'Dismissal recommended'],
   ['watching', 'Watching'], ['dispatch', 'Read-only follow-up'],
   ['correct', 'Correction'], ['accept', 'Dismissal accepted'],
+  ['pause', 'Pause'], ['unpause', 'Resume'], ['run', 'Run'],
+  ['report', 'Report'], ['notify', 'Notification'], ['ask', 'Question'],
+  ['messages', 'Message'], ['threads', 'Start thread'], ['replies', 'Thread reply'],
+  ['schedules', 'Schedule'], ['cancel-schedule', 'Cancel schedule'],
+  ['routines', 'Create routine'], ['delete-routine', 'Delete routine'], ['source', 'Edit routine'],
+  ['metrics', 'Measurement'], ['artifacts', 'Artifact'], ['append', 'Append memory'], ['file', 'Write memory'],
 ]);
 const queues = new WeakMap();
 
@@ -110,6 +116,11 @@ async function loadHistory(root, params, thread, rows = []) {
     const page = await api(`/api/ops?${params}`);
     if (queues.get(root) !== token) return;
     const list = rows.concat(page);
+    if (!thread) {
+      const { agent, action } = $('opsFilters').elements;
+      addFilterOptions(agent, page.map((a) => [a.agent, a.agent]));
+      addFilterOptions(action, page.map((a) => [a.action, a.action]));
+    }
     if (!list.length) {
       root.innerHTML = thread ? '' : '<div class="empty-box">No matching Ops decisions.</div>';
       return;
@@ -124,7 +135,19 @@ async function loadHistory(root, params, thread, rows = []) {
   }
 }
 
+function addFilterOptions(select, choices) {
+  const known = new Set([...select.options].map((option) => option.value));
+  for (const [value, label] of choices) {
+    if (!value || known.has(value)) continue;
+    select.add(new Option(label, value));
+    known.add(value);
+  }
+}
+
 export function loadOps() {
+  const { agent, action } = $('opsFilters').elements;
+  addFilterOptions(agent, state.agents.map((a) => [a.name, a.name]));
+  addFilterOptions(action, labels);
   return loadHistory($('opsLog'), new URLSearchParams(new FormData($('opsFilters'))), false);
 }
 

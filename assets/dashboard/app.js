@@ -101,6 +101,7 @@ export async function applyRoute() {
     state.agentName = null;
     state.threadRef = null;
     showView('ops');
+    updateTabSignals();
     await loadOps();
     return;
   }

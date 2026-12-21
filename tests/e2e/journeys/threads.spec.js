@@ -77,5 +77,10 @@ test.describe('Threads and Triage landing view', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);
+    await page.locator('#crumbAgents').click();
+    const issue = page.locator('[data-agent="perf-check"] .issue-link');
+    await expect(issue).toContainText('Landing check blocked');
+    await issue.click();
+    await expect(page.locator('#view-thread')).toBeVisible();
   });
 });
