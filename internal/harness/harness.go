@@ -27,6 +27,8 @@ type RunSpec struct {
 	RuntimeContext  *string
 	Message         *string
 	TrustProject    bool
+	// AgentSocket is the only Unix socket a read-only session may reach, so it can still use the fleet CLI.
+	AgentSocket string
 }
 
 // CommandSpec is the concrete subprocess invocation produced by an Adapter.
@@ -134,6 +136,8 @@ func FilterExtraArgs(extraArgs []string, permissions fleet.PermissionMode) []str
 			"--dangerously-bypass-approvals-and-sandbox",
 			"--approve-for-me",
 			"--yolo",
+			"--enable=network_proxy",
+			"--disable=network_proxy",
 			"--no-sandbox":
 			continue
 		}
@@ -166,11 +170,18 @@ func FilterExtraArgs(extraArgs []string, permissions fleet.PermissionMode) []str
 			continue
 		}
 
+		if (lower == "--enable" || lower == "--disable") && idx+1 < len(extraArgs) &&
+			strings.EqualFold(extraArgs[idx+1], "network_proxy") {
+			skipNext = true
+			continue
+		}
 		if (lower == "-c" || lower == "--config") && idx+1 < len(extraArgs) {
 			nextLower := strings.ToLower(extraArgs[idx+1])
 			if strings.Contains(nextLower, "sandbox_mode") ||
 				strings.Contains(nextLower, "approval_policy") ||
-				strings.Contains(nextLower, "approvals_reviewer") {
+				strings.Contains(nextLower, "approvals_reviewer") ||
+				strings.Contains(nextLower, "permissions") ||
+				strings.Contains(nextLower, "network_proxy") {
 				skipNext = true
 				continue
 			}

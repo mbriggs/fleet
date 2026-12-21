@@ -133,6 +133,9 @@ func TestDeliveryNeedsFreshEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if reported, err := db.HasReportedOutcome(ctx, id); err != nil || reported != (step.state != "") {
+			t.Fatalf("step %+v: reported=%v err=%v", step, reported, err)
+		}
 		s, err := db.FinishSession(ctx, id, FinishSessionUpdate{Status: fleet.StatusCompleted})
 		if step.state == "no_work" && (s.PRURL == nil || *s.PRURL != "https://github.com/org/repo/pull/123") {
 			t.Error("lost PR on resume")

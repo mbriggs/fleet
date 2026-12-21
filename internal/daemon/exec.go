@@ -514,6 +514,7 @@ func (d *Daemon) runHarnessAndFinalize(
 	if snap.Harness == fleet.HarnessCodex && lease != nil && lease.PrimaryRepo != nil && !spec.TrustProject {
 		spec.TrustProject = harness.CodexWorktreeInheritsTrust(lease.Workdir, *lease.PrimaryRepo)
 	}
+	spec.AgentSocket = d.paths.AgentSocket
 	adapter := harness.For(snap.Harness)
 	cmdSpec := adapter.BuildHeadless(spec)
 	env, err := d.buildSessionEnv(ctrl.Context(), sessionID, agentID, token, snap, lease, cfg)
@@ -560,39 +561,15 @@ func (d *Daemon) runHarnessAndFinalize(
 
 	var postCheckPassed *bool
 	if status == fleet.StatusCompleted && snap.PostCheck != nil {
-		_, _ = d.db.TransitionSession(ctx, sessionID, fleet.StatusFinalizing, nil)
-		ctrl.SetStatus(fleet.StatusFinalizing)
-		postEnv := maps.Clone(env)
-		stripAgentCredentials(postEnv)
-
-		postOut, postErr := RunShellCheck(*snap.PostCheck, lease.Workdir, postEnv, postCheckTimeout, ctrl, d.makePGIDCallback(sessionID))
-		d.reg.clearPGID(sessionID)
-		_ = d.db.UpdateSessionPGID(ctx, sessionID, nil, nil)
-		if postErr != nil {
-			if !fleet.IsKind(postErr, fleet.ErrCancelled) {
-				return "", postErr
-			}
-			status = fleet.StatusCancelled
-			s := postErr.Error()
-			errMsg = &s
-		} else {
-			_, _ = d.db.AppendEvent(ctx, sessionID, fleet.SessionEventKind{
-				Kind:   fleet.EventPostCheck,
-				Output: postOut.Output,
-			})
-			ok := !postOut.TimedOut && postOut.ExitCode == 0
-			postCheckPassed = &ok
-			if !ok {
-				status = fleet.StatusFailed
-				var msg string
-				if postOut.TimedOut {
-					msg = "post_check timed out after 300s"
-				} else {
-					msg = fmt.Sprintf("post_check failed (exit %d): %s", postOut.ExitCode, postOut.Output)
-				}
-				errMsg = &msg
-			}
+		status, postCheckPassed, errMsg, err = d.runPostCheck(ctx, sessionID, *snap.PostCheck, lease.Workdir, env, ctrl)
+		if err != nil {
+			return "", err
 		}
+	}
+
+	status, errMsg, err = d.failSilentReview(ctx, sessionID, snap, status, errMsg)
+	if err != nil {
+		return "", err
 	}
 
 	laneState := threadLaneKeep
@@ -642,6 +619,59 @@ func (d *Daemon) runHarnessAndFinalize(
 		d.dispatchCompletionNotification(ctx, sessionID, agentID, snap.RoutineID, snap.Notify, status, agg.Summary, errMsg)
 	}
 	return status, nil
+}
+
+// runPostCheck runs the agent's post_check without agent credentials and returns the resulting
+// session status, whether the check passed (nil when cancelled) and any failure message.
+func (d *Daemon) runPostCheck(
+	ctx context.Context,
+	sessionID fleet.SessionID,
+	command, workdir string,
+	env map[string]string,
+	ctrl *SessionController,
+) (fleet.SessionStatus, *bool, *string, error) {
+	_, _ = d.db.TransitionSession(ctx, sessionID, fleet.StatusFinalizing, nil)
+	ctrl.SetStatus(fleet.StatusFinalizing)
+	postEnv := maps.Clone(env)
+	stripAgentCredentials(postEnv)
+
+	out, err := RunShellCheck(command, workdir, postEnv, postCheckTimeout, ctrl, d.makePGIDCallback(sessionID))
+	d.reg.clearPGID(sessionID)
+	_ = d.db.UpdateSessionPGID(ctx, sessionID, nil, nil)
+	if err != nil {
+		if !fleet.IsKind(err, fleet.ErrCancelled) {
+			return "", nil, nil, err
+		}
+		msg := err.Error()
+		return fleet.StatusCancelled, nil, &msg, nil
+	}
+	_, _ = d.db.AppendEvent(ctx, sessionID, fleet.SessionEventKind{
+		Kind:   fleet.EventPostCheck,
+		Output: out.Output,
+	})
+	passed := !out.TimedOut && out.ExitCode == 0
+	if passed {
+		return fleet.StatusCompleted, &passed, nil, nil
+	}
+	msg := fmt.Sprintf("post_check failed (exit %d): %s", out.ExitCode, out.Output)
+	if out.TimedOut {
+		msg = "post_check timed out after 300s"
+	}
+	return fleet.StatusFailed, &passed, &msg, nil
+}
+
+// failSilentReview fails a completed review that never declared an outcome. A review does
+// all its work through Fleet, so one that never reports back did nothing.
+func (d *Daemon) failSilentReview(ctx context.Context, id fleet.SessionID, snap fleet.ExecutionSnapshot, status fleet.SessionStatus, errMsg *string) (fleet.SessionStatus, *string, error) {
+	if status != fleet.StatusCompleted || !snap.ReviewOnly {
+		return status, errMsg, nil
+	}
+	reported, err := d.db.HasReportedOutcome(ctx, id)
+	if err != nil || reported {
+		return status, errMsg, err
+	}
+	msg := "review finished without reporting an outcome; it may not have reached Fleet"
+	return fleet.StatusFailed, &msg, nil
 }
 
 func (d *Daemon) applyCircuitOutcome(ctx context.Context, sid fleet.SessionID, aid fleet.AgentID, snap fleet.ExecutionSnapshot, status fleet.SessionStatus, errMsg *string) bool {

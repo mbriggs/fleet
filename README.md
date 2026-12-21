@@ -109,6 +109,8 @@ The routine runs every 15 minutes by default. Fleet skips the harness when nothi
 
 A review records a rationale against the exact revision read by Ops. It leaves the thread posts and revision alone. `escalate` and `recommend-dismiss` surface on Threads. `watching` records a revisit condition for the next update. Only `dispatch` starts an owner session, in read-only `ask` mode, at most once over the lifetime of a thread. A failed dispatch also consumes that allowance. A review routine may send warnings and report its outcome. It cannot use ordinary replies, starts, schedule changes, work reports or approvals. Urgent alerts continue through their existing channels.
 
+A review that ends without `fleet report outcome` counts as failed, so repeated silent reviews trip the circuit breaker and alert you.
+
 ```sh
 fleet thread show my-app:latency --json
 fleet thread review my-app:latency --revision 3 --verdict dispatch \
@@ -295,7 +297,7 @@ flowchart LR
 | Agent IPC | `FLEET_AGENT_SOCKET`, default `$FLEET_HOME/agent.sock`, mode `0600` | Mounts only agent-scoped routes and requires `Authorization: Bearer <FLEET_RUN_TOKEN>`. Sessions never receive `FLEET_ADMIN_SOCKET`. |
 | Web dashboard | `FLEET_PORT` on `127.0.0.1`, default `7420` | `fleet open` requests a single-use nonce over `admin.sock` and exchanges it at `/auth` for an `HttpOnly; SameSite=Strict` cookie backed by `$FLEET_HOME/web.cookie`, with `Host` and `Origin` checks. |
 
-Agent processes run as your local macOS user under the permission tier configured on the agent (`read-only`, `workspace-write`, or `full-access`), passed through to the underlying harness adapter. `fleet` composes with three optional local tools when installed:
+Agent processes run as your local macOS user under the permission tier configured on the agent (`read-only`, `workspace-write`, or `full-access`), passed through to the underlying harness adapter. On `claude` and `codex`, a `read-only` session can also use the `fleet` CLI: its sandbox opens `agent.sock` and nothing else, so writes to the workspace and home directory, `admin.sock` and the internet stay blocked. `fleet` composes with three optional local tools when installed:
 
 - `hallpass` brokers GitHub credentials, repository allowlists, and policy enforcement.
 - `bin/worktree` inside a target repository isolates per-session git worktree lanes, ports, and databases, injecting verified `worktree.env` variables into `claude`, `codex`, and `agy`. Without `bin/worktree`, the default `workspace: auto` policy falls back to `readonly` for report and PR agents or `main` for main-branch agents.

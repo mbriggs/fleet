@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -14,6 +15,13 @@ const (
 	claudeToolResultMaxChars = 2000
 	claudeFallbackLineCap    = 12
 )
+
+// claudeReadOnlyFleetCommands are the fleet subcommands a read-only session may run.
+// The daemon still checks each call against the session's capabilities.
+var claudeReadOnlyFleetCommands = []string{
+	"ask", "doctor", "logs", "memory", "message", "metric", "notifications", "notify", "ops",
+	"questions", "report", "routine list", "schedule", "send", "sessions", "status", "thread", "work",
+}
 
 type claudeImpl struct{}
 
@@ -49,7 +57,7 @@ func (claudeImpl) BuildHeadless(spec RunSpec) CommandSpec {
 	interactiveStdin := false
 	switch spec.Permissions {
 	case fleet.PermissionReadOnly:
-		args = append(args, "--tools", "Read,Glob,Grep", "--permission-mode", "plan")
+		args = append(args, claudeReadOnlyArgs(spec.AgentSocket, spec.Workdir)...)
 		stdinPayload = spec.Prompt
 	case fleet.PermissionWorkspaceWrite:
 		args = append(args,
@@ -63,7 +71,7 @@ func (claudeImpl) BuildHeadless(spec RunSpec) CommandSpec {
 		args = append(args, "--dangerously-skip-permissions")
 		stdinPayload = spec.Prompt
 	default:
-		args = append(args, "--tools", "Read,Glob,Grep", "--permission-mode", "plan")
+		args = append(args, claudeReadOnlyArgs(spec.AgentSocket, spec.Workdir)...)
 		stdinPayload = spec.Prompt
 	}
 
@@ -73,6 +81,46 @@ func (claudeImpl) BuildHeadless(spec RunSpec) CommandSpec {
 		StdinPayload:     &stdinPayload,
 		Env:              map[string]string{"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
 		InteractiveStdin: interactiveStdin,
+	}
+}
+
+// claudeReadOnlyArgs limits a session to reading files and, when agentSocket is set, to
+// the fleet CLI. --restricted ignores the user's own Bash allow rules, and the sandbox
+// blocks writes and every other network destination if a command gets past the allowlist.
+// Claude's own temp directory stays writable: its Bash tool saves state there after each
+// command, and denying that makes every successful command exit 1.
+func claudeReadOnlyArgs(agentSocket, workdir string) []string {
+	if agentSocket == "" {
+		return []string{"--tools", "Read,Glob,Grep", "--permission-mode", "plan"}
+	}
+	rules := make([]string, len(claudeReadOnlyFleetCommands))
+	for i, name := range claudeReadOnlyFleetCommands {
+		rules[i] = "Bash(fleet " + name + " *)"
+	}
+	denyWrite := []string{workdir}
+	if home, err := os.UserHomeDir(); err == nil {
+		denyWrite = append(denyWrite, home)
+	}
+	settings, _ := json.Marshal(map[string]any{
+		"sandbox": map[string]any{
+			"enabled":                  true,
+			"failIfUnavailable":        true,
+			"allowUnsandboxedCommands": false,
+			"autoAllowBashIfSandboxed": false,
+			"network": map[string]any{
+				"allowUnixSockets": []string{agentSocket},
+				"allowedDomains":   []string{},
+			},
+			"filesystem": map[string]any{"denyWrite": denyWrite},
+		},
+	})
+	return []string{
+		"--restricted",
+		"--strict-mcp-config",
+		"--tools", "Read,Glob,Grep,Bash",
+		"--allowedTools", strings.Join(rules, ","),
+		"--permission-mode", "dontAsk",
+		"--settings", string(settings),
 	}
 }
 

@@ -153,6 +153,13 @@ func projectSessionOutcome(ctx context.Context, tx *sql.Tx, s fleet.SessionRecor
 	return sqlErr(err)
 }
 
+// HasReportedOutcome reports whether the session declared an outcome during its current attempt.
+func (d *Database) HasReportedOutcome(ctx context.Context, id fleet.SessionID) (bool, error) {
+	var ok bool
+	err := d.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM reports WHERE session_id=? AND id>(SELECT report_start FROM sessions WHERE id=?) AND kind='outcome' AND key='')`, id, id).Scan(&ok)
+	return ok, sqlErr(err)
+}
+
 func declaredOutcome(ctx context.Context, tx *sql.Tx, s fleet.SessionRecord) (workOutcome, error) {
 	var state fleet.ReportState
 	var detail string
