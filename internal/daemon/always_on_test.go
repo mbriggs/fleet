@@ -567,3 +567,45 @@ func TestConcurrentTelegramDelivery(t *testing.T) {
 		t.Fatalf("sent the same alert %d times", n)
 	}
 }
+
+func TestPendingOutboundQueuesUntilConnected(t *testing.T) {
+	t.Parallel()
+	cfg := fleet.DefaultConfig()
+	cfg.Telegram.Enabled = true
+	d := bootTestDaemon(t, cfg, OutboundPending)
+	ctx := t.Context()
+
+	id, err := d.sendNotificationInternal(ctx, nil, nil, fleet.NotifySourceDaemon, "Disk is low")
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func() fleet.NotificationRecord {
+		t.Helper()
+		rows, err := d.db.ListNotifications(ctx, nil, nil, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range rows {
+			if n.ID == id {
+				return n
+			}
+		}
+		t.Fatalf("notification %s missing", id)
+		return fleet.NotificationRecord{}
+	}
+	if err := d.FlushOutboxAt(ctx, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if n := find(); n.DeliveryStatus != fleet.DeliveryPending || n.DeliveryAttempts != 0 {
+		t.Fatalf("while connecting: %+v", n)
+	}
+
+	out := &recordingOutbound{}
+	d.ConnectOutbound(out)
+	if err := d.FlushOutboxAt(ctx, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if n := find(); n.DeliveryStatus != fleet.DeliveryDelivered || len(out.notifications) != 1 {
+		t.Fatalf("after connecting: %+v sent=%v", n, out.notifications)
+	}
+}

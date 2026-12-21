@@ -98,7 +98,9 @@ func (d *Daemon) ReportTelegramPollError(errMsg string) {
 	})
 }
 
+// ReportTelegramInitError records that the outbound channel could not be set up.
 func (d *Daemon) ReportTelegramInitError(errMsg string) {
+	d.connecting.Store(false)
 	d.updateTelemetry(func(t *daemonTelemetry) bool {
 		t.telegram = fleet.TelegramHealthInitFailed(errMsg)
 		return true

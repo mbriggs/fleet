@@ -199,8 +199,11 @@ test('the time window clips old sessions and keeps overlapping work visible', as
   await expect(marks).toHaveCount(4);
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    const bounds = await marks.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
-    for (let i = 1; i < bounds.length; i++) expect(bounds[i].top).toBeGreaterThan(bounds[i - 1].bottom);
+    // Resizing repaints the marks, so measure the live ones in one step until they settle.
+    await expect.poll(() => page.evaluate(() => {
+      const bounds = [...document.querySelectorAll('[data-lane="ops"] .activity-mark')].map((el) => el.getBoundingClientRect());
+      return bounds.length === 4 && bounds.every((b, i) => b.height > 0 && (i === 0 || b.top > bounds[i - 1].bottom));
+    }), `overlapping sessions stay on separate lines at ${width}px`).toBe(true);
   }
   await agentRow(page, 'nightly').click();
   await page.getByRole('button', { name: /switch agent/i }).click();
