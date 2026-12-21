@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -645,5 +646,94 @@ func TestOpsChecksMigrateAndPersist(t *testing.T) {
 	got, err := db.OpsChecks(t.Context())
 	if err != nil || len(got) != 1 || got[0].Key != want.Key || got[0].OpsToldAt == nil || got[0].OperatorToldAt != nil {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+func TestFleetAccessIgnoresRunsFromBeforeTracking(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	db, err := OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routine := fleet.RoutineID("review")
+	run := func(created string) fleet.SessionID {
+		id := fleet.NewSessionID()
+		snap := fleet.ExecutionSnapshot{Harness: fleet.HarnessClaude, Permissions: fleet.PermissionReadOnly, RoutineID: &routine}
+		if _, err := db.InsertSession(t.Context(), NewSession{ID: id, AgentID: "ops", Trigger: fleet.TriggerSchedule, Snapshot: snap, Workdir: "/tmp", WorkspaceMode: fleet.ResolvedReadonly, Prompt: "x", LogPath: "/tmp/x"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.Exec("UPDATE sessions SET status='completed',turns=3,created_at=? WHERE id=?", created, string(id)); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	access := func(want ...bool) {
+		t.Helper()
+		got, err := db.FleetAccess(t.Context(), fleet.HarnessClaude, fleet.PermissionReadOnly, 5)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v (%v)", got, want, err)
+		}
+	}
+	run("2026-01-01T00:00:00Z")
+	access(false)
+	if _, err := db.db.Exec("ALTER TABLE sessions DROP COLUMN reached_fleet_at; PRAGMA user_version = 11"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = OpenDB(path); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	access()
+	run("2026-01-02T00:00:00Z")
+	id := run("2026-01-03T00:00:00Z")
+	if err := db.MarkReachedFleet(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	access(true, false)
+}
+
+func TestParkedThreadsAreReviewedOrOperatorHeldWork(t *testing.T) {
+	t.Parallel()
+	db, err := OpenDB(filepath.Join(t.TempDir(), "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	thread := func(disp fleet.ThreadDisposition, verdict string) fleet.ThreadID {
+		thr, _, err := db.CreateThread(t.Context(), NewThread{AgentID: "gs", Title: "Work", Disposition: disp,
+			InitialPost: &NewThreadPost{AuthorKind: fleet.AuthorAgent, AuthorID: "gs", Kind: fleet.PostUpdate, Body: "done"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if verdict != "" {
+			if err := db.RecordOps(t.Context(), &fleet.OpsDecision{OpsReview: fleet.OpsReview{Revision: thr.Revision, Action: verdict, Reason: "why"}, Thread: thr.ID, Agent: "gs"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return thr.ID
+	}
+	thread(fleet.ThreadDelivered, "") // still waiting for its first review
+	thread(fleet.ThreadOpen, "escalate")
+	want := map[fleet.ThreadID]string{
+		thread(fleet.ThreadDelivered, "escalate"): "escalate",
+		thread(fleet.ThreadOpen, "dispatch"):      "dispatch",
+		thread(fleet.ThreadOpen, "watching"):      "watching",
+	}
+	moved := thread(fleet.ThreadOpen, "watching")
+	if _, _, err := db.AppendThreadPost(t.Context(), NewThreadPost{ThreadID: moved, AuthorKind: fleet.AuthorAgent, AuthorID: "gs", Kind: fleet.PostUpdate, Body: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.ParkedThreads(t.Context())
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	for _, p := range got {
+		if want[p.ID] != p.Verdict || p.Decision == 0 {
+			t.Errorf("unexpected %+v", p)
+		}
 	}
 }

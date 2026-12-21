@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -63,6 +64,8 @@ type SessionController struct {
 	done    chan struct{}
 	doneSet bool
 	status  fleet.SessionStatus
+
+	reachedFleet atomic.Bool // the model has contacted agent.sock
 }
 
 func NewSessionController(parent context.Context, initial fleet.SessionStatus) *SessionController {
