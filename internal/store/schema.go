@@ -9,7 +9,7 @@ import (
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
-const schemaVersion = 11
+const schemaVersion = 12
 
 const workSchema = `
 CREATE TABLE IF NOT EXISTS reports (
@@ -280,17 +280,12 @@ func migrateDB(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
 			return sqlErr(err)
 		}
-		if err := migrateReports(ctx, tx); err != nil {
-			return err
-		}
-		if err := migrateV8ToV9(ctx, tx); err != nil {
-			return err
-		}
-		if err := migrateOps(ctx, tx); err != nil {
-			return err
-		}
-		if err := migrateOpsChecks(ctx, tx); err != nil {
-			return err
+		for _, step := range []func(context.Context, *sql.Tx) error{
+			migrateReports, migrateV8ToV9, migrateOps, migrateOpsChecks, migrateFleetAccess,
+		} {
+			if err := step(ctx, tx); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return sqlErr(err)
@@ -338,6 +333,8 @@ func applyMigrationStep(ctx context.Context, db *sql.DB, fromVersion int64) erro
 		stepErr = migrateReports(ctx, tx)
 	case 9:
 		stepErr = migrateOps(ctx, tx)
+	case 11:
+		stepErr = migrateFleetAccess(ctx, tx)
 	case 10:
 		stepErr = migrateOpsChecks(ctx, tx)
 	case 8:

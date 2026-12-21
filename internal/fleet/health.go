@@ -16,8 +16,10 @@ const (
 	MaxWatchdogBackoffSecs         uint64 = 365 * 86_400 // 1 year cap
 	DefaultThreadWaitSecs          uint64 = 7_200        // 2 hours
 	DefaultEmptyReviews            uint32 = 3
-	DefaultOpsDeadlineSecs         uint64 = 3_600 // 1 hour
-	DefaultOpsBrokenDeadlineSecs   uint64 = 900   // 15 minutes
+	DefaultFollowUpSecs            uint64 = 86_400  // 1 day
+	DefaultParkedSecs              uint64 = 604_800 // 7 days
+	DefaultOpsDeadlineSecs         uint64 = 3_600   // 1 hour
+	DefaultOpsBrokenDeadlineSecs   uint64 = 900     // 15 minutes
 	MaxDurationSecs                uint64 = 100 * 365 * 86_400
 )
 

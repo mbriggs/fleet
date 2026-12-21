@@ -216,6 +216,11 @@ func (d *Daemon) RunDoctorChecks(ctx context.Context, caller fleet.Caller) (daem
 	d.appendTelegramDoctorCheck(cfg, &checks)
 	appendRepoDoctorChecks(agents, &checks)
 	checks = append(checks, readinessChecks(cfg, agents)...)
+	access, err := d.fleetAccessChecks(ctx, agents)
+	if err != nil {
+		return "", nil, err
+	}
+	checks = append(checks, access...)
 	d.appendSecretsDoctorCheck(agents, &checks)
 	return daemonPath, checks, nil
 }

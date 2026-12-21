@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/mbriggs/fleet/internal/fleet"
+	"github.com/mbriggs/fleet/internal/store"
 )
 
 const (
@@ -19,6 +21,8 @@ const (
 	// How late a scheduled Ops run may be.
 	opsRoutineGrace = time.Hour
 	maxListedChecks = 5
+	// Runs in a row that never contact Fleet before doctor reports it.
+	unreachedRuns = 2
 
 	routineCheckPrefix = "routine:"
 	threadCheckPrefix  = "thread:"
@@ -76,6 +80,12 @@ func (d *Daemon) EvaluateOpsChecksAt(ctx context.Context, now time.Time) error {
 			}
 		}
 		return nil
+	}
+	if hasReview(scheduled) {
+		// A failure here must not hold up the checks.
+		if err := d.returnParkedWork(ctx, cfg.Watchdog, now); err != nil {
+			slog.Warn("could not return parked work to review", "error", err)
+		}
 	}
 	view, err := d.viewOps(ctx, *ops, scheduled, cfg.Watchdog, now)
 	if err != nil {
@@ -425,4 +435,95 @@ func latest(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+func hasReview(routines []fleet.RoutineDef) bool {
+	return slices.ContainsFunc(routines, func(r fleet.RoutineDef) bool { return r.Meta.ReviewOnly })
+}
+
+// returnParkedWork posts a reminder on work that has sat too long. The post makes
+// the thread reviewable again, so Ops hears first through its normal queue and the
+// waiting-thread check alerts the operator if Ops does not act. The reminder also
+// restarts the thread's clock, so it goes out once per period.
+func (d *Daemon) returnParkedWork(ctx context.Context, cfg fleet.WatchdogConfig, now time.Time) error {
+	parked, err := d.db.ParkedThreads(ctx)
+	if err != nil {
+		return err
+	}
+	posted := false
+	var errs []error
+	for _, p := range parked {
+		body := parkedReminder(p, cfg, now)
+		if body == "" {
+			continue
+		}
+		_, _, err := d.db.AppendThreadPost(ctx, store.NewThreadPost{
+			ThreadID: p.ID, ExpectedRevision: p.Revision,
+			AuthorKind: fleet.AuthorSystem, AuthorID: "fleet", Kind: fleet.PostSystem, Body: body,
+		})
+		switch {
+		case err == nil:
+			posted = true
+		case !fleet.IsKind(err, fleet.ErrConflict): // a conflict means it just moved
+			errs = append(errs, err)
+		}
+	}
+	if posted {
+		d.emitThreadChanged()
+	}
+	return errors.Join(errs...)
+}
+
+// parkedReminder returns the reminder that is due, or nothing.
+func parkedReminder(p fleet.ParkedThread, cfg fleet.WatchdogConfig, now time.Time) string {
+	limit, what := cfg.ParkedSecs, ""
+	switch {
+	case p.Verdict == "dispatch":
+		limit = cfg.FollowUpSecs
+		what = fmt.Sprintf("The follow-up from Ops decision #%d got no answer", p.Decision)
+	case p.Verdict == "watching":
+		what = fmt.Sprintf("Ops has been watching this since decision #%d and nothing new has arrived. Check the revisit condition", p.Decision)
+	case p.Disposition == fleet.ThreadDelivered:
+		what = "This was delivered but never verified. Check whether it worked"
+	}
+	if what == "" || limit == 0 || now.Sub(p.Since.Time) < fleet.SafeSecondsDuration(limit) {
+		return ""
+	}
+	return fmt.Sprintf("%s. Last activity was %s, so it is back in review.", what, p.Since.Time.In(time.Local).Format("January 2"))
+}
+
+// fleetAccessChecks uses real runs to show whether agents get through to Fleet
+// from inside their sandbox. Routine runs are always asked to report back.
+func (d *Daemon) fleetAccessChecks(ctx context.Context, agents []fleet.AgentDef) ([]DoctorCheck, error) {
+	var checks []DoctorCheck
+	seen := map[string]bool{}
+	for _, a := range agents {
+		for _, r := range a.Routines {
+			snap := fleet.SnapshotFromRoutine(a, r)
+			name := fmt.Sprintf("access:%s:%s", snap.Harness, snap.Permissions)
+			if snap.Harness == fleet.HarnessScript || seen[name] {
+				continue
+			}
+			seen[name] = true
+			runs, err := d.db.FleetAccess(ctx, snap.Harness, snap.Permissions, unreachedRuns)
+			if err != nil {
+				return nil, err
+			}
+			ok, detail := fleetAccess(runs)
+			checks = append(checks, DoctorCheck{Name: name, OK: ok, Detail: detail})
+		}
+	}
+	return checks, nil
+}
+
+func fleetAccess(runs []bool) (bool, string) {
+	switch {
+	case len(runs) == 0:
+		return true, "no routine runs to judge yet"
+	case runs[0]:
+		return true, "the latest routine run reached Fleet"
+	case len(runs) < unreachedRuns || slices.Contains(runs, true):
+		return true, "the latest routine run did not contact Fleet; watching for a repeat"
+	}
+	return false, fmt.Sprintf("the last %d routine runs never reached Fleet; the sandbox may be blocking agent.sock", unreachedRuns)
 }

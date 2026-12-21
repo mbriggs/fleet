@@ -139,6 +139,16 @@ Fleet posts new problems to the Ops inbox first. If the condition is still true 
 
 Waking the computer or restarting Fleet restarts the deadlines. Pausing Ops, or setting `enabled = false`, turns the checks off. Setting `thread_wait_secs` or `empty_reviews` to 0 turns off that check. If only the review routine is paused, waiting threads still count. `fleet status` lists open checks.
 
+Fleet also returns parked work to review by posting a reminder on the thread. Ops then has to decide again, and the waiting-thread check covers it if Ops does not.
+
+| Parked work | Returns after | Setting in `[watchdog]` |
+| --- | --- | --- |
+| A follow-up that got no answer | 1 day | `follow_up_secs = 86400` |
+| A thread Ops is watching, with nothing new | 7 days | `parked_secs = 604800` |
+| Delivered work nobody verified | 7 days | `parked_secs` |
+
+`fleet doctor` shows whether recent routine runs reached Fleet from inside their sandbox, for each harness and permission mode. Two misses in a row fail the check.
+
 ### Track work with Threads and Monitors
 
 Fleet splits unattended automation into two views:

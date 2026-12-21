@@ -213,6 +213,10 @@ type WatchdogConfig struct {
 	ThreadWaitSecs uint64 `toml:"thread_wait_secs" json:"thread_wait_secs"`
 	// EmptyReviews is how many reviews in a row may decide nothing. Zero turns it off.
 	EmptyReviews uint32 `toml:"empty_reviews" json:"empty_reviews"`
+	// FollowUpSecs is how long a follow-up may go unanswered, and ParkedSecs how long
+	// watched or unverified work may sit, before it returns to review. Zero turns it off.
+	FollowUpSecs uint64 `toml:"follow_up_secs" json:"follow_up_secs"`
+	ParkedSecs   uint64 `toml:"parked_secs" json:"parked_secs"`
 	// How long Ops has to clear a check before the operator hears about it.
 	OpsDeadlineSecs       uint64 `toml:"ops_deadline_secs" json:"ops_deadline_secs"`
 	OpsBrokenDeadlineSecs uint64 `toml:"ops_broken_deadline_secs" json:"ops_broken_deadline_secs"`
@@ -237,6 +241,8 @@ func DefaultConfig() Config {
 
 			ThreadWaitSecs:        DefaultThreadWaitSecs,
 			EmptyReviews:          DefaultEmptyReviews,
+			FollowUpSecs:          DefaultFollowUpSecs,
+			ParkedSecs:            DefaultParkedSecs,
 			OpsDeadlineSecs:       DefaultOpsDeadlineSecs,
 			OpsBrokenDeadlineSecs: DefaultOpsBrokenDeadlineSecs,
 		},

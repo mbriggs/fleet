@@ -128,3 +128,76 @@ func (d *Database) RecentRoutineRuns(ctx context.Context, agent fleet.AgentID, r
 	}
 	return out, sqlErr(rows.Err())
 }
+
+// ParkedThreads lists idle threads that have sat unchanged since Ops parked
+// them. Threads already waiting for a review are left out.
+func (d *Database) ParkedThreads(ctx context.Context) ([]fleet.ParkedThread, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT t.id,t.revision,t.disposition,t.updated_at,
+ coalesce(a.id,0),coalesce(a.action,''),coalesce(a.created_at,'')
+ FROM threads t LEFT JOIN ops_actions a ON a.thread_id=t.id AND a.revision=t.revision AND a.is_review=1
+ WHERE `+threadIdle+` AND NOT (`+reviewEligible+`)
+ AND (a.action IN ('watching','dispatch') OR t.disposition='delivered') ORDER BY t.id`)
+	if err != nil {
+		return nil, sqlErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []fleet.ParkedThread
+	for rows.Next() {
+		var p fleet.ParkedThread
+		var updated string
+		var reviewed sql.NullString
+		if err := rows.Scan(&p.ID, &p.Revision, &p.Disposition, &updated, &p.Decision, &p.Verdict, &reviewed); err != nil {
+			return nil, sqlErr(err)
+		}
+		if p.Since, err = fleet.ParseTimestamp(updated); err != nil {
+			return nil, err
+		}
+		at, err := nullTimestamp(reviewed)
+		if err != nil {
+			return nil, err
+		}
+		if at != nil && at.Time.After(p.Since.Time) {
+			p.Since = *at
+		}
+		out = append(out, p)
+	}
+	return out, sqlErr(rows.Err())
+}
+
+// Runs from before this column existed get an empty value, meaning unknown.
+func migrateFleetAccess(ctx context.Context, tx *sql.Tx) error {
+	added, err := addColumnIfMissing(ctx, tx, "sessions", "reached_fleet_at", "TEXT")
+	if err != nil || !added {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE sessions SET reached_fleet_at=''")
+	return sqlErr(err)
+}
+
+// MarkReachedFleet records that a session's own process got through to Fleet.
+func (d *Database) MarkReachedFleet(ctx context.Context, id fleet.SessionID) error {
+	_, err := d.db.ExecContext(ctx, "UPDATE sessions SET reached_fleet_at=? WHERE id=?", fleet.Now(), string(id))
+	return sqlErr(err)
+}
+
+// FleetAccess reports whether each recent routine run reached Fleet, newest
+// first. Only runs where the model took a turn count.
+func (d *Database) FleetAccess(ctx context.Context, h fleet.HarnessKind, p fleet.PermissionMode, limit int) ([]bool, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT reached_fleet_at IS NOT NULL FROM sessions
+ WHERE harness=? AND json_extract(snapshot_json,'$.permissions')=? AND routine_id IS NOT NULL AND turns>0
+ AND status IN ('completed','failed','timed_out') AND coalesce(reached_fleet_at,'-')<>''
+ ORDER BY created_at DESC LIMIT ?`, string(h), string(p), limit)
+	if err != nil {
+		return nil, sqlErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []bool
+	for rows.Next() {
+		var ok bool
+		if err := rows.Scan(&ok); err != nil {
+			return nil, sqlErr(err)
+		}
+		out = append(out, ok)
+	}
+	return out, sqlErr(rows.Err())
+}

@@ -27,3 +27,14 @@ type RoutineRun struct {
 	Finished  Timestamp
 	Decided   bool // recorded at least one review decision
 }
+
+// ParkedThread is an idle thread that Ops set aside, or that was delivered and
+// never verified.
+type ParkedThread struct {
+	ID          ThreadID
+	Revision    int64
+	Disposition ThreadDisposition
+	Since       Timestamp
+	Decision    int64  // the Ops decision that parked it, if any
+	Verdict     string // that decision's verdict
+}

@@ -203,7 +203,23 @@ func (d *Daemon) Shutdown() {
 
 // AuthenticateAgentToken resolves a bearer token presented on agent.sock.
 func (d *Daemon) AuthenticateAgentToken(token string) (fleet.SessionAuth, bool) {
-	return d.reg.authenticateToken(token)
+	auth, ok := d.reg.authenticateToken(token)
+	if ok {
+		d.noteReachedFleet(auth.SessionID)
+	}
+	return auth, ok
+}
+
+// noteReachedFleet records the first contact from a running model. Setup scripts
+// share the token but run outside its sandbox, so they prove nothing.
+func (d *Daemon) noteReachedFleet(id fleet.SessionID) {
+	ctrl := d.reg.getController(id)
+	if ctrl == nil || ctrl.Status() != fleet.StatusRunning || !ctrl.reachedFleet.CompareAndSwap(false, true) {
+		return
+	}
+	if err := d.db.MarkReachedFleet(d.shutdownCtx, id); err != nil {
+		slog.Warn("recording fleet contact", "session", id, "error", err)
+	}
 }
 
 // IsActiveSessionPGID reports whether pgid belongs to a currently running supervised session.

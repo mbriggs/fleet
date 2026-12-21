@@ -334,3 +334,131 @@ func TestEmptyReviewsCloseOnlyOnAReviewDecision(t *testing.T) {
 		}
 	}
 }
+
+func (f *checkFixture) decide(ref fleet.ThreadID, action string) {
+	f.Helper()
+	thr, err := f.d.GetThreadDetail(f.Context(), fleet.OperatorCaller(), string(ref))
+	if err != nil {
+		f.Fatal(err)
+	}
+	r := fleet.OpsReview{Revision: thr.Thread.Revision, Action: action, Reason: "Because"}
+	if action == "watching" {
+		r.Revisit = "p95 rises again"
+	}
+	if _, err := f.d.ReviewThread(f.Context(), fleet.OperatorCaller(), string(ref), r); err != nil {
+		f.Fatal(err)
+	}
+}
+
+func TestStaleWatchReturnsToOpsThenOperator(t *testing.T) {
+	f := newCheckFixture(t, "echo ok")
+	f.pause(fleet.ActionPause)
+	thr := f.thread("Latency")
+	f.decide(thr.ID, "watching")
+	reminders := func() (n int) {
+		detail, err := f.d.GetThreadDetail(t.Context(), fleet.OperatorCaller(), string(thr.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range detail.Posts {
+			if p.AuthorKind == fleet.AuthorSystem && strings.Contains(p.Body, "back in review") {
+				n++
+			}
+		}
+		return n
+	}
+	f.now = f.now.Add(6 * 24 * time.Hour)
+	f.check()
+	if reminders() != 0 {
+		t.Fatal("reminded before the limit")
+	}
+	f.now = f.now.Add(25 * time.Hour)
+	f.check()
+	f.check()
+	if reminders() != 1 {
+		t.Fatalf("want one reminder, got %d", reminders())
+	}
+	// The reminder carries the real time, so bring the simulated clock back to it.
+	f.now, f.d.opsClock = time.Now().UTC(), opsCheckClock{}
+	f.check()
+	// Ops can review it again, and doing so settles it.
+	waiting, err := f.d.db.WaitingThreads(t.Context())
+	if err != nil || len(waiting) != 1 {
+		t.Fatalf("thread did not return to review: %v %v", waiting, err)
+	}
+	f.awake(130 * time.Minute)
+	if len(f.inbox()) != 1 || len(f.out.take()) != 0 {
+		t.Fatal("ops should hear before the operator")
+	}
+	f.awake(65 * time.Minute)
+	if sent := f.out.take(); len(sent) != 1 {
+		t.Fatalf("operator should hear once ops misses the deadline: %v", sent)
+	}
+	f.decide(thr.ID, "escalate")
+	f.check()
+	if waiting, err := f.d.db.WaitingThreads(t.Context()); err != nil || len(waiting) != 0 {
+		t.Fatal(waiting, err)
+	}
+}
+
+func TestParkedReminderLimits(t *testing.T) {
+	cfg := fleet.DefaultConfig().Watchdog
+	now := time.Now().UTC()
+	day := 24 * time.Hour
+	for _, tc := range []struct {
+		name        string
+		verdict     string
+		disposition fleet.ThreadDisposition
+		age         time.Duration
+		want        string
+	}{
+		{"fresh follow-up", "dispatch", fleet.ThreadOpen, 23 * time.Hour, ""},
+		{"unanswered follow-up", "dispatch", fleet.ThreadOpen, 25 * time.Hour, "got no answer"},
+		{"follow-up on delivered work", "dispatch", fleet.ThreadDelivered, 25 * time.Hour, "got no answer"},
+		{"recent watch", "watching", fleet.ThreadOpen, 6 * day, ""},
+		{"stale watch", "watching", fleet.ThreadOpen, 8 * day, "revisit condition"},
+		{"recent delivery", "", fleet.ThreadDelivered, 6 * day, ""},
+		{"unverified delivery", "", fleet.ThreadDelivered, 8 * day, "never verified"},
+		{"waiting on the operator", "escalate", fleet.ThreadOpen, 30 * day, ""},
+	} {
+		p := fleet.ParkedThread{Verdict: tc.verdict, Disposition: tc.disposition, Since: fleet.NewTimestamp(now.Add(-tc.age))}
+		got := parkedReminder(p, cfg, now)
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+		if off := parkedReminder(p, fleet.WatchdogConfig{}, now); off != "" {
+			t.Errorf("%s: zero should turn it off, got %q", tc.name, off)
+		}
+	}
+}
+
+func TestFleetAccessNeedsRepeatedMisses(t *testing.T) {
+	for _, tc := range []struct {
+		runs []bool
+		ok   bool
+	}{{nil, true}, {[]bool{true, false}, true}, {[]bool{false}, true}, {[]bool{false, true}, true}, {[]bool{false, false}, false}} {
+		if ok, detail := fleetAccess(tc.runs); ok != tc.ok {
+			t.Errorf("%v: got %v (%s)", tc.runs, ok, detail)
+		}
+	}
+}
+
+func TestOnlyARunningModelCountsAsReachingFleet(t *testing.T) {
+	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	id := fleet.NewSessionID()
+	ctrl := NewSessionController(t.Context(), fleet.StatusPreparing)
+	if err := d.reg.reserveSlot(id, ctrl); err != nil {
+		t.Fatal(err)
+	}
+	defer d.reg.releaseSlot(id)
+	token := d.reg.issueSessionToken(fleet.SessionAuth{SessionID: id, AgentID: "ops"})
+	d.AuthenticateAgentToken(token)
+	if ctrl.reachedFleet.Load() {
+		t.Fatal("a setup script counted as the model")
+	}
+	ctrl.SetStatus(fleet.StatusRunning)
+	d.AuthenticateAgentToken(token)
+	if !ctrl.reachedFleet.Load() {
+		t.Fatal("the running model was not recorded")
+	}
+}

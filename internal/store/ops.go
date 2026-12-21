@@ -31,12 +31,15 @@ func migrateOps(ctx context.Context, tx *sql.Tx) error {
 
 // The review rows themselves are the durable revision cursor. Filter before LIMIT
 // so a busy inbox cannot hide older, unreviewed work.
-const reviewEligible = `t.closed_at IS NULL AND coalesce(t.key,'') <> 'inbox'
+const reviewEligible = threadIdle + `
  AND NOT EXISTS(SELECT 1 FROM ops_actions a WHERE a.thread_id=t.id AND a.revision=t.revision AND a.is_review=1)
+ AND (SELECT p.author_kind FROM thread_posts p WHERE p.thread_id=t.id ORDER BY p.id DESC LIMIT 1) IN ('agent','monitor','system')`
+
+// threadIdle matches open threads that no session, question or message is about to move.
+const threadIdle = `t.closed_at IS NULL AND coalesce(t.key,'') <> 'inbox'
  AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.thread_id=t.id AND s.status IN (` + fleet.ExecutingStatusesSQL + `))
  AND NOT EXISTS(SELECT 1 FROM sessions s JOIN questions q ON q.session_id=s.id WHERE s.thread_id=t.id AND q.status='pending')
- AND NOT EXISTS(SELECT 1 FROM pending_messages m WHERE m.thread_id=t.id)
- AND (SELECT p.author_kind FROM thread_posts p WHERE p.thread_id=t.id ORDER BY p.id DESC LIMIT 1) IN ('agent','monitor','system')`
+ AND NOT EXISTS(SELECT 1 FROM pending_messages m WHERE m.thread_id=t.id)`
 
 func (d *Database) RecordOps(ctx context.Context, a *fleet.OpsDecision) error {
 	review := a.Action == "dispatch" || a.Action == "recommend-dismiss" || a.Action == "watching" || a.Action == "escalate"
