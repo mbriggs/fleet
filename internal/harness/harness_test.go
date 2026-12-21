@@ -112,6 +112,66 @@ func TestCodexAdapterAndParser(t *testing.T) {
 	}
 }
 
+func TestReadOnlySessionsReachOnlyTheAgentSocket(t *testing.T) {
+	t.Parallel()
+	const sock = "/tmp/fleet home/agent.sock"
+
+	codex := For(fleet.HarnessCodex).BuildHeadless(RunSpec{
+		Permissions: fleet.PermissionReadOnly,
+		AgentSocket: sock,
+		ExtraArgs:   []string{"--disable", "network_proxy", "-c", `default_permissions=":workspace"`, "-c", "model_verbosity=low"},
+	})
+	joined := strings.Join(codex.Args, "\n")
+	for _, want := range []string{
+		"--enable\nnetwork_proxy",
+		`default_permissions="fleet-read-only"`,
+		`permissions.fleet-read-only.extends=":read-only"`,
+		`permissions.fleet-read-only.network.unix_sockets={"/tmp/fleet home/agent.sock"="allow"}`,
+		"approval_policy=never",
+		"model_verbosity=low",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("codex args missing %q: %v", want, codex.Args)
+		}
+	}
+	if strings.Contains(joined, "--disable") || strings.Contains(joined, ":workspace") || strings.Contains(joined, "sandbox_mode") {
+		t.Errorf("codex sandbox can be overridden: %v", codex.Args)
+	}
+
+	claude := For(fleet.HarnessClaude).BuildHeadless(RunSpec{Permissions: fleet.PermissionReadOnly, AgentSocket: sock, Workdir: "/repo"})
+	flag := func(name string) string {
+		i := slices.Index(claude.Args, name)
+		if i < 0 || i+1 >= len(claude.Args) {
+			t.Fatalf("claude args missing %s: %v", name, claude.Args)
+		}
+		return claude.Args[i+1]
+	}
+	if !slices.Contains(claude.Args, "--restricted") || flag("--permission-mode") != "dontAsk" {
+		t.Errorf("claude read-only session inherits user permissions: %v", claude.Args)
+	}
+	for _, rule := range strings.Split(flag("--allowedTools"), ",") {
+		if !strings.HasPrefix(rule, "Bash(fleet ") {
+			t.Errorf("claude read-only session may run %q", rule)
+		}
+	}
+	var settings struct {
+		Sandbox struct {
+			Enabled                  bool
+			AllowUnsandboxedCommands bool
+			Network                  struct{ AllowUnixSockets, AllowedDomains []string }
+			Filesystem               struct{ DenyWrite []string }
+		}
+	}
+	if err := json.Unmarshal([]byte(flag("--settings")), &settings); err != nil {
+		t.Fatal(err)
+	}
+	sb := settings.Sandbox
+	if !sb.Enabled || sb.AllowUnsandboxedCommands || !slices.Equal(sb.Network.AllowUnixSockets, []string{sock}) ||
+		len(sb.Network.AllowedDomains) != 0 || !slices.Contains(sb.Filesystem.DenyWrite, "/repo") {
+		t.Errorf("unexpected claude sandbox: %+v", sb)
+	}
+}
+
 func TestAgyAndScriptAdapters(t *testing.T) {
 	t.Parallel()
 	agy := For(fleet.HarnessAgy)

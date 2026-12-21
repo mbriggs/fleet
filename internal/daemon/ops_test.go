@@ -159,6 +159,29 @@ func TestEmptyReviewRoutineSkipsHarness(t *testing.T) {
 	}
 }
 
+func TestReviewWithoutOutcomeFails(t *testing.T) {
+	d, _, _ := opsFixture(t)
+	h := fleet.HarnessScript
+	op := fleet.OperatorCaller()
+	if _, err := d.CreateAgent(op, CreateAgentInput{Name: "ops", Harness: &h, Template: fleet.TemplateOps}); err != nil {
+		t.Fatal(err)
+	}
+	body := "echo done"
+	if _, err := d.CreateRoutine(op, "ops", CreateRoutineInput{Name: "review", Template: fleet.RoutineTemplateReview, Instructions: &body}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := d.TriggerRoutine(t.Context(), op, "ops", "review", fleet.TriggerManual, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err = d.WaitForSession(t.Context(), s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if s.Status != fleet.StatusFailed || s.Error == nil || !strings.Contains(*s.Error, "without reporting an outcome") {
+		t.Fatalf("silent review: status=%s error=%v", s.Status, s.Error)
+	}
+}
+
 func TestCorrectionCanReopenAndRedirectWithMemory(t *testing.T) {
 	d, ops, thr := opsFixture(t)
 	ctx := t.Context()

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -59,10 +60,8 @@ func appendCodexCommonFlags(args []string, spec RunSpec) []string {
 
 	switch spec.Permissions {
 	case fleet.PermissionReadOnly:
-		args = append(args,
-			"-c", "sandbox_mode=read-only",
-			"-c", "approval_policy=never",
-		)
+		args = append(args, codexReadOnlySandbox(spec.AgentSocket)...)
+		args = append(args, "-c", "approval_policy=never")
 	case fleet.PermissionWorkspaceWrite:
 		args = append(args,
 			"-c", "sandbox_mode=workspace-write",
@@ -73,6 +72,23 @@ func appendCodexCommonFlags(args []string, spec RunSpec) []string {
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 	}
 	return args
+}
+
+// codexReadOnlySandbox keeps the filesystem read-only and the network closed except for
+// Fleet's agent socket. network_proxy enforces that limit: without it, enabling the
+// profile's network opens the internet and every local socket.
+func codexReadOnlySandbox(agentSocket string) []string {
+	if agentSocket == "" {
+		return []string{"-c", "sandbox_mode=read-only"}
+	}
+	const profile = "permissions.fleet-read-only."
+	return []string{
+		"--enable", "network_proxy",
+		"-c", `default_permissions="fleet-read-only"`,
+		"-c", profile + `extends=":read-only"`,
+		"-c", profile + "network.enabled=true",
+		"-c", profile + "network.unix_sockets={" + strconv.Quote(agentSocket) + `="allow"}`,
+	}
 }
 
 func (codexImpl) BuildInteractiveAttach(sessionID string) CommandSpec {
