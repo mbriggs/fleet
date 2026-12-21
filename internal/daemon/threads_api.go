@@ -121,6 +121,22 @@ func (d *Daemon) replyThreadLocked(
 	replyChannel *string,
 	expected int64,
 ) (fleet.ThreadPost, fleet.SessionRecord, error) {
+	kind, id := threadPostAuthor(caller)
+	return d.postThreadTurn(ctx, kind, id, agent, thread, body, mode, replyChannel, expected)
+}
+
+// postThreadTurn posts as the given author, then starts or queues the agent's turn.
+func (d *Daemon) postThreadTurn(
+	ctx context.Context,
+	authorKind fleet.ThreadAuthorKind,
+	authorID string,
+	agent fleet.AgentDef,
+	thread fleet.ThreadRecord,
+	body string,
+	mode *fleet.HandoffMode,
+	replyChannel *string,
+	expected int64,
+) (fleet.ThreadPost, fleet.SessionRecord, error) {
 	unlock := d.reg.lockThreadDispatch(thread.ID)
 	defer unlock()
 
@@ -132,7 +148,6 @@ func (d *Daemon) replyThreadLocked(
 		return fleet.ThreadPost{}, fleet.SessionRecord{}, fleet.Conflict("pending tool approval on this thread; approve or deny it explicitly before replying")
 	}
 
-	authorKind, authorID := threadPostAuthor(caller)
 	var nextDisp *fleet.ThreadDisposition
 	if thread.Disposition != fleet.ThreadOpen {
 		open := fleet.ThreadOpen

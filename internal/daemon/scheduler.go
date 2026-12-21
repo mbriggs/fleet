@@ -55,6 +55,9 @@ func (d *Daemon) runSchedulerIteration(bootTime time.Time, lastWatchdog, lastPru
 		if _, err := d.EvaluateOpsWatchdogAt(ctx, time.Now().UTC()); err != nil {
 			slog.Warn("ops watchdog evaluation failed", "error", err)
 		}
+		if err := d.EvaluateOpsChecksAt(ctx, time.Now()); err != nil {
+			slog.Warn("ops checks failed", "error", err)
+		}
 		*lastWatchdog = time.Now()
 	}
 

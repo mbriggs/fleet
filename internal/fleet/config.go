@@ -209,6 +209,13 @@ type WatchdogConfig struct {
 	MaxSilenceSecs  uint64 `toml:"max_silence_secs" json:"max_silence_secs"`
 	BaseBackoffSecs uint64 `toml:"base_backoff_secs" json:"base_backoff_secs"`
 	MaxBackoffSecs  uint64 `toml:"max_backoff_secs" json:"max_backoff_secs"`
+	// ThreadWaitSecs is how long a thread may wait for a review. Zero turns it off.
+	ThreadWaitSecs uint64 `toml:"thread_wait_secs" json:"thread_wait_secs"`
+	// EmptyReviews is how many reviews in a row may decide nothing. Zero turns it off.
+	EmptyReviews uint32 `toml:"empty_reviews" json:"empty_reviews"`
+	// How long Ops has to clear a check before the operator hears about it.
+	OpsDeadlineSecs       uint64 `toml:"ops_deadline_secs" json:"ops_deadline_secs"`
+	OpsBrokenDeadlineSecs uint64 `toml:"ops_broken_deadline_secs" json:"ops_broken_deadline_secs"`
 }
 
 func DefaultConfig() Config {
@@ -227,6 +234,11 @@ func DefaultConfig() Config {
 			MaxSilenceSecs:  DefaultWatchdogMaxSilenceSecs,
 			BaseBackoffSecs: DefaultWatchdogBaseBackoffSecs,
 			MaxBackoffSecs:  DefaultWatchdogMaxBackoffSecs,
+
+			ThreadWaitSecs:        DefaultThreadWaitSecs,
+			EmptyReviews:          DefaultEmptyReviews,
+			OpsDeadlineSecs:       DefaultOpsDeadlineSecs,
+			OpsBrokenDeadlineSecs: DefaultOpsBrokenDeadlineSecs,
 		},
 	}
 }
