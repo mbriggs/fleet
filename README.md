@@ -317,7 +317,7 @@ Anyone who logs in has full operator access. Browsers send the login cookie to e
 
 Telegram uses outbound long-polling, so `fleet` needs no inbound ports or webhooks. `fleet telegram setup` locks traffic to your numeric Telegram user ID in a direct message chat and writes the bot token to `$FLEET_HOME/secrets.toml` with mode `0600`. If you store `op://` 1Password references in `secrets.toml`, `fleet secret sync` and `make install` cache their resolved values in macOS Keychain for offline fallback.
 
-The daemon starts before it reads Telegram's secrets. If macOS shows a Keychain prompt after an upgrade, everything except Telegram keeps running, and messages queue until you approve it.
+The daemon starts before it reads Telegram's secrets. Each install recreates its Keychain entries, so the new build can read them without a prompt. If 1Password doesn't answer during the install, the old entries stay and macOS may ask you to approve them. Until you do, everything except Telegram keeps running, and messages queue.
 
 ```sh
 printf '%s' "$BOT_TOKEN" | fleet telegram setup --token-stdin --user-id 123456789

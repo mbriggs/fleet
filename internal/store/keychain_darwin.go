@@ -97,19 +97,14 @@ static OSStatus fleet_kc_get(const char *service, const char *account, void **ou
     *outLen = len;
     return errSecSuccess;
 }
-
-static OSStatus fleet_kc_delete(const char *service, const char *account) {
-    CFMutableDictionaryRef query = fleet_kc_query(service, account);
-    if (!query) return errSecAllocate;
-    OSStatus status = SecItemDelete(query);
-    CFRelease(query);
-    return status;
-}
 */
 import "C"
 
 import (
+	"context"
 	"fmt"
+	"os/exec"
+	"time"
 	"unsafe"
 
 	"github.com/mbriggs/fleet/internal/fleet"
@@ -117,11 +112,19 @@ import (
 
 const keychainSupported = true
 
+const keychainDeleteTimeout = 30 * time.Second
+
+// keychainSet recreates the entry instead of updating it. Every build has a new ad hoc
+// signature, and macOS trusts only the build that created an entry, so an updated entry
+// would prompt on each read after a rebuild. If the old entry can't be removed, the
+// value is still updated in place.
 func keychainSet(service, account string, secret []byte) error {
 	cService := C.CString(service)
 	defer C.free(unsafe.Pointer(cService))
 	cAccount := C.CString(account)
 	defer C.free(unsafe.Pointer(cAccount))
+
+	keychainDelete(service, account)
 
 	var dataPtr unsafe.Pointer
 	if len(secret) > 0 {
@@ -154,10 +157,10 @@ func keychainGet(service, account, logicalKey string) ([]byte, error) {
 	return C.GoBytes(outPtr, C.int(outLen)), nil
 }
 
+// keychainDelete uses Apple's security tool because SecItemDelete refuses entries that
+// another build created.
 func keychainDelete(service, account string) {
-	cService := C.CString(service)
-	defer C.free(unsafe.Pointer(cService))
-	cAccount := C.CString(account)
-	defer C.free(unsafe.Pointer(cAccount))
-	_ = C.fleet_kc_delete(cService, cAccount)
+	ctx, cancel := context.WithTimeout(context.Background(), keychainDeleteTimeout)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "/usr/bin/security", "delete-generic-password", "-s", service, "-a", account).Run()
 }
