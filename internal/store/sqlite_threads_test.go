@@ -204,6 +204,14 @@ func TestThreadLifecycleCASUpsertAndDerivedSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	all, err := db.ListThreadPosts(ctx, thr.ID, 50)
+	if err != nil || len(all) < 2 {
+		t.Fatalf("ListThreadPosts = %+v, %v", all, err)
+	}
+	if latest, err := db.ListThreadPosts(ctx, thr.ID, 1); err != nil || len(latest) != 1 || latest[0].ID != all[len(all)-1].ID {
+		t.Fatalf("a limited list must keep the newest post, got %+v err=%v", latest, err)
+	}
+
 	summaries, err := db.ListThreads(ctx, ThreadFilter{AgentID: &aid})
 	if err != nil || len(summaries) != 2 {
 		t.Fatalf("ListThreads = %+v, %v", summaries, err)

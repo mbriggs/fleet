@@ -258,6 +258,22 @@ fleet attach <session-id> --rex
 
 `fleet attach` opens the underlying harness interactively in the session's working directory. Pass `--rex` to open the takeover inside a new Rex terminal window.
 
+### Work from the terminal
+
+`fleet tui` shows pending questions and open threads, and updates as they change. Questions come first, then threads that failed, are blocked or need an Ops decision.
+
+```sh
+fleet tui
+```
+
+- On a question, press a number to choose an option, then Enter to send it. Press `r` to write an answer instead. In a narrow terminal, press Enter to open the question first.
+- On a thread, press `r` to reply, `v` to verify or `d` to dismiss. Both verify and dismiss need a reason, and Fleet rejects them if the thread changed while you were typing. If Ops suggests dismissing it, press `a`, then Enter to accept.
+- While writing a reply to an agent with a repository, Tab switches between Ask, Send and Design. Esc closes the reply and keeps your draft until you quit.
+
+Control and invisible characters in agent text appear as symbols such as `␛`, so a command can't hide part of itself from you.
+
+Monitors, routines, memory and settings are still in the dashboard and the CLI.
+
 ### Schedule one-shot runs
 
 To trigger an agent or routine once at a relative offset or RFC 3339 timestamp without changing its cron schedule, use `fleet schedule`:

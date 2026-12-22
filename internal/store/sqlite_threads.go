@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mbriggs/fleet/internal/fleet"
@@ -501,14 +502,14 @@ func (d *Database) ListThreads(ctx context.Context, filter ThreadFilter) ([]flee
 	return out, sqlErr(rows.Err())
 }
 
-// ListThreadPosts returns append-only posts on threadID in chronological order.
+// ListThreadPosts returns the latest posts on threadID, oldest first.
 func (d *Database) ListThreadPosts(ctx context.Context, threadID fleet.ThreadID, limit int) ([]fleet.ThreadPost, error) {
 	lim := clampLimit(limit, 200, 1000)
 	rows, err := d.db.QueryContext(ctx, `
 		SELECT id, thread_id, session_id, author_kind, author_id, post_kind, disposition, body, payload_json, created_at
 		FROM thread_posts
 		WHERE thread_id = ?
-		ORDER BY id ASC
+		ORDER BY id DESC
 		LIMIT ?
 	`, string(threadID), lim)
 	if err != nil {
@@ -524,6 +525,7 @@ func (d *Database) ListThreadPosts(ctx context.Context, threadID fleet.ThreadID,
 		}
 		out = append(out, post)
 	}
+	slices.Reverse(out)
 	return out, sqlErr(rows.Err())
 }
 
