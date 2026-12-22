@@ -93,6 +93,17 @@ func TestTelegramMultiChunkThreadReplyRouting(t *testing.T) {
 		t.Fatalf("expected workspace thread prefix in first chunk, got %q", firstChunkText[:min(len(firstChunkText), 120)])
 	}
 
+	// Fleet records message IDs after it has sent every chunk.
+	for {
+		if rec, err := d.LookupTelegramMessage(ctx, fleet.OperatorCaller(), "701"); err == nil && rec != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("chunk 1 was never recorded")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
 	// Replying to chunk #1 (message_id=701, NOT the last chunk!) must route directly to the 'app' thread.
 	handleReplyMessage(ctx, client, d, "701", "follow-up from chunk one")
 

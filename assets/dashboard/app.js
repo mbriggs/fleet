@@ -279,23 +279,41 @@ function pulseLiveDot() {
 }
 
 let pendingRefresh = { roster: false, agent: false, thread: false };
+let refreshDue = Infinity;
+let refreshing = false;
 
+// Steady events must not postpone a refresh or overlap one in flight. Either would
+// leave the page stale for as long as an agent keeps talking.
 export function scheduleRefresh(delay = 180, { roster = true, agent = true, thread = true } = {}) {
   pendingRefresh.roster = pendingRefresh.roster || roster;
   pendingRefresh.agent = pendingRefresh.agent || agent;
   pendingRefresh.thread = pendingRefresh.thread || thread;
+  const due = Date.now() + delay;
+  if (due >= refreshDue) return;
+  refreshDue = due;
+  if (!refreshing) armRefresh();
+}
+
+function armRefresh() {
   clearTimeout(state.refreshTimer);
-  state.refreshTimer = setTimeout(async () => {
-    const need = { ...pendingRefresh };
-    pendingRefresh = { roster: false, agent: false, thread: false };
-    try {
-      if (need.roster) await refreshRoster();
-      if (need.agent && state.view === 'agent') await refreshAgent();
-      if (need.thread && state.view === 'thread') await refreshActiveThread();
-    } catch (err) {
-      console.warn('refresh failed', err);
-    }
-  }, delay);
+  state.refreshTimer = setTimeout(runRefresh, Math.max(0, refreshDue - Date.now()));
+}
+
+async function runRefresh() {
+  const need = { ...pendingRefresh };
+  pendingRefresh = { roster: false, agent: false, thread: false };
+  refreshDue = Infinity;
+  refreshing = true;
+  try {
+    if (need.roster) await refreshRoster();
+    if (need.agent && state.view === 'agent') await refreshAgent();
+    if (need.thread && state.view === 'thread') await refreshActiveThread();
+  } catch (err) {
+    console.warn('refresh failed', err);
+  } finally {
+    refreshing = false;
+    if (refreshDue !== Infinity) armRefresh();
+  }
 }
 
 function setLiveStatus(online) {
@@ -303,8 +321,9 @@ function setLiveStatus(online) {
   $('liveText').textContent = online ? 'LIVE' : 'RECONNECTING';
 }
 
+// Includes every kind that can become an agent's latest line (LastLineOf in internal/fleet).
 const ROSTER_VISIBLE_KINDS = new Set([
-  'assistant', 'result', 'tool', 'user', 'answer', 'error', 'warning',
+  'assistant', 'result', 'tool', 'user', 'answer', 'resume', 'error', 'warning', 'stdout', 'stderr',
 ]);
 
 function handleLiveEvent(data) {
