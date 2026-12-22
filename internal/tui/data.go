@@ -20,6 +20,7 @@ import (
 const (
 	questionLimit = 500
 	threadLimit   = 200
+	sessionLimit  = 500
 )
 
 // API is the part of the daemon client this package calls.
@@ -32,6 +33,8 @@ type snapshot struct {
 	questions []api.QuestionDTO
 	threads   []fleet.ThreadSummary
 	agents    map[fleet.AgentID]api.AgentSummaryDTO
+	order     []fleet.AgentID
+	sessions  []api.SessionSummaryDTO
 	alerts    int      // monitors that need the operator
 	problems  []string // faults in Fleet itself
 }
@@ -59,6 +62,31 @@ func (it item) id() string {
 		return "question:" + string(it.question.ID)
 	}
 	return "thread:" + string(it.thread.ID)
+}
+
+// agent is empty for a question that no agent asked.
+func (it item) agent() fleet.AgentID {
+	if it.thread != nil {
+		return it.thread.AgentID
+	}
+	if it.question.AgentID != nil {
+		return *it.question.AgentID
+	}
+	return ""
+}
+
+func (it item) title() string {
+	if it.question != nil {
+		return cleanLine(it.question.Body)
+	}
+	return cleanLine(it.thread.Title)
+}
+
+func (it item) at() fleet.Timestamp {
+	if it.question != nil {
+		return it.question.CreatedAt
+	}
+	return it.thread.UpdatedAt
 }
 
 func (it item) needsYou() bool {
@@ -148,6 +176,10 @@ func (m *Model) loadSnapshot() tea.Cmd {
 		msg.agents = make(map[fleet.AgentID]api.AgentSummaryDTO, len(agents))
 		for _, a := range agents {
 			msg.agents[a.Name] = a
+			msg.order = append(msg.order, a.Name)
+		}
+		if msg.err = m.api.Get(ctx, "/api/sessions?limit="+strconv.Itoa(sessionLimit), &msg.sessions); msg.err != nil {
+			return msg
 		}
 		var health api.HealthResponse
 		if msg.err = m.api.Get(ctx, "/api/health", &health); msg.err != nil {

@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"image/color"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,10 +20,14 @@ import (
 const (
 	maxTextWidth = 84
 	maxPosts     = 50
+	// questionPosts is the context under a question. Its thread has the rest.
+	questionPosts = 4
 )
 
 type styles struct {
 	bar, sheet, choice, strong, muted, active, failed, plain lipgloss.Style
+	pick, wait, clip, rule                                   lipgloss.Style
+	lift                                                     color.Color
 }
 
 // newStyles takes its colors from DESIGN.md, lightened where a dark terminal needs it.
@@ -33,96 +39,155 @@ func newStyles(dark bool) styles {
 	}
 	return styles{
 		bar:    lipgloss.NewStyle().Foreground(paper).Background(pick(ink, lipgloss.Color("#393A33"))),
-		sheet:  lipgloss.NewStyle().Foreground(ink).Background(yellow).Bold(true),
+		sheet:  lipgloss.NewStyle().Foreground(ink).Background(yellow),
+		pick:   lipgloss.NewStyle().Foreground(paper).Background(ink).Bold(true),
 		choice: lipgloss.NewStyle().Foreground(pick(paper, ink)).Background(pick(ink, paper)).Bold(true),
 		strong: lipgloss.NewStyle().Bold(true),
 		muted:  fg("#5A5B53", "#A9A89D"),
 		active: fg("#154DDA", "#8FB0FF"),
 		failed: fg("#BF3018", "#FF8F78"),
+		wait:   fg("#845200", "#FFD52A"),
+		clip:   fg("#181915", "#F6F5EF"),
+		rule:   fg("#A9A89D", "#6D6E60"),
 		plain:  lipgloss.NewStyle(),
+		lift:   pick(lipgloss.Color("#EAE9E0"), lipgloss.Color("#2E2F26")),
 	}
 }
 
-func (m *Model) narrow() bool { return m.width < wideWidth }
+// Each state has its own shape, so nothing depends on color alone.
+const (
+	markQuestion = "◆"
+	markOps      = "◇"
+	markFailed   = "■"
+	markWorking  = "●"
+)
 
-func (m *Model) listWidth() int {
-	if m.narrow() {
-		return m.width
-	}
-	return min(max(m.width*2/5, 40), 60)
+// frame divides the terminal's rows between the score, the selected item and the queue.
+type frame struct {
+	track   int // column where tracks start
+	gutter  int // width beside the item for its agent, or 0
+	lanes   int
+	perLane int
+	score   int
+	head    int // the thread title, which stays put while messages scroll
+	body    int
+	queue   int
+	gap     int // blank rows between sections
 }
 
-func (m *Model) detailWidth() int {
-	if m.narrow() {
-		return m.width
+func (m *Model) frame() frame {
+	f := frame{track: 13, perLane: 1}
+	if m.width >= 70 {
+		f.track, f.gutter = 16, 16
 	}
-	return m.width - m.listWidth() - 3
-}
-
-func (m *Model) bodyHeight() int {
-	h := m.height - 2
+	if m.width >= 100 {
+		f.track, f.gutter = 24, 24
+	}
+	if m.height >= 28 {
+		f.gap = 1
+	}
+	rest := m.height - 2 - f.gap
 	if m.compose != composeNone {
-		h -= composerHeight + 1
+		rest -= composerHeight + 1
+		if m.height >= 18 {
+			rest--
+		}
 	}
-	return max(h, 1)
+	lanes := len(m.lanes())
+	if room := m.height/2 - 2; m.width >= 50 && m.height >= 18 && lanes > 0 {
+		switch {
+		case m.height >= 34 && lanes*3-1 <= room:
+			f.perLane = 3
+		case m.height >= 28 && lanes*2 <= room:
+			f.perLane = 2
+		}
+		f.lanes = min(lanes, room/f.perLane)
+		f.score = 1 + f.lanes*f.perLane
+		if f.perLane == 3 {
+			f.lanes, f.score = lanes, lanes*3
+		}
+		rest -= f.score + f.gap + 1
+	}
+	if queued := len(m.upNext()); m.compose == composeNone && queued > 0 && m.height >= 18 {
+		f.queue = min(queued, m.height/12)
+		rest -= f.queue + 1
+	}
+	f.head = min(len(m.renderHead(m.textWidth(f))), max(rest-3, 0))
+	f.body = max(rest-f.head, 1)
+	return f
+}
+
+func (m *Model) textWidth(f frame) int {
+	return max(min(m.width-f.gutter-2, maxTextWidth), 1)
 }
 
 // layout runs after every update because View can't change the scroll position.
 func (m *Model) layout() {
 	follow := m.body.AtBottom() && m.detail != nil && m.compose != composeNone
-	m.body.SetWidth(m.detailWidth())
-	m.body.SetHeight(m.bodyHeight())
-	m.input.SetWidth(max(m.width-2, 1))
-	content := m.renderDetail(m.textWidth())
-	if m.narrow() {
-		content = " " + strings.ReplaceAll(content, "\n", "\n ") // line up with the header and footer
-	}
-	m.body.SetContent(content)
+	f := m.frame()
+	m.body.SetWidth(m.width - f.gutter)
+	m.body.SetHeight(f.body)
+	m.input.Prompt = strings.Repeat(" ", max(f.gutter, 1))
+	m.input.SetWidth(max(m.width-1, 1))
+	m.body.SetContent(strings.Join(m.renderBody(f), "\n"))
 	if follow {
 		m.body.GotoBottom()
 	}
 	if m.option != m.shownOption {
 		m.shownOption = m.option
-		m.showOption()
+		m.showOption(f)
 	}
-}
-
-func (m *Model) textWidth() int {
-	width := m.detailWidth()
-	if m.narrow() {
-		width -= 2
-	}
-	return min(width, maxTextWidth)
 }
 
 // showOption scrolls to a newly chosen answer, since the footer may cut it short.
-func (m *Model) showOption() {
+func (m *Model) showOption(f frame) {
 	it, ok := m.current()
 	if !ok || it.question == nil || m.option < 0 || m.option >= len(it.question.Options) {
 		return
 	}
 	before := *it.question
 	before.Options = before.Options[:m.option]
-	width := m.textWidth()
-	top := lipgloss.Height(strings.Join(m.renderQuestion(before, width), "\n"))
+	top := len(m.renderQuestion(before, f)) - 1
 	if top < m.body.YOffset() || top >= m.body.YOffset()+m.body.Height() {
 		m.body.SetYOffset(top - m.body.Height()/2)
 	}
 }
 
-func (m *Model) View() tea.View {
-	rows := []string{m.header()}
-	switch {
-	case !m.narrow():
-		sep := strings.TrimSuffix(strings.Repeat(m.style.muted.Render(" │ ")+"\n", m.bodyHeight()), "\n")
-		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, m.renderList(), sep, m.body.View()))
-	case m.reading:
-		rows = append(rows, m.body.View())
-	default:
-		rows = append(rows, m.renderList())
+// showAccept keeps the armed row on screen, since the reason above it can be long.
+func (m *Model) showAccept(t fleet.ThreadSummary) {
+	row := lipgloss.Height(strings.Join(m.renderReview(t, m.textWidth(m.frame())), "\n")) - 1
+	if row < m.body.YOffset() || row >= m.body.YOffset()+m.body.Height() {
+		m.body.SetYOffset(row - m.body.Height()/2)
 	}
-	if m.compose != composeNone {
-		rows = append(rows, m.style.bar.Render(fit(m.composerTitle(), m.width)), m.input.View())
+}
+
+func (m *Model) View() tea.View {
+	f := m.frame()
+	rows := []string{m.header()}
+	space := func(n int) {
+		for range n {
+			rows = append(rows, "")
+		}
+	}
+	if m.browsing {
+		rows = append(rows, m.renderBrowser(m.height-2)...)
+	} else {
+		if f.score > 0 {
+			space(f.gap)
+			rows = append(rows, m.renderScore(f)...)
+			space(1)
+		}
+		rows = append(rows, m.renderItem(f)...)
+		if m.compose != composeNone {
+			if m.height >= 18 {
+				space(1)
+			}
+			rows = append(rows, m.style.bar.Render(fit(m.composerTitle(), m.width)), m.input.View())
+		} else if f.queue > 0 {
+			space(1)
+			rows = append(rows, m.renderQueue(f)...)
+		}
+		space(f.gap)
 	}
 	rows = append(rows, m.footer())
 	v := tea.NewView(strings.Join(rows, "\n"))
@@ -135,30 +200,11 @@ func (m *Model) View() tea.View {
 }
 
 func (m *Model) header() string {
-	left := m.style.bar.Render(" fleet  ")
+	left := m.style.bar.Bold(true).Render(" ▚▞ fleet ")
 	if m.loaded {
-		var questions, threads int
-		for _, it := range m.items {
-			if it.question != nil {
-				questions++
-			} else {
-				threads++
-			}
-		}
-		asked := m.style.bar
-		if questions > 0 {
-			asked = m.style.sheet
-		}
-		left += asked.Render(" "+atLeast(questions, questionLimit, "question", "questions")+" ") +
-			m.style.bar.Render("  "+atLeast(threads, threadLimit, "open thread", "open threads"))
-		if m.snap.alerts > 0 {
-			left += m.style.bar.Render("  " + count(m.snap.alerts, "monitor alert", "monitor alerts"))
-		}
-		if len(m.snap.problems) > 0 {
-			left += m.style.bar.Render("  " + count(len(m.snap.problems), "Fleet problem", "Fleet problems"))
-		}
+		left += m.headerCounts()
 	}
-	right := "live "
+	right := "live  " + m.now().Local().Format(minuteLayout) + " "
 	switch {
 	case m.offline != nil:
 		right = "offline, retrying "
@@ -168,6 +214,44 @@ func (m *Model) header() string {
 	left = ansi.Truncate(left, max(m.width-ansi.StringWidth(right)-1, 0), "…")
 	gap := max(m.width-ansi.StringWidth(left)-ansi.StringWidth(right), 0)
 	return ansi.Truncate(left+m.style.bar.Render(strings.Repeat(" ", gap)+right), m.width, "")
+}
+
+func (m *Model) headerCounts() string {
+	var working, failed int
+	for _, a := range m.snap.agents {
+		if a.Running > 0 {
+			working++
+		}
+	}
+	for _, t := range m.snap.threads {
+		if threadTrouble(t) != "" {
+			failed++
+		}
+	}
+	bar := m.style.bar.GetBackground()
+	on := func(st lipgloss.Style) lipgloss.Style {
+		return lipgloss.NewStyle().Foreground(st.GetForeground()).Background(bar)
+	}
+	light := newStyles(true) // the header is dark in every theme
+	var out string
+	if n := len(m.snap.questions); n > 0 {
+		out += m.style.sheet.Bold(true).Render(" " + atLeast(n, questionLimit, "decision", "decisions") + " ")
+	} else {
+		out += m.style.bar.Render(" no decisions ")
+	}
+	if working > 0 {
+		out += on(light.active).Render("  " + strconv.Itoa(working) + " working")
+	}
+	if failed > 0 {
+		out += on(light.failed).Render("  " + strconv.Itoa(failed) + " failed")
+	}
+	if len(m.snap.problems) > 0 {
+		out += on(light.failed).Render("  " + count(len(m.snap.problems), "Fleet problem", "Fleet problems"))
+	}
+	if m.snap.alerts > 0 {
+		out += m.style.bar.Render("  " + count(m.snap.alerts, "monitor alert", "monitor alerts"))
+	}
+	return out
 }
 
 // atLeast marks a count that reached its limit, because older items are missing from the list.
@@ -193,67 +277,91 @@ func (m *Model) footer() string {
 		}
 		return st.Render(fit(" "+m.notice, m.width))
 	}
-	hint := ""
-	if (m.reading || !m.narrow()) && m.compose == composeNone && !m.body.AtBottom() {
-		hint = "↓ more "
+	hint := m.scrollHint()
+	width := m.width - ansi.StringWidth(hint)
+	line := " "
+	for _, k := range m.help(width - 2) {
+		name, does, _ := strings.Cut(k, " ")
+		line += m.style.strong.Render(name) + m.style.muted.Render(" "+does) + keyGap
 	}
-	keys := m.style.muted.Render(fit(" "+m.help(m.width-2-ansi.StringWidth(hint)), m.width-ansi.StringWidth(hint)))
-	return keys + m.style.strong.Render(hint)
+	return fit(strings.TrimSuffix(line, keyGap), width) + m.style.wait.Render(hint)
 }
 
+func (m *Model) scrollHint() string {
+	switch {
+	case m.browsing:
+		return ""
+	case !m.body.AtBottom() && m.compose != composeNone:
+		return "PgDn ↓ more "
+	case !m.body.AtBottom():
+		return "Space ↓ more "
+	case !m.body.AtTop():
+		return "PgUp ↑ earlier "
+	}
+	return ""
+}
+
+const keyGap = "   "
+
 // help lists the keys that work now. The most dispensable come first and are dropped to fit width.
-func (m *Model) help(width int) string {
-	optional, keys := m.keys()
+func (m *Model) help(width int) []string {
+	optional, keys := m.keys(width)
 	for ; ; optional = optional[1:] {
-		line := strings.Join(append(slices.Clone(keys), optional...), " · ")
-		if len(optional) == 0 || ansi.StringWidth(line) <= width {
-			return line
+		all := slices.Clone(keys)
+		for _, k := range slices.Backward(optional) {
+			all = append(all, k)
+		}
+		if len(optional) == 0 || ansi.StringWidth(strings.Join(all, keyGap)) <= width {
+			return all
 		}
 	}
 }
 
-func (m *Model) keys() (optional, keys []string) {
+func (m *Model) keys(width int) (optional, keys []string) {
 	it, ok := m.current()
-	move := []string{"Space scroll", "↑↓ move"}
+	zoom := "z " + spanName(spans[(m.span+1)%len(spans)])
+	move := []string{"q quit", zoom, "←→ look back", "↑↓ agent", "/ list", "Tab next"}
 	switch {
 	case m.sending:
 		return nil, []string{"Sending…"}
+	case m.browsing:
+		return []string{"↑↓ move"}, []string{"Enter open", "Esc close"}
 	case m.compose == composeReply && m.canPickMode():
 		return []string{"Ctrl+J new line"}, []string{"Enter send", "Tab mode", "Esc keep draft"}
 	case m.compose != composeNone:
 		return []string{"Ctrl+J new line"}, []string{"Enter send", "Esc keep draft"}
+	case m.lookingBack():
+		return []string{zoom}, []string{"←→ other runs", "↑↓ agent", "Esc now"}
+	case !ok && len(m.items) == 0:
+		return []string{zoom}, []string{"↑↓ agent", "←→ look back", "q quit"}
 	case !ok:
-		return nil, []string{"↑↓ move", "q quit"}
-	case m.narrow() && !m.reading:
-		return nil, []string{"↑↓ move", "Enter open", "q quit"}
+		return move, nil
 	case it.question != nil:
-		return move, m.questionKeys(*it.question)
+		return move, m.questionKeys(*it.question, width)
 	case m.accept != 0:
 		return nil, []string{"Enter dismiss this thread", "Esc undo"}
 	case canAccept(*it.thread):
-		return move, []string{"a accept dismissal", "r reply", "v verify", m.leave()}
+		return move, []string{"a accept dismissal", "r reply", "v verify"}
 	}
-	return move, []string{"r reply", "v verify", "d dismiss", m.leave()}
+	return move, []string{"r reply", "v verify", "d dismiss"}
 }
 
-func (m *Model) questionKeys(q api.QuestionDTO) []string {
+func spanName(d time.Duration) string {
+	return count(int(d.Hours()), "hour", "hours")
+}
+
+func (m *Model) questionKeys(q api.QuestionDTO, width int) []string {
 	switch n := len(q.Options); {
 	case m.option >= 0 && m.option < len(q.Options):
-		return []string{"Enter send “" + cleanLine(q.Options[m.option]) + "”", "Esc undo"}
+		room := width - ansi.StringWidth("Enter send “”"+keyGap+"Esc undo")
+		return []string{"Enter send “" + ansi.Truncate(cleanLine(q.Options[m.option]), max(room, 1), "…") + "”", "Esc undo"}
 	case n == 0:
-		return []string{"r answer", m.leave()}
+		return []string{"r answer"}
 	case n == 1:
-		return []string{"1 choose", "r write an answer", m.leave()}
+		return []string{"1 choose", "r write"}
 	default:
-		return []string{fmt.Sprintf("1-%d choose", n), "r write an answer", m.leave()}
+		return []string{fmt.Sprintf("1-%d choose", n), "r write"}
 	}
-}
-
-func (m *Model) leave() string {
-	if m.narrow() {
-		return "Esc back"
-	}
-	return "q quit"
 }
 
 // composerTitle names the target, because a draft can outlive a glance at the list.
@@ -288,38 +396,55 @@ func (m *Model) composerTitle() string {
 	return ""
 }
 
-func (m *Model) renderList() string {
-	width, height := m.listWidth(), m.bodyHeight()
-	if len(m.items) == 0 {
-		return lipgloss.Place(width, height, lipgloss.Left, lipgloss.Top, wrap(m.emptyText(), width))
+// upNext lists what follows the selected item, wrapping around to the start.
+func (m *Model) upNext() []item {
+	i := m.index()
+	if i < 0 {
+		return m.items
 	}
-	var lines []string
-	from, to := 0, 0
-	for i, it := range m.items {
-		if i == 0 || it.needsYou() != m.items[i-1].needsYou() {
-			if i > 0 {
-				lines = append(lines, "")
-			}
-			title := "Threads"
-			if it.needsYou() {
-				title = "Needs you"
-			}
-			lines = append(lines, m.style.strong.Render(fit(title, width)))
+	return slices.Concat(m.items[i+1:], m.items[:i])
+}
+
+func (m *Model) renderQueue(f frame) []string {
+	var rows []string
+	for i, it := range m.upNext()[:f.queue] {
+		label := ""
+		if i == 0 {
+			label = "  Next"
 		}
-		if it.id() == m.selected {
-			from, to = len(lines), len(lines)+2
-			if i == 0 {
-				from = 0
-			}
+		indent := max(f.gutter, 8)
+		rows = append(rows, m.style.muted.Render(fit(label, indent))+m.renderRow(it, m.width-indent-1, m.style.plain)+" ")
+	}
+	return rows
+}
+
+// renderBrowser lists every question and open thread, filtered as the operator types.
+func (m *Model) renderBrowser(height int) []string {
+	found := m.matches()
+	rows := []string{
+		"",
+		m.style.strong.Render(fit(" / "+cleanLine(m.query)+"▏", m.width)),
+		m.style.muted.Render(fit("   "+strconv.Itoa(len(found))+" of "+atLeast(len(m.items), threadLimit, "question or open thread", "questions and open threads"), m.width)),
+		"",
+	}
+	room := max(height-len(rows), 0)
+	at := max(slices.IndexFunc(found, func(it item) bool { return it.id() == m.cursor }), 0)
+	start := max(at-room+1, 0)
+	for _, it := range found[start:min(start+room, len(found))] {
+		if it.id() == m.cursor {
+			rows = append(rows, m.style.choice.Render(" > "+ansi.Strip(m.renderRow(it, m.width-4, m.style.plain))+" "))
+			continue
 		}
-		lines = append(lines, m.renderRow(it, width)...)
+		st := m.style.plain
+		if it.needsYou() {
+			st = m.style.strong
+		}
+		rows = append(rows, "   "+m.renderRow(it, m.width-4, st)+" ")
 	}
-	start := 0
-	if to > height {
-		start = min(to-height, from)
+	for len(rows) < height {
+		rows = append(rows, "")
 	}
-	lines = lines[start:min(start+height, len(lines))]
-	return lipgloss.Place(width, height, lipgloss.Left, lipgloss.Top, strings.Join(lines, "\n"))
+	return rows[:max(height, 0)]
 }
 
 func (m *Model) emptyText() string {
@@ -336,26 +461,35 @@ func (m *Model) emptyText() string {
 	return "No questions or open threads.\n\nStart one with:\nfleet thread start <agent> \"<message>\""
 }
 
-func (m *Model) renderRow(it item, width int) []string {
-	var title, meta, age, badge string
-	if q := it.question; q != nil {
-		title, meta, age = cleanLine(q.Body), m.style.muted.Render(agentName(q.AgentID)), m.age(q.CreatedAt)
-		badge = m.style.sheet.Render(" ? ") + " "
-	} else {
-		title, meta, age = cleanLine(it.thread.Title), m.threadMeta(*it.thread), m.age(it.thread.UpdatedAt)
+// renderRow is one line: state, agent, title and age.
+func (m *Model) renderRow(it item, width int, st lipgloss.Style) string {
+	agentWidth := min(max(width/8, 6), 14)
+	mark, markStyle := m.itemMark(it)
+	age := " " + m.age(it.at())
+	name := it.agent().String()
+	if name == "" {
+		name = "fleet"
 	}
-	marker, st := "  ", m.style.plain
+	title := it.title()
+	if it.thread != nil && opsVerdict(*it.thread) != "" {
+		title = opsVerdict(*it.thread) + ": " + title
+	}
+	left := markStyle.Render(mark) + " " + m.style.strong.Render(fit(name, agentWidth)) + "  "
+	return ansi.Truncate(left+st.Render(fit(title, width-agentWidth-4-ansi.StringWidth(age)))+m.style.muted.Render(age), width, "")
+}
+
+func (m *Model) itemMark(it item) (string, lipgloss.Style) {
 	switch {
-	case it.id() == m.selected:
-		marker, st = "> ", m.style.choice
-	case it.needsYou():
-		st = m.style.strong
+	case it.question != nil:
+		return markQuestion, m.style.wait
+	case threadTrouble(*it.thread) != "":
+		return markFailed, m.style.failed // the title still names an Ops verdict
+	case opsVerdict(*it.thread) != "" || it.thread.NeedsYou:
+		return markOps, m.style.wait
+	case it.thread.Working:
+		return markWorking, m.style.active
 	}
-	age = " " + age
-	return []string{
-		marker + badge + st.Render(fit(title, width-2-ansi.StringWidth(badge)-ansi.StringWidth(age))) + m.style.muted.Render(age),
-		"  " + fit(meta, width-2),
-	}
+	return "·", m.style.muted
 }
 
 func (m *Model) threadMeta(t fleet.ThreadSummary) string {
@@ -364,105 +498,292 @@ func (m *Model) threadMeta(t fleet.ThreadSummary) string {
 }
 
 func (m *Model) threadState(t fleet.ThreadSummary) (string, lipgloss.Style) {
-	switch verdict := opsVerdict(t); {
+	verdict, trouble := opsVerdict(t), threadTrouble(t)
+	switch {
 	case t.NeedsYou:
 		return "waiting for your answer", m.style.strong
+	case verdict != "" && trouble != "":
+		return verdict + ", " + trouble, m.style.failed
+	case trouble != "":
+		return trouble, m.style.failed
 	case verdict != "":
-		return verdict, m.style.strong
-	case t.LastFailed:
-		return "last run failed", m.style.failed
-	case t.Disposition == fleet.ThreadBlocked:
-		return "blocked", m.style.failed
+		return verdict, m.style.wait
 	case t.Working:
 		return "working", m.style.active
 	}
 	return string(t.Disposition), m.style.muted
 }
 
-func (m *Model) renderDetail(width int) string {
-	it, ok := m.current()
-	if !ok {
-		if m.selected == "" {
-			return ""
-		}
-		return wrap(leftList, width)
-	}
-	var out []string
-	if it.question != nil {
-		out = m.renderQuestion(*it.question, width)
-	} else {
-		out = []string{m.style.strong.Render(wrap(cleanLine(it.thread.Title), width)), ansi.Truncate(m.threadMeta(*it.thread)+m.style.muted.Render(" · "+m.ago(it.thread.UpdatedAt)), width, "…")}
-		out = append(out, m.renderReview(*it.thread, width)...)
-	}
+func threadTrouble(t fleet.ThreadSummary) string {
 	switch {
-	case m.detailErr != nil:
-		out = append(out, "", m.style.failed.Render(wrap("Couldn't load the latest messages. "+cleanLine(m.detailErr.Error()), width)))
-	case m.detailFor != it.id():
-		return strings.Join(append(out, "", m.style.muted.Render("Loading messages…")), "\n")
+	case t.LastFailed:
+		return "last run failed"
+	case t.Disposition == fleet.ThreadBlocked:
+		return "blocked"
 	}
-	if m.detail != nil {
-		if it.question != nil {
-			out = append(out, "", m.style.strong.Render(wrap("Thread: "+cleanLine(m.detail.Thread.Title), width)))
-		}
-		out = append(out, m.renderPosts(*m.detail, width)...)
-	}
-	return strings.Join(out, "\n")
+	return ""
 }
 
-func (m *Model) renderQuestion(q api.QuestionDTO, width int) []string {
-	out := []string{
-		m.style.sheet.Render(fit(" "+agentName(q.AgentID)+" asked "+m.ago(q.CreatedAt), width)),
-		"", m.quote(q.Body, width), "",
+// renderHead is the part of a thread that stays put while its messages scroll.
+func (m *Model) renderHead(width int) []string {
+	it, ok := m.current()
+	if !ok || it.thread == nil || m.lookingBack() {
+		return nil
 	}
-	if len(q.Options) > 0 {
-		out = append(out, m.style.strong.Render(fit("Choose an answer", width)))
+	title := strings.Split(wrap(it.title(), width), "\n")
+	if len(title) > 2 {
+		title = []string{title[0], ansi.Truncate(strings.Join(title[1:], " "), width, "…")}
 	}
-	for i, option := range q.Options {
-		number, st := fmt.Sprintf(" %d ", i+1), m.style.plain
-		if i == m.option {
-			st = m.style.choice
+	for i := range title {
+		title[i] = m.style.strong.Render(title[i])
+	}
+	return append(title, ansi.Truncate(m.threadMeta(*it.thread)+m.style.muted.Render(" · "+m.ago(it.thread.UpdatedAt)), width, "…"), "")
+}
+
+func (m *Model) renderItem(f frame) []string {
+	head := m.renderHead(m.textWidth(f))
+	lines := append(head[:min(f.head, len(head))], strings.Split(m.body.View(), "\n")...)
+	gutter := m.renderGutter(f)
+	for i := range lines {
+		side := cell{"", m.style.plain}
+		if i < len(gutter) {
+			side = gutter[i]
 		}
-		label := st.Render(wrap(" "+cleanLine(option)+" ", width-len(number)))
-		out = append(out, lipgloss.JoinHorizontal(lipgloss.Top, m.style.bar.Render(number), label))
+		if m.body.YOffset()+i < m.sheetLines {
+			side.style = m.style.sheet.Bold(side.style.GetBold())
+		}
+		if f.gutter > 0 {
+			lines[i] = side.style.Render(fit("  "+side.text, f.gutter)) + lines[i]
+		}
+	}
+	return lines
+}
+
+// renderGutter identifies whose item is on screen.
+func (m *Model) renderGutter(f frame) []cell {
+	it, ok := m.current()
+	name := m.lane.String()
+	var notes []cell
+	muted := m.style.muted
+	switch {
+	case m.lookingBack():
+		notes = []cell{{"at " + m.at.Local().Format(minuteLayout), muted}}
+	case ok && it.question != nil:
+		if it.question.AgentID == nil {
+			name = "fleet"
+		}
+		notes = []cell{{"asked " + m.ago(it.question.CreatedAt), muted}}
+		if n := len(m.snap.questions); n > 1 {
+			notes = append(notes, cell{fmt.Sprintf("%d of %d", m.index()+1, n), muted})
+		}
+	case name != "":
+		state := m.laneState(m.lane)
+		for part := range strings.SplitSeq(state.text, ", ") {
+			notes = append(notes, cell{part, state.style})
+		}
+	}
+	if name == "" {
+		return nil
+	}
+	var out []cell
+	if ok && it.question != nil && !m.lookingBack() {
+		out = append(out, cell{"", m.style.plain})
+	}
+	if f.head+f.body >= 6+len(notes) {
+		for _, row := range symbol(name) {
+			out = append(out, cell{row, m.style.strong})
+		}
+		out = append(out, cell{"", m.style.plain})
+	}
+	return append(append(out, cell{name, m.style.strong}), notes...)
+}
+
+func (m *Model) renderBody(f frame) []string {
+	width := m.textWidth(f)
+	m.sheetLines = 0
+	var out []string
+	it, ok := m.current()
+	switch {
+	case m.lookingBack():
+		out = m.renderPast(width)
+	case !ok:
+		out = m.renderIdle(width)
+	case it.question != nil:
+		sheet := m.renderQuestion(*it.question, f)
+		for f.gutter > 0 && len(sheet) <= len(m.renderGutter(f)) {
+			sheet = append(sheet, sheet[0])
+		}
+		m.sheetLines = len(sheet)
+		return append(sheet, indent(m.renderThread(it, width), f)...)
+	default:
+		out = append(m.renderReview(*it.thread, width), m.renderThread(it, width)...)
+	}
+	if len(out) > 1 && out[0] == "" {
+		out = out[1:] // the thread's title already ends with a blank line
+	}
+	return indent(out, f)
+}
+
+// indent lines text up with the header where there is no gutter.
+func indent(lines []string, f frame) []string {
+	text := strings.Split(strings.Join(lines, "\n"), "\n")
+	if f.gutter == 0 {
+		for i := range text {
+			text[i] = " " + text[i]
+		}
+	}
+	return text
+}
+
+func (m *Model) renderPast(width int) []string {
+	if s := m.runAt(m.lane, m.at); s != nil {
+		return m.renderRun(*s, "", width)
+	}
+	return []string{m.style.muted.Render(wrap(m.lane.String()+" wasn't running at "+m.at.Local().Format(minuteLayout)+".", width))}
+}
+
+// renderIdle fills the screen when no question or thread is selected.
+func (m *Model) renderIdle(width int) []string {
+	if name, ok := strings.CutPrefix(m.selected, agentPrefix); ok {
+		out := []string{m.style.strong.Render(wrap(name+" has no questions or open threads.", width))}
+		if about := cleanLine(m.snap.agents[m.lane].Description); about != "" {
+			out = append(out, m.style.muted.Render(wrap(about, width)))
+		}
+		if runs := m.runsOf(m.lane); len(runs) > 0 {
+			out = append(out, "")
+			out = append(out, m.renderRun(runs[len(runs)-1], "latest run · ", width)...)
+		}
+		return out
+	}
+	if m.selected != "" {
+		return []string{wrap(leftList, width)}
+	}
+	out := []string{wrap(m.emptyText(), width)}
+	if !m.loaded || len(m.snap.sessions) == 0 {
+		return out
+	}
+	out = append(out, "", m.style.strong.Render("Latest runs"))
+	for _, s := range m.snap.sessions[:min(len(m.snap.sessions), 8)] {
+		line := fit(m.age(fleet.NewTimestamp(startOf(s))), 7) + fit(s.AgentID.String(), 12) + " " + runSource(s) + ", " + runResult(s)
+		st := m.style.plain
+		if runFailed(s) {
+			st = m.style.failed
+		}
+		out = append(out, st.Render(ansi.Truncate(line, width, "…")))
 	}
 	return out
 }
 
-// quote marks agent text with a rail, so it can't pass for Fleet's own answers or headings.
-func (m *Model) quote(s string, width int) string {
+func (m *Model) renderThread(it item, width int) []string {
+	var out []string
+	switch {
+	case m.detailErr != nil:
+		out = append(out, "", m.style.failed.Render(wrap("Couldn't load the latest messages. "+cleanLine(m.detailErr.Error()), width)))
+	case m.detailFor != it.id():
+		return []string{"", m.style.muted.Render("Loading messages…")}
+	}
+	if m.detail == nil {
+		return out
+	}
+	shown := maxPosts
+	if it.question != nil {
+		shown = questionPosts
+		out = append(out, "", m.style.muted.Render(ansi.Truncate("From “"+cleanLine(m.detail.Thread.Title)+"”", width, "…")))
+	}
+	return append(out, m.renderPosts(*m.detail, width, shown)...)
+}
+
+// renderQuestion returns the yellow sheet, one full-width line per element.
+func (m *Model) renderQuestion(q api.QuestionDTO, f frame) []string {
+	width := m.textWidth(f)
+	margin := ""
+	if f.gutter == 0 {
+		margin = " "
+	}
+	full := m.width - f.gutter
+	blank := m.style.sheet.Render(strings.Repeat(" ", full))
+	out := []string{blank}
+	line := func(s string, st lipgloss.Style) {
+		for l := range strings.SplitSeq(s, "\n") {
+			out = append(out, st.Render(fit(margin+l, full)))
+		}
+	}
+	if f.gutter == 0 {
+		line(agentName(q.AgentID)+" asked "+m.ago(q.CreatedAt), m.style.sheet.Bold(true))
+	}
+	// The rail tells agent text apart from Fleet's own answers below it.
+	for l := range strings.SplitSeq(wrap(clean(q.Body), width-2), "\n") {
+		line("│ "+l, m.style.sheet.Bold(true))
+	}
+	out = append(out, blank)
+	for i, option := range q.Options {
+		number, hint := fmt.Sprintf("%2d  ", i+1), ""
+		if i == m.option {
+			hint = "  Enter sends"
+		}
+		text := strings.Split(wrap(cleanLine(option), width-len(number)-len(hint)), "\n")
+		for j, l := range text {
+			lead, tail := strings.Repeat(" ", len(number)), ""
+			if j == 0 {
+				lead, tail = number, hint
+			}
+			if i != m.option {
+				line(lead+l, m.style.sheet)
+				continue
+			}
+			row := m.style.pick.Render(fit(lead+l, width-ansi.StringWidth(tail)) + tail)
+			out = append(out, m.style.sheet.Render(margin)+row+m.style.sheet.Render(strings.Repeat(" ", max(full-width-len(margin), 0))))
+		}
+	}
+	line(" r  Write your own answer", m.style.sheet)
+	return append(out, blank)
+}
+
+var boldText = regexp.MustCompile(`\*\*([^*\n]+)\*\*`)
+
+// quoteMessage marks agent text with a rail, so it can't pass for Fleet's own answers or
+// headings. It renders Markdown bold, but a question never does: that text is what the operator
+// approves, so it stays exactly as written.
+func (m *Model) quoteMessage(s string, width int) string {
+	s = boldText.ReplaceAllStringFunc(clean(s), func(match string) string {
+		words := strings.Split(strings.Trim(match, "*"), " ")
+		for i := range words {
+			words[i] = m.style.strong.Render(words[i]) // one at a time, so wrapping can't split a style
+		}
+		return strings.Join(words, " ")
+	})
 	rail := m.style.muted.Render("│ ")
-	return rail + strings.ReplaceAll(wrap(clean(s), width-2), "\n", "\n"+rail)
+	return rail + strings.ReplaceAll(wrap(s, width-2), "\n", "\n"+rail)
 }
 
 func (m *Model) renderReview(t fleet.ThreadSummary, width int) []string {
-	verdict := opsVerdict(t)
-	if verdict == "" {
+	if opsVerdict(t) == "" {
 		return nil
 	}
-	out := []string{"", m.style.bar.Render(fit(" "+verdict, width)), m.quote(t.Review.Reason, width)}
+	out := []string{m.quoteMessage(t.Review.Reason, width)}
 	if t.Review.Evidence != "" {
-		out = append(out, m.quote("Evidence: "+t.Review.Evidence, width))
+		out = append(out, m.quoteMessage("Evidence: "+t.Review.Evidence, width))
 	}
 	if canAccept(t) {
 		st := m.style.plain
 		if m.accept != 0 {
 			st = m.style.choice
 		}
-		out = append(out, "", m.style.bar.Render(" a ")+st.Render(fit(" Accept and dismiss this thread ", min(width-3, 32))))
+		out = append(out, "", st.Render(fit(" a  Accept and dismiss this thread ", min(width, 35))))
 	}
 	return out
 }
 
-func (m *Model) renderPosts(d api.ThreadDetailDTO, width int) []string {
+func (m *Model) renderPosts(d api.ThreadDetailDTO, width, shown int) []string {
 	posts := d.Posts
 	var out []string
-	posts = posts[max(len(posts)-maxPosts, 0):]
+	posts = posts[max(len(posts)-shown, 0):]
 	if hidden := max(d.Thread.PostCount, len(d.Posts)) - len(posts); hidden > 0 {
 		out = append(out, "", m.style.muted.Render(wrap(
 			fmt.Sprintf("%s not shown. See them with `fleet thread show %s`.", count(hidden, "earlier message", "earlier messages"), d.Thread.ID.Short()), width)))
 	}
 	for _, p := range posts {
-		who, body := cleanLine(p.AuthorID), m.quote(p.Body, width)
+		who, body := cleanLine(p.AuthorID), m.quoteMessage(p.Body, width)
 		if p.AuthorKind == fleet.AuthorOperator {
 			who, body = "You", wrap(clean(p.Body), width)
 		}

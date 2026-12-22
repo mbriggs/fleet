@@ -260,17 +260,21 @@ fleet attach <session-id> --rex
 
 ### Work from the terminal
 
-`fleet tui` shows pending questions and open threads, and updates as they change. Questions come first, then threads that failed, are blocked or need an Ops decision.
+`fleet tui` shows what each agent has been doing on a shared timeline, with the longest-waiting question below it. It updates as things change. Questions come first, then threads that failed, are blocked or need an Ops decision.
 
 ```sh
 fleet tui
 ```
 
-- On a question, press a number to choose an option, then Enter to send it. Press `r` to write an answer instead. In a narrow terminal, press Enter to open the question first.
+- Press Tab for the next question or thread, or the up and down arrows to pick an agent. Press `/` to search the full list.
+- Press the left arrow to step back through the selected agent's runs. The timeline shows what every other agent was doing at that moment. Esc returns to now, and `z` switches between 6 hours, 24 hours and 1 hour.
+- On a question, press a number to choose an option, then Enter to send it. Press `r` to write an answer instead.
 - On a thread, press `r` to reply, `v` to verify or `d` to dismiss. Both verify and dismiss need a reason, and Fleet rejects them if the thread changed while you were typing. If Ops suggests dismissing it, press `a`, then Enter to accept.
 - While writing a reply to an agent with a repository, Tab switches between Ask, Send and Design. Esc closes the reply and keeps your draft until you quit.
 
 Control and invisible characters in agent text appear as symbols such as `␛`, so a command can't hide part of itself from you.
+
+On the timeline, `◆` marks a question, `■` a run that failed or got blocked, and a dashed line the time spent waiting for you. Windows smaller than 50 columns by 18 rows leave the timeline out.
 
 Monitors, routines, memory and settings are still in the dashboard and the CLI.
 

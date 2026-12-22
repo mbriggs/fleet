@@ -262,6 +262,11 @@ func (h handlers) apiListNotifications(w http.ResponseWriter, r *http.Request) {
 
 func (h handlers) apiLiveWS(w http.ResponseWriter, r *http.Request) {
 	// Host and Origin checks already ran in requireWebOperator before reaching this handler.
+	// Subscribe first. Clients reload as soon as they connect, so an event between accepting and
+	// subscribing would never reach them.
+	evCh, unsub := h.d.SubscribeEvents()
+	defer unsub()
+
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -281,8 +286,6 @@ func (h handlers) apiLiveWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	evCh, unsub := h.d.SubscribeEvents()
-	defer unsub()
 	shutdownDone := h.d.ShutdownContext().Done()
 
 	for {
