@@ -119,6 +119,23 @@ test.describe('Agent roster', () => {
     await fleet.api(`/api/sessions/${lh.id}/cancel`, { method: 'POST', body: {} });
   });
 
+  for (const [when, script] of [
+    ['arrives after the row last refreshed', 'sleep 1; echo "warming up"; sleep 120'],
+    ['never pauses', 'sleep 1; while :; do echo "warming up"; sleep 0.05; done'],
+  ]) {
+    test(`plain output reaches the row when it ${when}`, async ({ page, fleet }) => {
+      const { content } = await fleet.api('/api/agents/long-haul/source');
+      await fleet.api('/api/agents/long-haul/source', {
+        method: 'PUT', body: { content: content.replace('echo "warming up"; sleep 120', script) },
+      });
+      const lh = await fleet.trigger('long-haul');
+      const row = agentRow(page, 'long-haul');
+      await expect(row.locator('.status-cell')).toHaveText('Working');
+      await expect(row.locator('.agent-latest')).toContainText('warming up');
+      await fleet.api(`/api/sessions/${lh.id}/cancel`, { method: 'POST', body: {} });
+    });
+  }
+
   test('a paused agent says so on the roster', async ({ page, fleet }) => {
     await fleet.api('/api/agents/nightly/pause', { method: 'POST', body: {} });
     await expect(agentRow(page, 'nightly').locator('.status-cell')).toHaveText('Schedules paused');

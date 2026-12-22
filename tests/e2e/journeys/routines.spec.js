@@ -38,6 +38,7 @@ test.describe('Workspace routines', () => {
     const updated = `---\nname: morning-check\ndescription: Daily health check\nschedule: "0 7 * * *"\n---\necho "FLEET_SUMMARY=morning check green"\n`;
     await ed.fill(updated);
     await page.locator('#btnSaveRoutine').click();
+    await expect(ed).toBeHidden(); // the save has finished
 
     // Run the routine from Details and verify it lands in the workspace conversation tagged with its routine name.
     await row.getByRole('button', { name: 'Run' }).click();
