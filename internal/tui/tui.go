@@ -14,6 +14,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/mbriggs/fleet/internal/api"
 	"github.com/mbriggs/fleet/internal/fleet"
@@ -23,7 +24,6 @@ const (
 	requestTimeout = 30 * time.Second
 	refreshDelay   = 150 * time.Millisecond
 	pollInterval   = 15 * time.Second
-	wideWidth      = 100
 	composerHeight = 3
 )
 
@@ -93,7 +93,15 @@ type Model struct {
 	detailFor  string
 	detailErr  error
 	body       viewport.Model
-	reading    bool // narrow terminals show the list or the detail
+	sheetLines int // how many of the body's first lines are the yellow question sheet
+
+	lane fleet.AgentID // the selected agent's track
+	at   time.Time     // the playhead, or zero for now
+	span int           // index into spans
+
+	browsing bool // the full list is open
+	query    string
+	cursor   string // the highlighted item in that list
 
 	input       textarea.Model
 	compose     composeKind
@@ -117,16 +125,26 @@ type Model struct {
 func New(ctx context.Context, client API) *Model {
 	input := textarea.New()
 	input.ShowLineNumbers = false
-	input.Prompt = ""
 	input.CharLimit = 0
 	input.SetHeight(composerHeight)
 	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+	input.SetStyles(inputStyles(true))
 	return &Model{
 		ctx: ctx, api: client, now: time.Now,
 		body: viewport.New(), input: input,
 		option: -1, shownOption: -1, drafts: map[string]draft{},
 		width: 80, height: 24, style: newStyles(true),
 	}
+}
+
+// inputStyles drops the default backgrounds, which assume a dark terminal.
+func inputStyles(dark bool) textarea.Styles {
+	s := textarea.DefaultStyles(dark)
+	plain := lipgloss.NewStyle()
+	s.Focused.Base, s.Focused.Text, s.Focused.CursorLine, s.Focused.Prompt = plain, plain, plain, plain
+	s.Blurred = s.Focused
+	s.Cursor.Color = newStyles(dark).clip.GetForeground()
+	return s
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -158,6 +176,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.width, m.height = msg.Width, msg.Height
 	case tea.BackgroundColorMsg:
 		m.style = newStyles(msg.IsDark())
+		m.input.SetStyles(inputStyles(msg.IsDark()))
 	case Changed:
 		if m.refreshing {
 			return nil
@@ -211,7 +230,7 @@ func (m *Model) receiveSnapshot(msg snapshotMsg) tea.Cmd {
 	case m.index() >= 0:
 	case !m.loaded || m.selected == "":
 		m.selectIndex(m.last)
-		m.reading = false
+	case strings.HasPrefix(m.selected, agentPrefix):
 	case m.sending: // its own answer may be what removed it
 	default:
 		// Selecting a neighbor here could send the operator's next key to the wrong question.
@@ -234,7 +253,8 @@ func (m *Model) receiveDetail(msg detailMsg) {
 	}
 	m.layout()
 	it, ok := m.current()
-	if ok && it.thread != nil && (first || follow) {
+	// An Ops review comes before the messages, and the operator needs its reason to accept it.
+	if ok && it.thread != nil && ((follow && !first) || (first && opsVerdict(*it.thread) == "")) {
 		m.body.GotoBottom()
 	}
 }
@@ -268,7 +288,6 @@ func (m *Model) removeSelected() {
 		m.items = slices.Delete(m.items, i, i+1)
 	}
 	m.selectIndex(m.last)
-	m.reading = false
 }
 
 func sendError(err error) string {
@@ -300,10 +319,42 @@ func (m *Model) selectIndex(i int) {
 	m.body.GotoTop()
 	if len(m.items) == 0 {
 		m.selected = ""
-		m.reading = false
 		return
 	}
-	m.selected = m.items[min(max(i, 0), len(m.items)-1)].id()
+	it := m.items[min(max(i, 0), len(m.items)-1)]
+	m.selected, m.lane = it.id(), it.agent()
+}
+
+// agentPrefix marks a selected agent that has no question or open thread to show.
+const agentPrefix = "agent:"
+
+// moveLane selects another agent and its most pressing item.
+func (m *Model) moveLane(by int) tea.Cmd {
+	lanes := m.lanes()
+	if len(lanes) == 0 {
+		return nil
+	}
+	i := slices.Index(lanes, m.lane)
+	switch {
+	case i < 0 && by < 0:
+		i = len(lanes) - 1
+	case i < 0:
+		i = 0
+	default:
+		i = min(max(i+by, 0), len(lanes)-1)
+	}
+	if lanes[i] == m.lane {
+		return nil
+	}
+	if first := slices.IndexFunc(m.items, func(it item) bool { return it.agent() == lanes[i] }); first >= 0 {
+		m.selectIndex(first)
+		return m.loadDetail()
+	}
+	m.option, m.accept = -1, 0
+	m.detail, m.detailFor, m.detailErr = nil, "", nil
+	m.selected, m.lane = agentPrefix+lanes[i].String(), lanes[i]
+	m.body.GotoTop()
+	return nil
 }
 
 func (m *Model) move(by int) tea.Cmd {
@@ -311,8 +362,12 @@ func (m *Model) move(by int) tea.Cmd {
 	if from < 0 {
 		from = m.last - max(by, 0) // the next item has moved into the removed one's place
 	}
-	next := min(max(from+by, 0), len(m.items)-1)
-	if len(m.items) == 0 || next == m.index() {
+	if len(m.items) == 0 {
+		return nil
+	}
+	m.at = time.Time{}
+	next := (from + by + len(m.items)) % len(m.items)
+	if next == m.index() {
 		return nil
 	}
 	m.selectIndex(next)
@@ -332,6 +387,9 @@ func (m *Model) pressKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.compose != composeNone {
 		return m.pressComposerKey(msg)
+	}
+	if m.browsing {
+		return m.pressListKey(msg)
 	}
 	if cmd, ok := m.pressMovementKey(msg.String()); ok {
 		return cmd
@@ -353,9 +411,25 @@ func (m *Model) quit() tea.Cmd {
 func (m *Model) pressMovementKey(name string) (tea.Cmd, bool) {
 	switch name {
 	case "up", "k":
-		return m.move(-1), true
+		return m.moveLane(-1), true
 	case "down", "j":
+		return m.moveLane(1), true
+	case "shift+tab":
+		return m.move(-1), true
+	case "tab":
 		return m.move(1), true
+	case "left", "h":
+		m.option, m.accept = -1, 0
+		m.stepRun(-1)
+		m.body.GotoTop()
+	case "right", "l":
+		m.stepRun(1)
+		m.body.GotoTop()
+	case "z":
+		m.span = (m.span + 1) % len(spans)
+	case "/":
+		m.browsing, m.query, m.cursor = true, "", m.selected
+		m.option, m.accept = -1, 0
 	case "pgdown", "space", "ctrl+d":
 		m.body.HalfPageDown()
 	case "pgup", "b", "ctrl+u":
@@ -376,11 +450,9 @@ func (m *Model) pressActionKey(name string) tea.Cmd {
 	case name == "esc" && (m.option >= 0 || m.accept != 0):
 		m.option, m.accept = -1, 0
 	case name == "esc":
-		m.reading = false
+		m.at = time.Time{}
 	case !ok:
-	case name == "enter" && m.narrow() && !m.reading:
-		m.reading = true
-	case m.narrow() && !m.reading: // open an item before acting on it
+	case m.lookingBack(): // the question or thread isn't on screen
 	case it.question != nil:
 		return m.pressQuestionKey(name, *it.question)
 	default:
@@ -396,8 +468,7 @@ func (m *Model) pressThreadKey(name string, t fleet.ThreadSummary) tea.Cmd {
 	switch {
 	case name == "a" && canAccept(t):
 		m.accept = t.Review.ID
-		m.reading = true
-		m.body.GotoTop()
+		m.showAccept(t)
 	case name == "enter" && accept != 0:
 		if !canAccept(t) || t.Review.ID != accept {
 			m.say("Ops changed its suggestion, so nothing was sent.", true)
@@ -458,7 +529,6 @@ func (m *Model) openComposer(kind composeKind) tea.Cmd {
 		return nil
 	}
 	m.compose = kind
-	m.reading = true
 	m.target = target{item: it}
 	if m.detail != nil && m.detailFor == it.id() {
 		m.target.revision = m.detail.Thread.Revision
@@ -469,6 +539,58 @@ func (m *Model) openComposer(kind composeKind) tea.Cmd {
 	m.mode = saved.mode
 	m.input.SetValue(saved.text)
 	return m.input.Focus()
+}
+
+// matches lists the items whose title or agent contains every typed word.
+func (m *Model) matches() []item {
+	words := strings.Fields(strings.ToLower(m.query))
+	var out []item
+	for _, it := range m.items {
+		text := strings.ToLower(it.title() + " " + it.agent().String())
+		if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) }) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func (m *Model) pressListKey(msg tea.KeyPressMsg) tea.Cmd {
+	found := m.matches()
+	i := slices.IndexFunc(found, func(it item) bool { return it.id() == m.cursor })
+	switch msg.String() {
+	case "esc":
+		m.browsing = false
+		return nil
+	case "enter":
+		if i < 0 {
+			return nil
+		}
+		m.browsing, m.at = false, time.Time{}
+		if m.cursor == m.selected {
+			return nil
+		}
+		m.selectIndex(slices.IndexFunc(m.items, func(it item) bool { return it.id() == m.cursor }))
+		return m.loadDetail()
+	case "up", "shift+tab":
+		i = max(i-1, 0)
+	case "down", "tab":
+		i = min(i+1, len(found)-1)
+	case "backspace":
+		if r := []rune(m.query); len(r) > 0 {
+			m.query = string(r[:len(r)-1])
+		}
+		return nil
+	default:
+		if msg.Text == "" {
+			return nil
+		}
+		m.query += msg.Text
+		found, i = m.matches(), 0
+	}
+	if i >= 0 && i < len(found) {
+		m.cursor = found[i].id()
+	}
+	return nil
 }
 
 func (m *Model) draftKey() string {
@@ -507,6 +629,12 @@ func (m *Model) pressComposerKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "enter":
 		return m.submit()
+	case "pgdown":
+		m.body.HalfPageDown()
+		return nil
+	case "pgup":
+		m.body.HalfPageUp()
+		return nil
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
