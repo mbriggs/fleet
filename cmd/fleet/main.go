@@ -88,6 +88,7 @@ func newRootCommand(paths fleet.Paths) *cobra.Command {
 		newStatusCmd(client),
 		newNotificationsCmd(client),
 		newOpenCmd(client, paths),
+		newTUICmd(client),
 		newInstallCmd(paths),
 		newRestartCmd(paths),
 		newUninstallCmd(paths),

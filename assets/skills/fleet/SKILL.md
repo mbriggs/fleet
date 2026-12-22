@@ -50,3 +50,4 @@ Model routines receive the parent instructions followed by the task. Keep the sh
 - `fleet memory list|show|append|write|search`
 - `fleet metric list [--agent <name>]`
 - `fleet secret sync` mirrors `op://` 1Password references from `secrets.toml` into macOS Login Keychain.
+- `fleet tui` answers questions and follows threads in the terminal (operator only, needs a terminal).
