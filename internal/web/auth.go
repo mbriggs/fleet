@@ -3,12 +3,14 @@ package web
 import (
 	"context"
 	"crypto/subtle"
+	"io"
 	"log/slog"
 	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -40,6 +42,18 @@ type WebAuthConfig struct {
 	Token        string // $FLEET_HOME/web.token (Authorization: Bearer and /auth?token=...)
 	CookieSecret string // $FLEET_HOME/web.cookie (Cookie only)
 	BindHost     string
+	AllowedHosts []string // DNS names of HTTPS proxies in front of the loopback listener
+}
+
+func (cfg WebAuthConfig) allowsHost(hostHeader string) bool {
+	return hostHeaderIsAllowed(hostHeader, cfg.BindHost) || cfg.isProxyHost(hostHeader)
+}
+
+func (cfg WebAuthConfig) isProxyHost(hostHeader string) bool {
+	host, _, ok := splitHostPortStrict(hostHeader)
+	return ok && slices.ContainsFunc(cfg.AllowedHosts, func(allowed string) bool {
+		return strings.EqualFold(host, allowed)
+	})
 }
 
 func withCaller(ctx context.Context, caller fleet.Caller) context.Context {
@@ -81,17 +95,42 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// remoteLoginPage makes the login a POST. Messaging apps and browsers fetch links to preview
+// them, and a GET that logged in would spend the single-use link before the operator opens it.
+const remoteLoginPage = `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Fleet</title>
+<style>
+body { margin: 0; min-height: 100svh; display: grid; place-content: center; font: 17px/1.4 system-ui, sans-serif; background: #F6F5EF; color: #181915; }
+button { font: inherit; font-weight: 600; min-height: 50px; padding: 0 28px; border: 0; border-radius: 4px; background: #181915; color: #F6F5EF; }
+</style>
+<form method="post"><button>Open Fleet</button></form>
+`
+
 func authExchangeHandler(d *daemon.Daemon, cfg WebAuthConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !hostHeaderIsAllowed(r.Host, cfg.BindHost) {
+		if !cfg.allowsHost(r.Host) {
 			writeError(w, fleet.Forbidden("disallowed Host header"))
 			return
 		}
+		remote := cfg.isProxyHost(r.Host)
+		if r.Method == http.MethodHead || (r.Method == http.MethodPost && !remote) {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		q := r.URL.Query()
+		if remote && r.Method == http.MethodGet {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, remoteLoginPage)
+			return
+		}
 		authed := false
 		if nonce := q.Get("nonce"); nonce != "" {
 			authed = d.ConsumeWebAuthNonce(nonce)
-		} else if tok := q.Get("token"); tok != "" {
+		} else if tok := q.Get("token"); tok != "" && !remote { // a permanent token in a link could leak; API clients send it as a header
 			authed = constantTimeEq(tok, cfg.Token)
 		}
 		if !authed {
@@ -104,6 +143,7 @@ func authExchangeHandler(d *daemon.Daemon, cfg WebAuthConfig) http.HandlerFunc {
 			Value:    cfg.CookieSecret,
 			Path:     "/",
 			HttpOnly: true,
+			Secure:   remote,
 			SameSite: http.SameSiteStrictMode,
 		})
 		redirect := "/"
@@ -119,7 +159,7 @@ func authExchangeHandler(d *daemon.Daemon, cfg WebAuthConfig) http.HandlerFunc {
 
 func requireWebOperator(cfg WebAuthConfig, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !hostHeaderIsAllowed(r.Host, cfg.BindHost) {
+		if !cfg.allowsHost(r.Host) {
 			writeError(w, fleet.Forbidden("disallowed Host header"))
 			return
 		}

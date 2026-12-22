@@ -15,6 +15,7 @@ import (
 	"github.com/mbriggs/fleet/internal/daemon"
 	"github.com/mbriggs/fleet/internal/fleet"
 	"github.com/mbriggs/fleet/internal/ipc"
+	"github.com/mbriggs/fleet/internal/store"
 )
 
 type liveTestHarness struct {
@@ -387,5 +388,38 @@ exit 1
 	items, err := h.daemon.OpenWork(ctx, op, nil)
 	if err != nil || len(items) != 0 {
 		t.Fatalf("retired item: %+v %v", items, err)
+	}
+}
+
+func TestRemoteLoginLinkIsSingleUseAndNeverCarriesWebToken(t *testing.T) {
+	h := startLiveTestHarness(t)
+	ctx := context.Background()
+	openRemote := []string{"open", "--remote"}
+	if code, err := executeArgs(openRemote, h.paths); err == nil {
+		t.Fatalf("expected an error without allowed_hosts, got code %d", code)
+	}
+	cfg := fleet.DefaultConfig()
+	cfg.AllowedHosts = []string{"mac.example.ts.net"}
+	if err := store.SaveConfig(h.paths.ConfigFile, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := executeArgs(openRemote, h.paths); code != 0 || err != nil {
+		t.Fatalf("open --remote: code=%d err=%v", code, err)
+	}
+	link, err := buildRemoteLoginURL(ctx, h.adminClient, h.paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, ok := strings.CutPrefix(link, "https://mac.example.ts.net/auth?nonce=")
+	if !ok {
+		t.Fatalf("unexpected login link %q", link)
+	}
+	if !h.daemon.ConsumeWebAuthNonce(nonce) || h.daemon.ConsumeWebAuthNonce(nonce) {
+		t.Fatal("expected the link to work exactly once")
+	}
+
+	h.shutdown()
+	if link, err := buildRemoteLoginURL(ctx, h.adminClient, h.paths); err == nil {
+		t.Fatalf("expected an error with the daemon stopped, got %q", link)
 	}
 }

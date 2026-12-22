@@ -131,6 +131,84 @@ func TestTCPAuthExchangeTokenCookieSeparationAndOriginChecks(t *testing.T) {
 	}
 }
 
+func TestAllowedHostLogsInWithoutOpeningOtherHosts(t *testing.T) {
+	t.Parallel()
+	d := bootTestDaemon(t)
+	auth := WebAuthConfig{
+		Token:        "super-secret-web-token-0123456789abcdef",
+		CookieSecret: "distinct-session-cookie-secret-9876543210",
+		BindHost:     "127.0.0.1",
+		AllowedHosts: []string{"mac.example.ts.net"},
+	}
+	h := BuildWebHandler(d, auth)
+	exchange := func(method, host, query string) (int, []*http.Cookie) {
+		t.Helper()
+		r := httptest.NewRequest(method, "/auth?"+query, nil)
+		r.Host = host
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, r)
+		res := rr.Result()
+		_ = res.Body.Close()
+		return res.StatusCode, res.Cookies()
+	}
+	nonce := func() string {
+		t.Helper()
+		n, err := d.IssueWebAuthNonce(fleet.OperatorCaller())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "nonce=" + n
+	}
+	login := func(host string) (int, []*http.Cookie) {
+		t.Helper()
+		return exchange(http.MethodGet, host, nonce())
+	}
+
+	link := nonce()
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		if _, cookies := exchange(method, "mac.example.ts.net", link); len(cookies) != 0 {
+			t.Fatalf("a %s link preview logged in", method)
+		}
+	}
+	if status, cookies := exchange(http.MethodPost, "mac.example.ts.net", "token="+auth.Token); status != http.StatusUnauthorized || len(cookies) != 0 {
+		t.Fatalf("permanent token worked through the proxy: status=%d cookies=%v", status, cookies)
+	}
+	status, cookies := exchange(http.MethodPost, "mac.example.ts.net", link)
+	if status != http.StatusSeeOther || len(cookies) != 1 || !cookies[0].Secure {
+		t.Fatalf("proxy login: status=%d cookies=%v", status, cookies)
+	}
+	cookie := cookies[0]
+	// Plain HTTP on loopback would drop a Secure cookie.
+	if status, cookies := login("127.0.0.1:7420"); len(cookies) != 1 || cookies[0].Secure {
+		t.Fatalf("loopback login: status=%d cookies=%v", status, cookies)
+	}
+
+	for _, tc := range []struct {
+		host, origin string
+		want         int
+	}{
+		{"mac.example.ts.net", "https://mac.example.ts.net", http.StatusOK},
+		{"mac.example.ts.net", "https://evil.example", http.StatusForbidden},
+		{"mac.example.ts.net", "https://other.example.ts.net", http.StatusForbidden},
+		{"other.example.ts.net", "https://other.example.ts.net", http.StatusForbidden},
+		{"mac.example.ts.net.evil.example", "https://mac.example.ts.net.evil.example", http.StatusForbidden},
+		{"evil.mac.example.ts.net", "https://evil.mac.example.ts.net", http.StatusForbidden},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/api/agents", nil)
+		r.Host = tc.host
+		r.Header.Set("Origin", tc.origin)
+		r.AddCookie(cookie)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, r)
+		if rr.Code != tc.want {
+			t.Errorf("host=%s origin=%s: got %d, want %d", tc.host, tc.origin, rr.Code, tc.want)
+		}
+	}
+	if status, cookies := login("other.example.ts.net"); status != http.StatusForbidden || len(cookies) != 0 {
+		t.Fatalf("unlisted login: status=%d cookies=%v", status, cookies)
+	}
+}
+
 func TestUnixSocketAtomicBindPermissionsAndPeerCheck(t *testing.T) {
 	t.Parallel()
 	dir, err := os.MkdirTemp("/tmp", "flw-*") //nolint:usetesting // short /tmp path required for macOS 104-byte Unix socket sun_path limit

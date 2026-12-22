@@ -150,6 +150,7 @@ func BuildWebHandler(d *daemon.Daemon, cfg WebAuthConfig) http.Handler {
 	root.HandleFunc("GET /{$}", indexHTML)
 	root.HandleFunc("GET /assets/{path...}", dashboardAsset)
 	root.HandleFunc("GET /auth", authExchangeHandler(d, cfg))
+	root.HandleFunc("POST /auth", authExchangeHandler(d, cfg))
 	root.HandleFunc("GET /api/events", deprecatedSSEGone)
 	root.Handle("/api/", protectedAPI)
 

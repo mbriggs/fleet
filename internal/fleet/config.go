@@ -179,6 +179,7 @@ type Config struct {
 	AgentsDir               *string              `toml:"agents_dir,omitempty" json:"agents_dir,omitempty"`
 	BindHost                string               `toml:"bind_host" json:"bind_host"`
 	AllowInsecureRemoteBind bool                 `toml:"allow_insecure_remote_bind" json:"allow_insecure_remote_bind"`
+	AllowedHosts            []string             `toml:"allowed_hosts,omitempty" json:"allowed_hosts,omitempty"`
 	WebPort                 *uint16              `toml:"web_port,omitempty" json:"web_port,omitempty"`
 	DefaultHarness          HarnessKind          `toml:"default_harness" json:"default_harness"`
 	DaemonPath              *string              `toml:"daemon_path,omitempty" json:"daemon_path,omitempty"`
@@ -273,6 +274,41 @@ func (c Config) ValidateBindHost() error {
 		))
 	}
 	return nil
+}
+
+// ValidateAllowedHosts lowercases allowed_hosts and accepts only full DNS names. Wildcards
+// and IP addresses would weaken the Host check that blocks DNS rebinding.
+func (c *Config) ValidateAllowedHosts() error {
+	normalized := make([]string, 0, len(c.AllowedHosts))
+	for _, raw := range c.AllowedHosts {
+		host := strings.ToLower(raw)
+		if !isFullDNSName(host) {
+			return ConfigErr(fmt.Sprintf(
+				"allowed_hosts entry '%s' must be a full DNS name such as mac.example.ts.net, without a scheme, port, path or wildcard", raw))
+		}
+		normalized = append(normalized, host)
+	}
+	c.AllowedHosts = normalized
+	return nil
+}
+
+func isFullDNSName(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil || len(host) > 253 {
+		return false
+	}
+	if strings.ContainsFunc(host, func(r rune) bool {
+		return !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz0123456789-.", r)
+	}) {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+	}
+	// Browsers read a numeric last label as an IPv4 address, such as 127.1.
+	return len(labels) > 1 && strings.ContainsFunc(labels[len(labels)-1], func(r rune) bool { return r >= 'a' && r <= 'z' })
 }
 
 // IsLoopbackHost reports whether host refers strictly to localhost or a loopback IP.
