@@ -199,13 +199,22 @@ func parseSinceParam(raw string, now time.Time) (time.Time, error) {
 }
 
 func newOpenCmd(client *ipc.Client, paths fleet.Paths) *cobra.Command {
-	return &cobra.Command{
+	var remote bool
+	cmd := &cobra.Command{
 		Use:   "open",
 		Short: "Open the authenticated web dashboard in the default browser",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := requireOperatorLocal(); err != nil {
 				return err
+			}
+			if remote {
+				loginURL, err := buildRemoteLoginURL(cmdCtx(cmd), client, paths)
+				if err != nil {
+					return err
+				}
+				fmt.Println(loginURL)
+				return nil
 			}
 			dashURL, err := buildAuthenticatedDashboardURL(cmdCtx(cmd), client, paths)
 			if err != nil {
@@ -221,6 +230,27 @@ func newOpenCmd(client *ipc.Client, paths fleet.Paths) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&remote, "remote", false, "Print a login link for the first allowed_hosts name (one use, expires in 30 seconds)")
+	return cmd
+}
+
+// buildRemoteLoginURL never falls back to web.token, which would outlive the link.
+func buildRemoteLoginURL(ctx context.Context, client *ipc.Client, paths fleet.Paths) (string, error) {
+	cfg, err := store.LoadConfig(paths.ConfigFile)
+	if err != nil {
+		return "", err
+	}
+	if len(cfg.AllowedHosts) == 0 {
+		return "", fmt.Errorf("set allowed_hosts in %s to this Mac's HTTPS proxy name, then run `fleet restart`", paths.ConfigFile)
+	}
+	var resp api.AuthNonceResponse
+	if err := client.PostEmpty(ctx, "/api/auth/nonce", &resp); err != nil {
+		return "", err
+	}
+	if resp.Nonce == "" {
+		return "", errors.New("daemon returned an empty login nonce")
+	}
+	return "https://" + cfg.AllowedHosts[0] + "/auth?nonce=" + encQuery(resp.Nonce), nil
 }
 
 func buildAuthenticatedDashboardURL(ctx context.Context, client *ipc.Client, paths fleet.Paths) (string, error) {

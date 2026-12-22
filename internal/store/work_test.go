@@ -166,6 +166,35 @@ func TestInvalidReliabilityConfig(t *testing.T) {
 	}
 }
 
+func TestAllowedHostsAcceptsOnlyFullDNSNames(t *testing.T) {
+	load := func(value string) (fleet.Config, error) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte("allowed_hosts = ['"+value+"']"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return LoadConfig(path)
+	}
+	cfg, err := load("Mac.Example.ts.net")
+	if err != nil || len(cfg.AllowedHosts) != 1 || cfg.AllowedHosts[0] != "mac.example.ts.net" {
+		t.Fatalf("hosts=%q err=%v", cfg.AllowedHosts, err)
+	}
+	for _, value := range []string{
+		"", "*", "*.ts.net", "a*b.ts.net", "mac", "mac.ts.net.", "-mac.ts.net", "mac.ts.net:443",
+		"https://mac.ts.net", "mac.ts.net/path", "user@mac.ts.net", "100.64.0.1", "::1", "127.1", "0177.0.0.1",
+	} {
+		if _, err := load(value); err == nil {
+			t.Errorf("accepted %q", value)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[watchdog]\nallowed_hosts = ['mac.ts.net']"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(path); err == nil {
+		t.Error("ignored allowed_hosts inside a table")
+	}
+}
+
 func TestCollectorAtomicityAndCurrentState(t *testing.T) {
 	ctx := t.Context()
 	d, err := OpenInMemoryDB()

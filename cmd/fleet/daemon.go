@@ -164,6 +164,7 @@ func spawnSubsystems(
 		Token:        webToken,
 		CookieSecret: cookieSecret,
 		BindHost:     cfg.BindHost,
+		AllowedHosts: cfg.AllowedHosts,
 	}
 
 	var wg sync.WaitGroup

@@ -268,6 +268,31 @@ fleet schedule add my-app:perf-monitor --at 2026-12-09T03:00:00Z
 fleet schedule list
 ```
 
+### Open the dashboard on your phone
+
+Fleet listens only on this Mac. To reach the dashboard from your phone, put [Tailscale Serve](https://tailscale.com/kb/1312/serve) in front of it. Only devices your tailnet allows can connect, and Fleet still requires a login.
+
+1. Add this Mac's full Tailscale name to the top level of `$FLEET_HOME/config.toml`, before any `[table]`. Use exact names, without a scheme or port.
+
+   ```toml
+   allowed_hosts = ["my-mac.example.ts.net"]
+   ```
+
+2. Restart Fleet and start the proxy. Don't use Tailscale Funnel, which is public.
+
+   ```sh
+   fleet restart
+   tailscale serve --bg 7420
+   ```
+
+3. Print a login link, open it on your phone and tap **Open Fleet**. It works once and expires after 30 seconds.
+
+   ```sh
+   fleet open --remote
+   ```
+
+Anyone who logs in has full operator access. Browsers send the login cookie to every port on this Mac's Tailscale name, so don't serve apps you don't trust on its other ports. Run `tailscale serve reset` to remove everything this Mac serves over Tailscale.
+
 ### Connect Telegram
 
 Telegram uses outbound long-polling, so `fleet` needs no inbound ports or webhooks. `fleet telegram setup` locks traffic to your numeric Telegram user ID in a direct message chat and writes the bot token to `$FLEET_HOME/secrets.toml` with mode `0600`. If you store `op://` 1Password references in `secrets.toml`, `fleet secret sync` and `make install` cache their resolved values in macOS Keychain for offline fallback.
@@ -321,7 +346,7 @@ flowchart LR
 | --- | --- | --- |
 | Operator IPC | `FLEET_ADMIN_SOCKET`, default `$FLEET_HOME/admin.sock`, mode `0600` | Verifies kernel peer UID and PGID via `LOCAL_PEERPID` and rejects active agent process groups. |
 | Agent IPC | `FLEET_AGENT_SOCKET`, default `$FLEET_HOME/agent.sock`, mode `0600` | Mounts only agent-scoped routes and requires `Authorization: Bearer <FLEET_RUN_TOKEN>`. Sessions never receive `FLEET_ADMIN_SOCKET`. |
-| Web dashboard | `FLEET_PORT` on `127.0.0.1`, default `7420` | `fleet open` requests a single-use nonce over `admin.sock` and exchanges it at `/auth` for an `HttpOnly; SameSite=Strict` cookie backed by `$FLEET_HOME/web.cookie`, with `Host` and `Origin` checks. |
+| Web dashboard | `FLEET_PORT` on `127.0.0.1`, default `7420` | `fleet open` requests a single-use nonce over `admin.sock` and exchanges it at `/auth` for an `HttpOnly; SameSite=Strict` cookie backed by `$FLEET_HOME/web.cookie`, with `Host` and `Origin` checks. `allowed_hosts` adds exact HTTPS proxy names, whose cookies are also `Secure`. |
 
 Agent processes run as your local macOS user under the permission tier configured on the agent (`read-only`, `workspace-write`, or `full-access`), passed through to the underlying harness adapter. On `claude` and `codex`, a `read-only` session can also use the `fleet` CLI: its sandbox opens `agent.sock` and nothing else, so writes to the workspace and home directory, `admin.sock` and the internet stay blocked. `fleet` composes with three optional local tools when installed:
 

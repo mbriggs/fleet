@@ -34,7 +34,7 @@ Model routines receive the parent instructions followed by the task. Keep the sh
 
 ## Inspect, dispatch, resume, or attach to sessions
 
-- `fleet open` opens the authenticated web dashboard (sets the `HttpOnly` session cookie).
+- `fleet open` opens the authenticated web dashboard (sets the `HttpOnly` session cookie). `fleet open --remote` prints a single-use login link for the first `allowed_hosts` name.
 - `fleet agent list|init|show|calibrate|delete`
 - `fleet routine list [agent | --all]` / `fleet routine init|show|edit|delete <agent>:<routine>`
 - `fleet run <agent[:routine]> [--wait]`

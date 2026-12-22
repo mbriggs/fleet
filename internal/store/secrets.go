@@ -41,15 +41,23 @@ func LoadConfig(path string) (fleet.Config, error) {
 	if !exists {
 		return cfg, nil
 	}
-	_, err = toml.Decode(raw, &cfg)
+	meta, err := toml.Decode(raw, &cfg)
 	if err != nil {
 		return fleet.Config{}, fleet.ConfigErr(fmt.Sprintf("parsing config %s: %v", path, err))
+	}
+	for _, key := range meta.Undecoded() {
+		if len(key) > 1 && key[len(key)-1] == "allowed_hosts" {
+			return fleet.Config{}, fleet.ConfigErr(fmt.Sprintf("%s: move allowed_hosts above every [table]; it is inside [%s]", path, key[0]))
+		}
 	}
 	// Older encoders wrote zero for an unset timeout.
 	if cfg.ProvisionTimeoutSecs == 0 {
 		cfg.ProvisionTimeoutSecs = fleet.DefaultProvisionTimeoutSecs
 	}
 	if err := cfg.ValidateReliability(); err != nil {
+		return fleet.Config{}, err
+	}
+	if err := cfg.ValidateAllowedHosts(); err != nil {
 		return fleet.Config{}, err
 	}
 	return cfg, nil
