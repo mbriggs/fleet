@@ -39,9 +39,16 @@ func newSummaryCmd(client *ipc.Client) *cobra.Command {
 		},
 	}
 	show.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
+	cmd.AddCommand(show,
+		newSummarySaveCmd(client, "write [text]", "Save today's summary (Ops only)", false),
+		newSummarySaveCmd(client, "update [text]", "Replace the text of the latest summary (Ops only)", true))
+	return cmd
+}
+
+func newSummarySaveCmd(client *ipc.Client, use, short string, updates bool) *cobra.Command {
 	var useStdin bool
-	write := &cobra.Command{
-		Use: "write [text]", Short: "Save today's summary (Ops only)", Args: cobra.MaximumNArgs(1),
+	cmd := &cobra.Command{
+		Use: use, Short: short, Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			source := bodyFromArg
 			if useStdin {
@@ -52,14 +59,13 @@ func newSummaryCmd(client *ipc.Client) *cobra.Command {
 				return err
 			}
 			var s fleet.DailySummary
-			if err := client.Post(cmdCtx(cmd), "/api/summary", api.WriteSummaryRequest{Body: body}, &s); err != nil {
+			if err := client.Post(cmdCtx(cmd), "/api/summary", api.WriteSummaryRequest{Body: body, Update: updates}, &s); err != nil {
 				return err
 			}
 			fmt.Printf("saved the summary for %s\n", s.Day)
 			return nil
 		},
 	}
-	write.Flags().BoolVar(&useStdin, "stdin", false, "Read the summary from stdin")
-	cmd.AddCommand(show, write)
+	cmd.Flags().BoolVar(&useStdin, "stdin", false, "Read the summary from stdin")
 	return cmd
 }

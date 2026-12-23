@@ -30,7 +30,7 @@ struct UpdateList: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.muted).rotationEffect(.degrees(isOpen ? 90 : 0)).accessibilityHidden(true)
                     if namesAgent, let agent = update.agentId { Text(verbatim: agent).font(.fleet(13.5, 600)).fixedSize() }
-                    Text(preview(update.body)).lineLimit(2)
+                    Text(preview(update.body, size: 13.5)).lineSpacing(3).lineLimit(2).multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                     if update.undelivered != nil { Text("Not delivered").foregroundStyle(Theme.failed).fixedSize() }
                     Text([dayName(update.createdAt), clock(update.createdAt)].filter { !$0.isEmpty }.joined(separator: " ")).foregroundStyle(Theme.muted).monospacedDigit().fixedSize()
@@ -40,7 +40,7 @@ struct UpdateList: View {
             .buttonStyle(RowStyle()).accessibilityValue(isOpen ? "Open" : "")
             if isOpen {
                 VStack(alignment: .leading, spacing: 10) {
-                    Notes(text: update.body, lazy: false).fixedSize(horizontal: false, vertical: true)
+                    Notes(text: update.body, lazy: false, leads: true).fixedSize(horizontal: false, vertical: true)
                     if let why = update.undelivered { NoticeRow(notice: Notice(text: why.isEmpty ? "It couldn’t be delivered." : "It couldn’t be delivered: " + why, bad: true)) }
                     if let run = update.sessionId, !run.isEmpty {
                         Button("Open run") { Task { do { state.open(try await store.session(run), from: store) } catch { store.report((error as? FleetError)?.text ?? "Couldn’t open the run.", "update:" + update.id) } } }

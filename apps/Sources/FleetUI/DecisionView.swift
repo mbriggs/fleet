@@ -189,8 +189,10 @@ struct QuestionText: View {
     var size: Double
 
     var body: some View {
-        Text(verbatim: clean(question.body))
-            .font(.fleet(size, 610, width: 92)).lineSpacing(size / 7)
+        // As it was written, since you may be approving a command in it. A long one only gets room between sentences.
+        let isLong = question.body.count > 260
+        Text(verbatim: clean(question.body).components(separatedBy: "\n").flatMap { Block.paragraphs($0).joined(separator: "\n\n").components(separatedBy: "\n") }.joined(separator: "\n"))
+            .font(isLong ? .fleet(min(size, 15.5), 500) : .fleet(size, 610, width: 92)).lineSpacing(isLong ? 5 : size / 7)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)

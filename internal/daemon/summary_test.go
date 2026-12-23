@@ -47,6 +47,58 @@ func TestSummaryIsSentOnceAndOnlyIfUnread(t *testing.T) {
 	}
 }
 
+// Patrols run around the clock. One after midnight must not start a day of its own, or Fleet sends that in the
+// night and the morning's real summary never goes out.
+func TestPatrolUpdatesTheSummaryItFinds(t *testing.T) {
+	t.Parallel()
+	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	ctx, op := t.Context(), fleet.OperatorCaller()
+	yesterday := func(age time.Duration) fleet.DailySummary {
+		at := fleet.NewTimestamp(time.Now().Add(-age))
+		return fleet.DailySummary{Day: time.Now().AddDate(0, 0, -1).Format(time.DateOnly), AgentID: "ops", SessionID: "s", Body: "Morning.", CreatedAt: at, UpdatedAt: at}
+	}
+	old := yesterday(17 * time.Hour)
+	if err := d.db.SaveSummary(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	update := func(body string) fleet.DailySummary {
+		t.Helper()
+		s, err := d.UpdateSummary(ctx, opsCaller(), body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if s := update("Morning."); s.Day != old.Day || s.UpdatedAt.String() != old.UpdatedAt.String() {
+		t.Fatalf("got %+v, want the same text to change nothing", s)
+	}
+	if _, err := d.db.MarkSummarySeen(ctx, old.Day, fleet.NewTimestamp(time.Now().Add(-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if s := update("Night."); s.Day != old.Day || s.Body != "Night." || s.SeenAt == nil || !s.SeenAt.Time.Before(s.UpdatedAt.Time) {
+		t.Fatalf("got %+v, want yesterday's with something new to read", s)
+	}
+	if err := d.MarkSummarySeen(ctx, op, old.Day); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := d.LatestSummary(ctx, op); err != nil || s.SeenAt.Time.Before(s.UpdatedAt.Time) {
+		t.Fatalf("got %+v, %v, want it read again", s, err)
+	}
+}
+
+func TestPatrolStartsASummaryWhenTheMorningOneWasMissed(t *testing.T) {
+	t.Parallel()
+	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	at := fleet.NewTimestamp(time.Now().Add(-30 * time.Hour))
+	old := fleet.DailySummary{Day: time.Now().Add(-30 * time.Hour).Format(time.DateOnly), AgentID: "ops", SessionID: "s", Body: "Old.", CreatedAt: at, UpdatedAt: at}
+	if err := d.db.SaveSummary(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := d.UpdateSummary(t.Context(), opsCaller(), "New."); err != nil || s.Day == old.Day || s.Body != "New." || s.SeenAt != nil {
+		t.Fatalf("got %+v, %v, want a new day", s, err)
+	}
+}
+
 func TestReadSummaryIsNeverSent(t *testing.T) {
 	t.Parallel()
 	out := &recordingOutbound{}

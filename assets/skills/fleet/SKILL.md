@@ -41,7 +41,7 @@ Model routines receive the parent instructions followed by the task. Keep the sh
 - `fleet pause <agent[:routine]>` / `fleet unpause <agent[:routine]>` (pausing an agent pauses all of its routines)
 - `fleet thread list [--agent <name>] [--all]` / `fleet thread show <ref>` / `fleet thread start <agent> "<text>" [--key <slug>] [--mode send|ask|design]` / `fleet thread reply <ref> "<text>"` / `fleet thread verify|dismiss <ref> "<reason>"`
 - `fleet routine init ops:review --template thread-review` enables review of changed threads every 15 minutes. Inspect decisions with `fleet ops log [--thread <ref>] [--corrected] [--json]`. Correct Ops or accept a dismissal from Threads.
-- `fleet routine init ops:summary --template daily-summary` has Ops write a summary each morning. Read it with `fleet summary show`. Fleet sends it if you haven't read it within two hours.
+- Ops writes a summary each morning in its `daily-summary` routine, and its `patrol` keeps that current with `fleet summary update`. Installing Fleet adds both once. Read it with `fleet summary show`. Fleet sends it if you haven't read it within two hours.
 - `fleet send <agent> "<text>" [--mode send|ask|design] [--wait]` (starts a thread for workspace agents or continues the rolling inbox thread for conversational agents)
 - `fleet schedule add <agent[:routine]> --at <+30m|RFC3339> [--prompt "<text>"]`
 - `fleet sessions [--agent <name>] [--json]`

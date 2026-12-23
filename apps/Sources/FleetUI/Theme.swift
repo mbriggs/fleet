@@ -45,10 +45,14 @@ public enum Theme {
     public static let heroFailed = Color(hex: 0xFFAB9B)
     public static let heroWorking = Color(hex: 0x8FDCFF)
 
-    // The masthead is dark in both appearances.
-    public static let bar = ink
-    public static let barRaised = Color(hex: 0x393A33)
-    public static let barMuted = Color(hex: 0xB3B2A8)
+    // The top of what runs cost, made the same way in the violet of finished runs.
+    public static let spend = Color(light: 0x453A8C, dark: 0x2A2750)
+    public static let spendMuted = Color(hex: 0xCBC6EA)
+    public static let spendBar = Color(hex: 0xB4A9F2)
+
+    // The masthead is dark in both appearances: blue by day, and nearly black at night.
+    public static let bar = Color(light: 0x1E3B6E, dark: 0x181915)
+    public static let barMuted = Color(light: 0xBFCDE8, dark: 0xB3B2A8)
     public static let barWorking = Color(light: 0x8FB0FF, dark: 0x7FD8FF)
     public static let barOps = Color(hex: 0x5FD3A6)
     public static let barFailed = Color(hex: 0xFF8A75)
@@ -231,35 +235,30 @@ func clock(_ date: Date) -> String {
     return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
 }
 
-/// Agents mark up their messages. Only bold is rendered, because a rendered link could hide where it goes.
-@MainActor func message(_ raw: String, size: Double = 14, bold weight: Double = 680, width: Double = 100) -> AttributedString {
-    var out = AttributedString()
-    let parts = clean(raw).components(separatedBy: "**")
-    for (i, part) in parts.enumerated() {
-        let bold = i % 2 == 1 && i < parts.count - 1
-        var run = AttributedString(i % 2 == 1 && !bold ? "**" + part : part)
-        // Archivo is variable, so the system can't find its bold by itself.
-        if bold { run.font = .fleet(size, weight, width: width) }
+/// What an agent wrote on one line: bold, code and links. Without a color for links they're plain words, as in a
+/// button, which already leads somewhere.
+@MainActor func message(_ raw: String, size: Double = 14, bold weight: Double = 680, width: Double = 100, links: Color? = Theme.working) -> AttributedString {
+    Phrase.parse(raw).reduce(into: AttributedString()) { out, phrase in
+        var run = AttributedString(phrase.text)
+        if phrase.isCode {
+            run.font = .system(size: size - 1.5, weight: phrase.isBold ? .semibold : .regular, design: .monospaced)
+            run.backgroundColor = Theme.muted.opacity(0.13)
+        } else if phrase.isBold {
+            // Archivo is variable, so the system can't find its bold by itself.
+            run.font = .fleet(size, weight, width: width)
+        }
+        if let links, let link = phrase.link {
+            run.link = link
+            run.foregroundColor = links
+            if links != Theme.working { run.underlineStyle = .single }
+        }
         out += run
     }
-    return out
 }
 
-/// The first line of a longer message, without the mark that makes it a heading or a list.
-@MainActor func preview(_ raw: String) -> AttributedString {
-    let first = raw.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
-    return message(String(first.trimmingPrefix(/(#{1,6}|[-*>])\s+/)))
-}
-
-/// A message that can also hold code.
-@MainActor func richText(_ raw: String, size: Double = 14) -> AttributedString {
-    let parts = raw.components(separatedBy: "`")
-    guard parts.count > 2, parts.count % 2 == 1 else { return message(raw, size: size) }
-    return parts.enumerated().reduce(into: AttributedString()) { out, part in
-        if part.offset % 2 == 0 { out += message(part.element, size: size) } else {
-            var code = AttributedString(clean(part.element))
-            code.font = .system(size: size - 1.5, design: .monospaced)
-            out += code
-        }
-    }
+/// What a longer message opens with, without the mark that makes it a heading or a list.
+@MainActor func preview(_ raw: String, size: Double = 14) -> AttributedString {
+    let first = raw.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { $0.contains(where: \.isLetter) && !$0.hasPrefix("```") } ?? ""
+    let words = String(first.trimmingPrefix(/(#{1,6}|[-*>]|\d+[.)])\s+/))
+    return message(Block.paragraphs(words, over: 200, about: 40)[0], size: size, bold: 560, links: nil)
 }

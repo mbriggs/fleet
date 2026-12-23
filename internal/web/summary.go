@@ -21,7 +21,11 @@ func (h handlers) apiWriteSummary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	s, err := h.d.WriteSummary(r.Context(), callerFromRequest(r), req.Body)
+	save := h.d.WriteSummary
+	if req.Update {
+		save = h.d.UpdateSummary
+	}
+	s, err := save(r.Context(), callerFromRequest(r), req.Body)
 	if err != nil {
 		writeError(w, err)
 		return

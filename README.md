@@ -101,12 +101,11 @@ For an existing Ops coordinator with `dispatch_agents` and an LLM harness, enabl
 
 ```sh
 fleet routine init ops:review --template thread-review
-fleet routine init ops:summary --template daily-summary
 fleet thread list --needs-review --json
 fleet ops log --agent my-app
 ```
 
-The routine runs every 15 minutes by default. Fleet skips the harness when nothing is eligible. It excludes closed threads, rolling inboxes, threads awaiting the owner or an operator decision, and threads already reviewed at their current revision. Existing eligible threads join the first review queue. The template asks Ops to handle five at a time.
+The review routine runs every 15 minutes by default. Fleet skips the harness when nothing is eligible. It excludes closed threads, rolling inboxes, threads awaiting the owner or an operator decision, and threads already reviewed at their current revision. Existing eligible threads join the first review queue. The template asks Ops to handle five at a time.
 
 A review records a rationale against the exact revision read by Ops. It leaves the thread posts and revision alone. `escalate` and `recommend-dismiss` surface on Threads. `watching` records a revisit condition for the next update. Only `dispatch` starts an owner session, in read-only `ask` mode, at most once over the lifetime of a thread. A failed dispatch also consumes that allowance. A review routine may send warnings and report its outcome. It cannot use ordinary replies, starts, schedule changes, work reports or approvals. Urgent alerts continue through their existing channels.
 

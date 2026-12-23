@@ -491,6 +491,17 @@ public struct MainView: View {
         self.leading = leading
     }
 
+    /// A link in what an agent wrote. Runs open here, and the rest in the browser.
+    private func follow(_ link: URL) -> OpenURLAction.Result {
+        guard link.scheme == "fleet-run" else { return link.scheme == "https" ? .systemAction : .discarded }
+        let id = String(link.absoluteString.dropFirst("fleet-run:".count)), turn = state.turns
+        Task {
+            // Nothing opens over a page you've gone to since.
+            if let run = try? await store.session(id), state.turns == turn { state.open(run, from: store) }
+        }
+        return .handled
+    }
+
     public var body: some View {
         // Nothing on screen changes faster than a minute unless Fleet says so.
         TimelineView(.periodic(from: .now, by: 20)) { context in
@@ -512,6 +523,7 @@ public struct MainView: View {
             }
         }
         .disabled(state.overlay != nil).accessibilityHidden(state.overlay != nil)
+        .environment(\.openURL, OpenURLAction(handler: follow))
         .background(Theme.ground)
         .overlay {
             switch state.overlay {
@@ -674,18 +686,22 @@ struct Masthead: View {
             Spacer(minLength: 0)
             if !state.showsList, !store.snapshot.questions.isEmpty { badge }
             // None of these is about the agent on the left, so they sit apart.
-            if store.loaded { PaneButton(symbol: "chart.bar", label: (state.page == .spend ? "Close spend" : "What runs cost") + " (\(Shortcut.spend.keys))", ink: state.page == .spend ? Theme.paper : Theme.barMuted) { state.toggle(.spend, store) }.accessibilityAddTraits(state.page == .spend ? .isSelected : []) }
             if store.summary != nil || store.snapshot.agents.contains(where: \.isOps) { SummaryButton(store: store, state: state) }
+            if store.loaded {
+                let on = state.page == .spend, ink = on ? Theme.paper : Theme.barMuted
+                BarButton(title: "Spend", ink: ink) { state.toggle(.spend, store) } mark: { Image(systemName: "chart.bar").font(.system(size: 12, weight: .medium)).foregroundStyle(ink) }
+                    .tip(.spend, on ? "Close spend" : "What runs cost").accessibilityAddTraits(on ? .isSelected : [])
+            }
             if let ops = store.snapshot.agents.first(where: \.isOps)?.name {
-                let on = state.page == .ops
-                Button { state.toggleOps(store) } label: {
+                let on = state.page == .ops, now = LaneState(store.snapshot, agent: ops, now: now)
+                BarButton(title: "Ops", ink: on ? Theme.paper : Theme.barOps) { state.toggleOps(store) } mark: {
                     HStack(spacing: 7) {
+                        // It has no track of its own on the timeline, so this is where its trouble shows.
+                        if now.tone == .waiting || now.tone == .failed { ToneMark(tone: now.tone) }
                         Glyph(ops, size: 16, color: Theme.barOps)
-                        Text("Ops").font(.fleet(13, 560)).foregroundStyle(on ? Theme.paper : Theme.barOps)
                     }
-                    .padding(.horizontal, 6).frame(height: 26).contentShape(.rect)
                 }
-                .buttonStyle(.plain).fixedSize().tip(.ops, on ? "Close Ops" : "What Ops decided and did").accessibilityAddTraits(on ? .isSelected : [])
+                .tip(.ops, on ? "Close Ops" : now.tone == .waiting || now.tone == .failed ? "Ops: " + now.text : "What Ops decided and did").accessibilityAddTraits(on ? .isSelected : []).accessibilityValue(now.text)
             }
             if state.hasTimeline { PaneButton(symbol: "rectangle.topthird.inset.filled", label: (state.showsTimeline ? "Hide timeline" : "Show timeline") + " (\(Shortcut.timeline.keys))",
                        ink: state.showsTimeline ? Theme.paper : Theme.barMuted) { state.showsTimeline.toggle() } }
@@ -745,13 +761,21 @@ struct Masthead: View {
     /// Quieter than the name. The mark carries the urgency, so the words don't have to.
     private func condition(_ now: LaneState) -> some View {
         HStack(spacing: 7) {
-            switch now.tone {
-            case .waiting: Diamond().fill(Theme.yellow).frame(width: 9, height: 9)
-            case .active: Rectangle().fill(Theme.barWorking).frame(width: 9, height: 5)
-            case .failed: Rectangle().fill(Theme.barFailed).frame(width: 7, height: 7)
-            case .quiet, .plain: EmptyView()
-            }
+            ToneMark(tone: now.tone)
             Text(now.text).font(.fleet(12, 420)).foregroundStyle(Theme.barMuted)
+        }
+    }
+}
+
+private struct ToneMark: View {
+    var tone: LaneState.Tone
+
+    @ViewBuilder var body: some View {
+        switch tone {
+        case .waiting: Diamond().fill(Theme.yellow).frame(width: 9, height: 9)
+        case .active: Rectangle().fill(Theme.barWorking).frame(width: 9, height: 5)
+        case .failed: Rectangle().fill(Theme.barFailed).frame(width: 7, height: 7)
+        case .quiet, .plain: EmptyView()
         }
     }
 }

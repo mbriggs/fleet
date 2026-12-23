@@ -14,10 +14,29 @@ const (
 	summaryGrace = 2 * time.Hour
 	// Older than this it's no longer news, such as after the computer was off.
 	summaryStale = 20 * time.Hour
+	// An update goes into the latest summary until it's this old. Then the routine that starts a new one has
+	// missed its turn, so the update starts it.
+	summaryDay = 25 * time.Hour
 )
 
 // WriteSummary saves today's summary. Only an agent that directs the others can write it.
 func (d *Daemon) WriteSummary(ctx context.Context, caller fleet.Caller, body string) (fleet.DailySummary, error) {
+	return d.saveSummary(ctx, caller, body, d.db.SaveSummary)
+}
+
+// UpdateSummary replaces the text of the latest summary, whichever day it's for. A patrol just after midnight would
+// otherwise start a new day with nothing in it, and Fleet would send that in place of the real one.
+func (d *Daemon) UpdateSummary(ctx context.Context, caller fleet.Caller, body string) (fleet.DailySummary, error) {
+	return d.saveSummary(ctx, caller, body, func(ctx context.Context, s fleet.DailySummary) error {
+		updated, err := d.db.UpdateSummary(ctx, s, fleet.NewTimestamp(s.UpdatedAt.Time.Add(-summaryDay)))
+		if err != nil || updated {
+			return err
+		}
+		return d.db.SaveSummary(ctx, s)
+	})
+}
+
+func (d *Daemon) saveSummary(ctx context.Context, caller fleet.Caller, body string, save func(context.Context, fleet.DailySummary) error) (fleet.DailySummary, error) {
 	auth, ok := caller.AgentAuth()
 	if !ok {
 		return fleet.DailySummary{}, fleet.InvalidInput("the daily summary is written by Ops, from one of its runs")
@@ -38,11 +57,15 @@ func (d *Daemon) WriteSummary(ctx context.Context, caller fleet.Caller, body str
 	now := time.Now()
 	at := fleet.NewTimestamp(now)
 	s := fleet.DailySummary{Day: now.Format(time.DateOnly), AgentID: auth.AgentID, SessionID: auth.SessionID, Body: body, CreatedAt: at, UpdatedAt: at}
-	if err := d.db.SaveSummary(ctx, s); err != nil {
+	if err := save(ctx, s); err != nil {
 		return fleet.DailySummary{}, err
 	}
 	d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeHealth})
-	return s, nil
+	latest, err := d.db.LatestSummary(ctx)
+	if err != nil || latest == nil {
+		return s, err
+	}
+	return *latest, nil
 }
 
 // LatestSummary returns nil if Ops has never written one.

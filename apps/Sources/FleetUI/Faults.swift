@@ -70,7 +70,7 @@ struct FaultPanel: View {
                 if let agent = update.agentId { Glyph(agent, size: 14, color: Theme.text); Text(verbatim: agent).font(.fleet(13.5, 640)) }
                 Text([dayName(update.createdAt), clock(update.createdAt)].filter { !$0.isEmpty }.joined(separator: " ")).font(.fleet(12.5)).foregroundStyle(Theme.muted)
             }
-            Notes(text: update.body, lazy: false).fixedSize(horizontal: false, vertical: true)
+            Notes(text: update.body, lazy: false, leads: true).fixedSize(horizontal: false, vertical: true)
             if let why = update.undelivered, !why.isEmpty { Text(verbatim: "Why: " + why).font(.fleet(13)).foregroundStyle(Theme.failed).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if let run = update.sessionId, !run.isEmpty {
                 Button("Open run") {

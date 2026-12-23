@@ -352,9 +352,9 @@ private struct OpsRow: View {
             }
             .lineLimit(1)
             if hasThread, let about { Text(verbatim: about).font(.fleet(13.5, 560)).lineLimit(1) }
-            Text(message(entry.reason)).font(.fleet(14)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            Notes(text: entry.reason, lazy: false, size: 14)
             ForEach(details, id: \.0) { name, text in
-                Text("\(Text(name).foregroundStyle(Theme.muted)) \(Text(message(text)))").font(.fleet(13)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                Text("\(Text(name).foregroundStyle(Theme.muted)) \(Text(message(text, size: 13)))").font(.fleet(13)).lineSpacing(4).fixedSize(horizontal: false, vertical: true).frame(maxWidth: Notes.measure, alignment: .leading)
             }
             if entry.failed, let result = entry.result { Text(verbatim: cleanLine(result)).font(.fleet(13)).foregroundStyle(Theme.failed) }
             if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) }

@@ -78,7 +78,7 @@ public final class Store {
     /// The latest one, which can be from an earlier day.
     public private(set) var summary: DailySummary?
     /// The last one you've read here, whether or not Fleet knows yet.
-    @ObservationIgnored var readDay: String?
+    @ObservationIgnored var readVersion: Date?
     public private(set) var loaded = false
     /// The daemon's.
     public private(set) var version: String?
@@ -224,7 +224,7 @@ public final class Store {
                 if known.failedNotifications == 0 { if !undelivered.isEmpty { undelivered = [] } } else if let found = try? await missed(), undelivered != found { undelivered = found }
                 receive(Snapshot(try await questions ?? [], try await threads ?? [], try await agents ?? [], runs, known.faults, try await work ?? []),
                         loadedFrom: runs.count < Store.sessionLimit ? nil : runs.map(\.createdAt).min())
-                if let summary, summary.day == readDay, summary.seenAt == nil { Task { await confirmRead() } }
+                if let summary, summary.updatedAt == readVersion, summary.isUnread { Task { await confirmRead() } }
             } catch {
                 disconnected(error, "Fleet sent something this app can't read.")
             }

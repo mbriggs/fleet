@@ -43,8 +43,14 @@ struct ScoreRow: Identifiable {
     var scale: Double { routine == nil ? 1 : TrackView.routine }
     var id: String { agent + "/" + (routine ?? "") }
 
+    /// Ops has its own timeline on its own page. It's here only when there's nobody else.
+    static func lanes(_ snapshot: Snapshot) -> [String] {
+        let ops = Set(snapshot.agents.filter(\.isOps).map(\.name)), others = snapshot.lanes.filter { !ops.contains($0) }
+        return others.isEmpty ? snapshot.lanes : others
+    }
+
     @MainActor static func all(_ store: Store, _ state: WindowState) -> [ScoreRow] {
-        store.snapshot.lanes.flatMap { name in
+        lanes(store.snapshot).flatMap { name in
             let routines = state.showsRoutineTracks ? store.snapshot.agents.first { $0.name == name }?.routines ?? [] : []
             return [ScoreRow(agent: name)] + routines.map { ScoreRow(agent: name, routine: $0.name) }
         }
@@ -435,7 +441,7 @@ private struct ScoreHeader: View {
                 let pointer = (glance.moment.map(axis.x) ?? glance.pointer.map { Double($0.x) }).map { min(max($0, 0), axis.width) }
                 TimeLabels(state: state, axis: axis, start: start, pointer: pointer, moment: glance.moment)
                 Color.clear.contentShape(.rect).modifier(Scrubs(store: store, state: state, glance: glance, axis: axis) { _ in
-                    (store.lane ?? store.snapshot.lanes.first).map { ($0, tracks.track(ScoreRow(agent: $0), store.snapshot, now)) }
+                    (store.lane.flatMap { ScoreRow.lanes(store.snapshot).contains($0) ? $0 : nil } ?? ScoreRow.lanes(store.snapshot).first).map { ($0, tracks.track(ScoreRow(agent: $0), store.snapshot, now)) }
                 })
             }
             .accessibilityElement(children: .ignore).accessibilityLabel("Timeline")

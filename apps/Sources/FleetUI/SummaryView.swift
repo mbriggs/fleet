@@ -45,14 +45,14 @@ struct SummaryView: View {
             guard state.page == .summary, let found = try? await store.updates(since: .now - 24 * 3600, limit: 100), !Task.isCancelled, found != updates else { return }
             updates = found
         }
-        .task(id: Reading(day: store.summary?.day, isOpen: state.page == .summary)) { await read() }
+        .task(id: Reading(version: store.summary?.updatedAt, isOpen: state.page == .summary)) { await read() }
     }
 
-    private struct Reading: Equatable { var day: String?; var isOpen: Bool }
+    private struct Reading: Equatable { var version: Date?; var isOpen: Bool }
 
     /// Counts as read once it's been in front of you for a moment.
     private func read() async {
-        guard state.page == .summary, let summary = store.summary, summary.seenAt == nil else { return }
+        guard state.page == .summary, let summary = store.summary, summary.isUnread else { return }
         var seconds = 0
         while seconds < 2 {
             try? await Task.sleep(for: .seconds(1))
@@ -74,7 +74,7 @@ struct SummaryView: View {
         guard let summary = store.summary else { return next ?? "What happened in the last day, in a minute" }
         let name = cleanLine(summary.agentId), day = dayName(summary.updatedAt)
         let sent = summary.deliveredAt.map { ", sent to you at " + clock($0) } ?? ""
-        return "Written by \(name) " + (day.isEmpty ? "today" : day.lowercased() == "yesterday" ? "yesterday" : "on " + day) + " at " + clock(summary.updatedAt) + sent
+        return (summary.updatedAt.timeIntervalSince(summary.createdAt) > 60 ? "Updated" : "Written") + " by \(name) " + (day.isEmpty ? "today" : day.lowercased() == "yesterday" ? "yesterday" : "on " + day) + " at " + clock(summary.updatedAt) + sent
     }
 
     private var next: String? { routine?.nextRunAt.map { "The first one comes " + (Calendar.current.isDate($0, inSameDayAs: now) ? "today" : "on " + $0.formatted(.dateTime.weekday(.wide))) + " at " + clock($0) } }
@@ -90,9 +90,9 @@ struct SummaryView: View {
                 Button { if let ops { state.openDefinition(of: ops.name, store) } } label: { Glyph(ops?.name ?? "ops", size: 56, color: Theme.barOps).contentShape(.rect) }
                     .buttonStyle(.plain).disabled(ops == nil).help("Open \(ops?.name ?? "Ops")").accessibilityLabel("Open Ops").padding(.top, 5)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(message(headline, size: headline.count > 90 ? 25 : 31, bold: 760, width: 88)).font(.fleet(headline.count > 90 ? 25 : 31, 700, width: 88))
+                    Text(message(headline, size: headline.count > 90 ? 25 : 31, bold: 760, width: 88, links: Theme.paper)).font(.fleet(headline.count > 90 ? 25 : 31, 700, width: 88))
                         .lineSpacing(1).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 820, alignment: .leading).accessibilityAddTraits(.isHeader)
-                    if let rest = page?.rest, !rest.isEmpty { Text(richText(rest, size: 15)).font(.fleet(15)).lineSpacing(3).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 660, alignment: .leading) }
+                    if let rest = page?.rest, !rest.isEmpty { Text(message(rest, size: 15, links: Theme.paper)).font(.fleet(15)).lineSpacing(4.5).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 660, alignment: .leading) }
                     Text(verbatim: standing).font(.fleet(13.5)).foregroundStyle(Theme.heroMuted)
                 }
                 .textSelection(.enabled)
@@ -122,7 +122,7 @@ struct SummaryView: View {
                 Text(message(section.title, size: 23, bold: 700, width: 90)).font(.fleet(23, 700, width: 90)).accessibilityAddTraits(.isHeader)
                 Text(left.isEmpty ? "Nothing is waiting any more" : "\(left.count) still waiting").font(.fleet(13.5, 520)).monospacedDigit()
             }
-            if section.items.isEmpty { if !section.text.isEmpty { Notes(text: section.text, lazy: false, ink: Theme.ink) } } else if isWidest, (2...4).contains(section.items.count) {
+            if section.items.isEmpty { if !section.text.isEmpty { Notes(text: section.text, lazy: false, ink: Theme.ink, size: 15, links: Theme.ink) } } else if isWidest, (2...4).contains(section.items.count) {
                 // Side by side while they fit.
                 HStack(alignment: .top, spacing: 40) {
                     ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
@@ -132,7 +132,7 @@ struct SummaryView: View {
                                 HStack(alignment: .top, spacing: 14) {
                                     mark(item, .needsYou, size: 30)
                                     VStack(alignment: .leading, spacing: 9) {
-                                        Text(richText(item.text, size: 16)).font(.fleet(16)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                                        Text(message(item.text, size: 16, links: nil)).font(.fleet(16)).lineSpacing(4.5).fixedSize(horizontal: false, vertical: true)
                                         if let verb { Onward(verb) }
                                     }
                                     Spacer(minLength: 0)
@@ -150,7 +150,7 @@ struct SummaryView: View {
                         link(item, left) { verb in
                             HStack(alignment: .center, spacing: 16) {
                                 mark(item, .needsYou, size: 26)
-                                Text(richText(item.text, size: 16)).font(.fleet(16)).lineSpacing(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 760, alignment: .leading)
+                                Text(message(item.text, size: 16, links: nil)).font(.fleet(16)).lineSpacing(4.5).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 760, alignment: .leading)
                                 Spacer(minLength: 12)
                                 if let verb { Onward(verb) }
                             }
@@ -187,7 +187,7 @@ struct SummaryView: View {
                 ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .top, spacing: 14) {
                         mark(item, section.kind, size: 22)
-                        Text(richText(item.text, size: 15)).font(.fleet(15)).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 620, alignment: .leading).padding(.top, 1)
+                        Text(message(item.text, size: 15)).font(.fleet(15)).lineSpacing(4.5).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 620, alignment: .leading).padding(.top, 1)
                     }
                 }
             }
@@ -238,22 +238,36 @@ struct SummaryView: View {
     }
 }
 
-/// Leads to the summary from the drawer, and says whether you've read it.
+/// Leads to the summary, and says whether there's something new in it.
 struct SummaryButton: View {
     var store: Store
     var state: WindowState
 
     var body: some View {
-        let isUnread = store.summary.map { $0.seenAt == nil } ?? false, on = state.page == .summary
-        Button { state.toggle(.summary, store) } label: {
+        let isUnread = store.summary?.isUnread ?? false, on = state.page == .summary
+        BarButton(title: "Summary", ink: on || isUnread ? Theme.paper : Theme.barMuted) { state.toggle(.summary, store) } mark: {
+            Image(systemName: "sun.horizon").font(.system(size: 13, weight: .medium)).foregroundStyle(on ? Theme.paper : isUnread ? Theme.barOps : Theme.barMuted)
+                .overlay(alignment: .topTrailing) { if isUnread { Circle().fill(Theme.barOps).frame(width: 7, height: 7).offset(x: 4, y: -3) } }
+        }
+        .tip(.summary, on ? "Close the daily summary" : "What happened in the last day").accessibilityAddTraits(on ? .isSelected : []).accessibilityValue(isUnread ? "Something new" : "")
+    }
+}
+
+/// Leads from the title bar to a page about every agent.
+struct BarButton<Mark: View>: View {
+    var title: String
+    var ink: Color
+    var action: () -> Void
+    @ViewBuilder var mark: Mark
+
+    var body: some View {
+        Button(action: action) {
             HStack(spacing: 7) {
-                Image(systemName: "sun.horizon").font(.system(size: 13, weight: .medium)).foregroundStyle(on ? Theme.paper : isUnread ? Theme.barOps : Theme.barMuted)
-                    .overlay(alignment: .topTrailing) { if isUnread { Circle().fill(Theme.barOps).frame(width: 7, height: 7).offset(x: 4, y: -3) } }.accessibilityHidden(true)
-                Text("Summary").font(.fleet(13, 560)).foregroundStyle(on || isUnread ? Theme.paper : Theme.barMuted)
+                mark.accessibilityHidden(true)
+                Text(title).font(.fleet(13, 560)).foregroundStyle(ink)
             }
             .padding(.horizontal, 6).frame(height: 26).contentShape(.rect)
         }
-        .buttonStyle(.plain).lineLimit(1).fixedSize().tip(.summary, on ? "Close the daily summary" : "What happened in the last day")
-        .accessibilityAddTraits(on ? .isSelected : []).accessibilityValue(isUnread ? "Not read yet" : "")
+        .buttonStyle(.plain).lineLimit(1).fixedSize()
     }
 }
