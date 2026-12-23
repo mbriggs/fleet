@@ -903,6 +903,17 @@ struct RuleTests {
         #expect(Block.paragraphs("Short. Stays.") == ["Short. Stays."])
     }
 
+    /// A patrol files many entries at once, and anything that isn't filing has to stay in sight.
+    @Test func aPatrolsFilingIsOneLine() throws {
+        func entry(_ id: Int, _ action: String, _ run: String, _ reason: String = "Patrol", _ more: String = "") throws -> OpsEntry {
+            try Client.decode(Data(#"{"id":\#(id),"at":"2026-12-23T19:25:00Z","actor":"ops","action":"\#(action)","reason":"\#(reason)","target":"ops","session":"\#(run)"\#(more)}"#.utf8))
+        }
+        let all = try [entry(9, "append", "b"), entry(8, "report", "b"), entry(7, "report", "b", "Other"), entry(6, "escalate", "b"), entry(5, "report", "b"), entry(4, "report", "a"), entry(3, "report", "a", "Patrol", #","result":"unconfirmed""#)]
+        let groups = OpsGroup.all(all)
+        #expect(groups.map { $0.entries.map(\.id) } == [[9, 8, 7], [6], [5], [4], [3]])
+        #expect(groups[0].counts == "2 reports, 1 note" && groups[0].reason == "Patrol" && groups[0].reasons.count == 2)
+    }
+
     /// Coloring must never change a command you might copy.
     @Test func coloringCodeKeepsEveryCharacter() {
         let codes = ["dir=$(mktemp -d \"/tmp/a b\"); echo \"${dir}\" # it's done", "if x != 'don\\'t' { run(3.5) } // http://a", "it's `open", "$", ""]

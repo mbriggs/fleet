@@ -668,18 +668,19 @@ struct Masthead: View {
     @Bindable var state: WindowState
     var now: Date
     var leading: Double
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 14) {
             if !state.showsList {
-                PaneButton(symbol: "sidebar.left", label: "Show threads (\(Shortcut.drawer.keys))", ink: Theme.barMuted) { state.showsList = true }
+                PaneButton(symbol: "sidebar.left", label: "Show threads (\(Shortcut.drawer.keys))", ink: Theme.muted) { state.showsList = true }
             }
             // These pages are about every agent, so naming the one you came from would mislead.
             if state.page != .ops, state.page != .summary, state.page != .spend {
                 if let agent = store.lane { title(agent) }
                 // Agents share some notes, so this stays without one.
                 if store.loaded {
-                    PaneButton(symbol: "note.text", label: "Notes (\(Shortcut.memory.keys))", ink: state.page == .memory ? Theme.paper : Theme.barMuted) { state.toggle(.memory, store) }
+                    PaneButton(symbol: "note.text", label: "Notes (\(Shortcut.memory.keys))", ink: state.page == .memory ? Theme.text : Theme.muted) { state.toggle(.memory, store) }
                         .accessibilityAddTraits(state.page == .memory ? .isSelected : [])
                 }
             }
@@ -688,25 +689,32 @@ struct Masthead: View {
             // None of these is about the agent on the left, so they sit apart.
             if store.summary != nil || store.snapshot.agents.contains(where: \.isOps) { SummaryButton(store: store, state: state) }
             if store.loaded {
-                let on = state.page == .spend, ink = on ? Theme.paper : Theme.barMuted
+                let on = state.page == .spend, ink = on ? Theme.text : Theme.muted
                 BarButton(title: "Spend", ink: ink) { state.toggle(.spend, store) } mark: { Image(systemName: "chart.bar").font(.system(size: 12, weight: .medium)).foregroundStyle(ink) }
                     .tip(.spend, on ? "Close spend" : "What runs cost").accessibilityAddTraits(on ? .isSelected : [])
             }
             if let ops = store.snapshot.agents.first(where: \.isOps)?.name {
                 let on = state.page == .ops, now = LaneState(store.snapshot, agent: ops, now: now)
-                BarButton(title: "Ops", ink: on ? Theme.paper : Theme.barOps) { state.toggleOps(store) } mark: {
+                BarButton(title: "Ops", ink: on ? Theme.text : Theme.ops) { state.toggleOps(store) } mark: {
                     HStack(spacing: 7) {
                         // It has no track of its own on the timeline, so this is where its trouble shows.
                         if now.tone == .waiting || now.tone == .failed { ToneMark(tone: now.tone) }
-                        Glyph(ops, size: 16, color: Theme.barOps)
+                        Glyph(ops, size: 16, color: Theme.ops)
                     }
                 }
                 .tip(.ops, on ? "Close Ops" : now.tone == .waiting || now.tone == .failed ? "Ops: " + now.text : "What Ops decided and did").accessibilityAddTraits(on ? .isSelected : []).accessibilityValue(now.text)
             }
             if state.hasTimeline { PaneButton(symbol: "rectangle.topthird.inset.filled", label: (state.showsTimeline ? "Hide timeline" : "Show timeline") + " (\(Shortcut.timeline.keys))",
-                       ink: state.showsTimeline ? Theme.paper : Theme.barMuted) { state.showsTimeline.toggle() } }
+                       ink: state.showsTimeline ? Theme.text : Theme.muted) { state.showsTimeline.toggle() } }
         }
-        .padding(.leading, leading).padding(.trailing, 18).frame(height: 52).background(Theme.bar)
+        .padding(.leading, leading).padding(.trailing, 18).frame(height: 52).background(wash).background(Theme.ground)
+        .overlay(alignment: .bottom) { Theme.rule.opacity(0.6).frame(height: 1) }
+    }
+
+    /// A little of the agent's own color, so switching agents shows from the corner of your eye.
+    private var wash: Color {
+        guard let agent = store.lane, state.page != .ops, state.page != .summary, state.page != .spend else { return .clear }
+        return Theme.agent(agent, isOps: store.agent?.isOps == true).opacity(scheme == .dark ? 0.06 : 0.13)
     }
 
     private var badge: some View {
@@ -725,8 +733,8 @@ struct Masthead: View {
         return HStack(spacing: 0) {
             Button { state.toggle(.definition, store) } label: {
                 HStack(spacing: 10) {
-                    Glyph(agent, size: 21, color: store.agent?.isOps == true ? Theme.barOps : Theme.paper)
-                    Text(verbatim: agent).font(.fleet(15, 640)).foregroundStyle(Theme.paper)
+                    Glyph(agent, size: 21, color: Theme.agent(agent, isOps: store.agent?.isOps == true))
+                    Text(verbatim: agent).font(.fleet(15, 640)).foregroundStyle(Theme.text)
                     if !store.unsaved(of: agent).isEmpty { Circle().fill(Theme.now).frame(width: 7, height: 7).help("Unsaved changes").accessibilityLabel("Unsaved changes") }
                 }
                 .frame(height: 30).contentShape(.rect)
@@ -752,7 +760,7 @@ struct Masthead: View {
                 Button("New Agent…") { state.overlay = .newAgent }.tip(.newAgent)
             }
         } label: {
-            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.barMuted).frame(width: 26, height: 30).contentShape(.rect)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted).frame(width: 26, height: 30).contentShape(.rect)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("Switch agent (\(Shortcut.previousAgent.keys) and \(Shortcut.nextAgent.keys))").accessibilityLabel("Switch agent")
@@ -762,7 +770,7 @@ struct Masthead: View {
     private func condition(_ now: LaneState) -> some View {
         HStack(spacing: 7) {
             ToneMark(tone: now.tone)
-            Text(now.text).font(.fleet(12, 420)).foregroundStyle(Theme.barMuted)
+            Text(now.text).font(.fleet(12, 420)).foregroundStyle(Theme.muted)
         }
     }
 }
@@ -772,9 +780,9 @@ private struct ToneMark: View {
 
     @ViewBuilder var body: some View {
         switch tone {
-        case .waiting: Diamond().fill(Theme.yellow).frame(width: 9, height: 9)
-        case .active: Rectangle().fill(Theme.barWorking).frame(width: 9, height: 5)
-        case .failed: Rectangle().fill(Theme.barFailed).frame(width: 7, height: 7)
+        case .waiting: Diamond().fill(Theme.yellow).overlay { Diamond().stroke(Theme.text, lineWidth: 1) }.frame(width: 9, height: 9)
+        case .active: Rectangle().fill(Theme.working).frame(width: 9, height: 5)
+        case .failed: Rectangle().fill(Theme.failed).frame(width: 7, height: 7)
         case .quiet, .plain: EmptyView()
         }
     }
@@ -824,6 +832,7 @@ struct ItemRow: View {
     var item: Item
     var now: Date
     var selected = false
+    var isOps = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -832,7 +841,10 @@ struct ItemRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: item.title).font(.fleet(13.5, item.needsYou ? 580 : 440)).foregroundStyle(Theme.text).lineLimit(2)
                 HStack(spacing: 8) {
-                    Text(verbatim: detail).lineLimit(1)
+                    HStack(spacing: 5) {
+                        if let agent = item.agent { Glyph(agent, size: 11, color: Theme.agent(agent, isOps: isOps)) }
+                        Text(verbatim: detail).lineLimit(1)
+                    }
                     Spacer(minLength: 0)
                     Text(age(item.at, now: now)).lineLimit(1).fixedSize()
                 }
@@ -955,6 +967,8 @@ struct Drawer: View {
         }
     }
 
+    private func isOps(_ agent: String?) -> Bool { store.snapshot.agents.contains { $0.isOps && $0.name == agent } }
+
     private func alert(_ alert: Trouble) -> some View {
         Button { state.open(alert, store) } label: {
             HStack(alignment: .top, spacing: 8) {
@@ -962,7 +976,7 @@ struct Drawer: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: alert.title).font(.fleet(13.5, 500)).foregroundStyle(Theme.text).lineLimit(2)
                     HStack(spacing: 8) {
-                        Text(verbatim: alert.agent).lineLimit(1)
+                        HStack(spacing: 5) { Glyph(alert.agent, size: 11, color: Theme.agent(alert.agent, isOps: isOps(alert.agent))); Text(verbatim: alert.agent).lineLimit(1) }
                         Spacer(minLength: 0)
                         if let at = alert.at { Text(age(at, now: now)).fixedSize() }
                     }
@@ -982,7 +996,7 @@ struct Drawer: View {
     }
 
     private func row(_ item: Item) -> some View {
-        Button { state.showActivity(); store.select(item) } label: { ItemRow(item: item, now: now, selected: store.selected == item.id && state.page != .summary && state.page != .spend && state.page != .ops) }
+        Button { state.showActivity(); store.select(item) } label: { ItemRow(item: item, now: now, selected: store.selected == item.id && state.page != .summary && state.page != .spend && state.page != .ops, isOps: isOps(item.agent)) }
             // A row that moves between sections would otherwise keep showing what it said in the first.
             .buttonStyle(.plain).id((item.needsYou ? "needs:" : "rest:") + item.id)
             .background(hovered == item.id ? Theme.selected.opacity(0.5) : .clear)

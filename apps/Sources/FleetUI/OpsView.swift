@@ -34,10 +34,15 @@ struct OpsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-            if filter.thread == nil {
-                waiting
+            if filter.thread != nil { header } else {
+                VStack(alignment: .leading, spacing: 20) {
+                    hero
                 if state.showsTimeline, let ops { OpsStrip(store: store, state: state, ops: ops, entries: latest, isPartial: latest.count == Store.opsLimit, now: now, picked: $picked) { reveal($0) } }
+                }
+                .padding(.bottom, state.showsTimeline ? 10 : 22)
+                // It's deep green by day too, so what's on it takes the colors of the night.
+                .environment(\.colorScheme, .dark).background(Theme.hero).zIndex(1)
+                waiting
             }
             HStack(alignment: .top, spacing: Measure.gutter) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -63,6 +68,9 @@ struct OpsView: View {
         }
         .task(id: Follow(filter: undated, reloads: reloads, loads: state.page == .ops ? store.loads : nil)) { await follow() }
     }
+
+    /// The time and the mark, down the side of the history.
+    static let gutter = 76.0
 
     private struct Load: Equatable { var filter: OpsFilter; var reloads: Int }
     private struct Follow: Equatable { var filter: OpsFilter; var reloads: Int; var loads: Int? }
@@ -148,12 +156,37 @@ struct OpsView: View {
 
     private var header: some View {
         let about = filter.thread.flatMap { id in store.snapshot.threads.first { $0.id == id } ?? store.past?.first { $0.id == id } }
-        return PageHeader(agent: ops?.name ?? "ops", title: filter.thread == nil ? "Ops" : "Ops on " + (about.map { cleanLine($0.title) } ?? "this thread"), isOps: true, open: ops.map { ops in { state.openDefinition(of: ops.name, store) } }, hasKey: store.lane == ops?.name) {
-            Text(verbatim: filter.thread == nil ? checks : "What it decided and did here").font(.fleet(13)).foregroundStyle(Theme.muted).padding(.top, 2)
+        return PageHeader(agent: ops?.name ?? "ops", title: "Ops on " + (about.map { cleanLine($0.title) } ?? "this thread"), isOps: true, open: ops.map { ops in { state.openDefinition(of: ops.name, store) } }, hasKey: store.lane == ops?.name) {
+            Text("What it decided and did here").font(.fleet(13)).foregroundStyle(Theme.muted).padding(.top, 2)
         } actions: {
-            if filter.thread != nil { Button("Show everything") { state.toggleOps(store) }.tip(.ops, "What Ops did on every thread") }
-            if let ops { Button("Settings") { state.openDefinition(of: ops.name, store) }.help("How Ops runs, its limits and its routines") }
+            Button("Show everything") { state.toggleOps(store) }.tip(.ops, "What Ops did on every thread")
         } corner: { CloseButton(name: "Ops", escapes: state.confirming == nil && state.correcting == nil) { state.back(store) } }
+    }
+
+    /// The state of things in a sentence, made like the tops of the summary and spend.
+    private var hero: some View {
+        HStack(alignment: .top, spacing: 20) {
+            Button { if let ops { state.openDefinition(of: ops.name, store) } } label: { Glyph(ops?.name ?? "ops", size: 56, color: Theme.barOps).contentShape(.rect) }
+                .buttonStyle(.plain).disabled(ops == nil).help("Open \(ops?.name ?? "Ops")").accessibilityLabel("Open Ops").padding(.top, 5)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(headline).font(.fleet(31, 700, width: 88)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                Text(verbatim: checks).font(.fleet(14)).foregroundStyle(Theme.heroMuted)
+            }
+            Spacer(minLength: 12)
+            HStack(spacing: 6) {
+                if let ops { Button("Settings") { state.openDefinition(of: ops.name, store) }.buttonStyle(FleetButton(look: .outline, ink: Theme.paper)).help("How Ops runs, its limits and its routines") }
+                CloseButton(name: "Ops", escapes: state.confirming == nil && state.correcting == nil, ink: Theme.paper) { state.back(store) }
+            }
+            .fixedSize()
+        }
+        .foregroundStyle(Theme.paper).padding(.leading, Measure.edge).padding(.trailing, 20).padding(.top, 22)
+    }
+
+    private var headline: String {
+        let asks = store.snapshot.threads.count { $0.opsVerdict != nil }, watched = store.snapshot.threads.count { $0.opsNote != nil }
+        let eye = watched == 0 ? "" : "keeping an eye on \(counted(watched, "thread", "threads"))"
+        if asks > 0 { return "Ops needs your call on \(counted(asks, "thread", "threads"))" }
+        return eye.isEmpty ? "Ops has nothing for you" : "Ops is " + eye
     }
 
     /// When it last looked at the other agents, and when it will again.
@@ -190,10 +223,16 @@ struct OpsView: View {
                 if let problem { NoticeRow(notice: Notice(text: problem, bad: true)).padding(.vertical, 14) }
                 if let entries {
                     if entries.isEmpty { Text(filter.isOn ? "Nothing matches." : "Ops hasn’t done anything yet.").font(.fleet(14)).foregroundStyle(Theme.muted).padding(.vertical, 22) }
-                    ForEach(entries) { entry in
-                        if startsDay(entry, entries) { SectionTitle(day(of: entry)).padding(.top, 22).padding(.bottom, 2) } else { Theme.rule.opacity(0.6).frame(height: 1).padding(.leading, 28) }
-                        OpsRow(store: store, state: state, entry: entry, hasThread: filter.thread == nil) { reloads += 1 }
-                            .padding(.horizontal, 10).background(picked == entry.id ? Theme.ops.opacity(0.14) : .clear, in: .rect(cornerRadius: 6)).padding(.horizontal, -10)
+                    let groups = filter.action.isEmpty ? OpsGroup.all(entries) : entries.map { OpsGroup(entries: [$0]) }
+                    ForEach(groups) { group in
+                        if startsDay(group.first, entries) { SectionTitle(day(of: group.first)).padding(.top, 22).padding(.bottom, 2) } else { Theme.rule.opacity(0.6).frame(height: 1).padding(.leading, Self.gutter) }
+                        let isPicked = group.entries.contains { $0.id == picked }
+                        Group {
+                            if group.entries.count > 1 { FilingRow(store: store, state: state, group: group, picked: picked) { reloads += 1 } } else {
+                                OpsRow(store: store, state: state, entry: group.first, hasThread: filter.thread == nil) { reloads += 1 }
+                            }
+                        }
+                        .padding(.horizontal, 10).background(isPicked ? Theme.ops.opacity(0.14) : .clear, in: .rect(cornerRadius: 6)).padding(.horizontal, -10)
                     }
                     if more { Button("Show older") { Task { await load(before: entries.last?.id) } }.buttonStyle(FleetButton(look: .plain, ink: Theme.text)).disabled(loadingMore).padding(.vertical, 14) }
                 }
@@ -203,34 +242,37 @@ struct OpsView: View {
         // Room for a picked entry's color to reach past its mark.
         .padding(.leading, -10)
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y < 8 } action: { isAtTop = $1 }
-        .onChange(of: scroll) { withAnimation(still ? nil : .snappy(duration: 0.22)) { reader.scrollTo(scroll.to, anchor: .top) } }
+        .onChange(of: scroll) { withAnimation(still ? nil : .snappy(duration: 0.22)) { reader.scrollTo(OpsGroup.all(filter.action.isEmpty ? entries ?? [] : []).first { $0.entries.contains { $0.id == scroll.to } }?.id ?? scroll.to, anchor: .top) } }
         }
     }
 
     private var rail: some View {
         VStack(alignment: .leading, spacing: 26) {
-            VStack(alignment: .leading, spacing: 5) {
-                SectionTitle("Show") { clear }.padding(.bottom, 5)
-                SettingRow(label: "Agent") { agents.frame(height: 24) }
-                SettingRow(label: "What it did") { actions.frame(height: 24) }
-                SettingRow(label: "Day") { day.frame(height: 24) }
-                SettingRow(label: "Corrected") { corrected("Only those").frame(height: 24) }
-            }
             let watched = store.snapshot.threads.filter { $0.opsNote != nil && $0.id != filter.thread }
             if !watched.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     SectionTitle("Keeping an eye on")
                     ForEach(watched) { thread in
                         Button { state.showActivity(); store.select(.thread(thread)) } label: {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(verbatim: cleanLine(thread.title)).font(.fleet(13.5, 560)).lineLimit(2)
-                                Text(verbatim: thread.agentId + (thread.review?.revisit.flatMap { $0.isEmpty ? nil : ", until " + cleanLine($0) } ?? "")).font(.fleet(12.5)).foregroundStyle(Theme.muted).lineLimit(2)
+                            HStack(alignment: .top, spacing: 10) {
+                                Glyph(thread.agentId, size: 16, color: Theme.agent(thread.agentId, isOps: thread.agentId == ops?.name)).padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: cleanLine(thread.title)).font(.fleet(13.5, 560)).lineLimit(2)
+                                    if let revisit = thread.review?.revisit, !revisit.isEmpty { Text(verbatim: "Looks again: " + cleanLine(revisit)).font(.fleet(12.5)).lineSpacing(2).foregroundStyle(Theme.muted).lineLimit(2) }
+                                }
                             }
-                            .multilineTextAlignment(.leading).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                            .multilineTextAlignment(.leading).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
                         }
-                        .buttonStyle(RowStyle()).help("Open this thread")
+                        .buttonStyle(RowStyle()).help("Open this thread, \(thread.agentId)’s")
                     }
                 }
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                SectionTitle("Show") { clear }.padding(.bottom, 5)
+                SettingRow(label: "Agent") { agents.frame(height: 24) }
+                SettingRow(label: "What it did") { actions.frame(height: 24) }
+                SettingRow(label: "Day") { day.frame(height: 24) }
+                SettingRow(label: "Corrected") { corrected("Only those").frame(height: 24) }
             }
         }
     }
@@ -324,6 +366,37 @@ struct OpsMark: View {
     private var isWaiting: Bool { store.snapshot.threads.contains { $0.id == entry.thread && $0.opsVerdict != nil && $0.review?.id == entry.id } }
 }
 
+/// What one run filed, together. It opens to show each entry.
+private struct FilingRow: View {
+    var store: Store
+    var state: WindowState
+    var group: OpsGroup
+    var picked: Int64?
+    var changed: () -> Void
+    @State private var isOpen = false
+
+    var body: some View {
+        // One picked on the timeline has to be in sight.
+        let isOpen = isOpen || group.entries.contains { $0.id == picked || $0.id == state.correcting }, reasons = group.reasons
+        VStack(alignment: .leading, spacing: 0) {
+            Button { self.isOpen.toggle() } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Text(clock(group.first.at)).font(.time(12)).foregroundStyle(Theme.muted).frame(width: OpsView.gutter - 24, alignment: .leading)
+                    Rectangle().strokeBorder(Theme.ops.opacity(0.6), lineWidth: 1.2).frame(width: 8, height: 8).frame(width: 24, alignment: .leading).accessibilityHidden(true)
+                    Text("Filed \(group.counts)").font(.fleet(13.5, 560)).fixedSize()
+                    if !isOpen, let reason = group.reason { Text(verbatim: cleanLine(reason) + (reasons.count > 1 ? " and \(reasons.count - 1) more" : "")).font(.fleet(13.5)).foregroundStyle(Theme.muted).lineLimit(1).padding(.leading, 12) }
+                    Spacer(minLength: 10)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.muted).rotationEffect(.degrees(isOpen ? 90 : 0)).accessibilityHidden(true)
+                }
+                .padding(.vertical, 11).contentShape(.rect)
+            }
+            .buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityValue(isOpen ? "Open" : "")
+            if isOpen { ForEach(group.entries) { OpsRow(store: store, state: state, entry: $0, hasThread: true, changed: changed) } }
+        }
+        .foregroundStyle(Theme.text)
+    }
+}
+
 private struct OpsRow: View {
     var store: Store
     var state: WindowState
@@ -332,10 +405,12 @@ private struct OpsRow: View {
     var hasThread: Bool
     var changed: () -> Void
     @State private var problem: String?
+    @State private var showsWhy = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            OpsMark(store: store, entry: entry).frame(width: 14, height: 20).accessibilityHidden(true)
+        HStack(alignment: .top, spacing: 0) {
+            Text(clock(entry.at)).font(.time(12)).foregroundStyle(Theme.muted).frame(width: OpsView.gutter - 24, height: 20, alignment: .leading)
+            OpsMark(store: store, entry: entry).frame(width: 14, height: 20).frame(width: 24, alignment: .leading).accessibilityHidden(true)
             content
         }
         .foregroundStyle(Theme.text).textSelection(.enabled).padding(.vertical, 14)
@@ -345,20 +420,29 @@ private struct OpsRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(entry.title).font(.fleet(14.5, 640)).layoutPriority(1)
-                if let agent = entry.agent, !agent.isEmpty { HStack(spacing: 5) { Glyph(agent, size: 11, color: Theme.muted); Text(verbatim: agent) }.font(.fleet(13)).foregroundStyle(Theme.muted) }
+                // Nearly all of them are Ops's own, so only the others are named.
+                if let agent = entry.agent, !agent.isEmpty, !store.snapshot.agents.contains(where: { $0.isOps && $0.name == agent }) {
+                    HStack(spacing: 5) { Glyph(agent, size: 12, color: Theme.agent(agent)); Text(verbatim: agent) }.font(.fleet(13, 560)).foregroundStyle(Theme.agent(agent))
+                }
                 if entry.corrected == true { Text("Corrected").font(.fleet(12.5, 600)) }
-                Text(clock(entry.at)).font(.fleet(13)).monospacedDigit().foregroundStyle(Theme.muted)
                 Spacer(minLength: 0)
             }
             .lineLimit(1)
             if hasThread, let about { Text(verbatim: about).font(.fleet(13.5, 560)).lineLimit(1) }
             Notes(text: entry.reason, lazy: false, size: 14)
-            ForEach(details, id: \.0) { name, text in
-                Text("\(Text(name).foregroundStyle(Theme.muted)) \(Text(message(text, size: 13)))").font(.fleet(13)).lineSpacing(4).fixedSize(horizontal: false, vertical: true).frame(maxWidth: Notes.measure, alignment: .leading)
+            if showsWhy {
+                ForEach(details, id: \.0) { name, text in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name).font(.fleet(12.5, 600)).foregroundStyle(Theme.muted)
+                        Notes(text: text, lazy: false, size: 13)
+                    }
+                    .padding(.top, 4)
+                }
             }
             if entry.failed, let result = entry.result { Text(verbatim: cleanLine(result)).font(.fleet(13)).foregroundStyle(Theme.failed) }
             if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) }
             HStack(spacing: 18) {
+                if !details.isEmpty { Button(showsWhy ? "Hide details" : "Details") { showsWhy.toggle() }.help("What it’s based on, and when Ops looks again") }
                 if hasThread, let thread = entry.thread, !thread.isEmpty { Button("Open thread") { go { let thread = try await store.thread(thread); return { store.select(.thread(thread)); state.showActivity() } } } }
                 if let run = entry.followUp ?? entry.session, !run.isEmpty {
                     Button(entry.followUp == nil ? "Open run" : "Open follow-up") { go { let run = try await store.session(run); return { store.select(lane: run.agentId); state.open(run, from: store) } } }
@@ -387,8 +471,8 @@ private struct OpsRow: View {
     private var about: String? { entry.thread.flatMap { id in store.snapshot.threads.first { $0.id == id } ?? store.past?.first { $0.id == id } }.map { cleanLine($0.title) } }
 
     private var details: [(String, String)] {
-        [("Evidence:", entry.evidence), ("Expected:", entry.expected), ("Look again when", entry.revisit), ("Asked:", entry.question),
-         ("Remembered:", entry.preference.map { $0.isEmpty ? "" : $0 + remembered }), ("Follow-up is", entry.followUpStatus)].compactMap { name, text in text.flatMap { $0.isEmpty ? nil : (name, $0) } }
+        [("What it’s based on", entry.evidence), ("What it expects", entry.expected), ("Looks again", entry.revisit), ("Asked", entry.question),
+         ("Remembered", entry.preference.map { $0.isEmpty ? "" : $0 + remembered }), ("Follow-up", entry.followUpStatus)].compactMap { name, text in text.flatMap { $0.isEmpty ? nil : (name, $0) } }
     }
 
     /// Leaves this page once what it leads to has loaded, unless you've gone elsewhere by then.

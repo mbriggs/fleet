@@ -245,9 +245,9 @@ struct SummaryButton: View {
 
     var body: some View {
         let isUnread = store.summary?.isUnread ?? false, on = state.page == .summary
-        BarButton(title: "Summary", ink: on || isUnread ? Theme.paper : Theme.barMuted) { state.toggle(.summary, store) } mark: {
-            Image(systemName: "sun.horizon").font(.system(size: 13, weight: .medium)).foregroundStyle(on ? Theme.paper : isUnread ? Theme.barOps : Theme.barMuted)
-                .overlay(alignment: .topTrailing) { if isUnread { Circle().fill(Theme.barOps).frame(width: 7, height: 7).offset(x: 4, y: -3) } }
+        BarButton(title: "Summary", ink: on || isUnread ? Theme.text : Theme.muted) { state.toggle(.summary, store) } mark: {
+            Image(systemName: "sun.horizon").font(.system(size: 13, weight: .medium)).foregroundStyle(on ? Theme.text : isUnread ? Theme.ops : Theme.muted)
+                .overlay(alignment: .topTrailing) { if isUnread { Circle().fill(Theme.ops).frame(width: 7, height: 7).offset(x: 4, y: -3) } }
         }
         .tip(.summary, on ? "Close the daily summary" : "What happened in the last day").accessibilityAddTraits(on ? .isSelected : []).accessibilityValue(isUnread ? "Something new" : "")
     }

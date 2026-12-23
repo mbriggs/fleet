@@ -10,8 +10,8 @@ enum Measure {
     static let widest = 1400.0
 
     /// The work and the rail both grow with the page, so a big window isn't left half empty.
-    static func work(_ isWidest: Bool) -> Double { isWidest ? 940 : work }
-    static func rail(_ isWidest: Bool) -> Double { isWidest ? 480 : rail }
+    static func work(_ isWidest: Bool) -> Double { isWidest ? 800 : work }
+    static func rail(_ isWidest: Bool) -> Double { isWidest ? 340 : rail }
 }
 
 /// Whose page it is and what you can do there.
@@ -32,7 +32,7 @@ struct PageHeader<Under: View, Actions: View, Corner: View>: View {
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             if let agent {
-                let glyph = Glyph(agent, size: Measure.mark, color: isOps ? Theme.ops : Theme.text)
+                let glyph = Glyph(agent, size: Measure.mark, color: Theme.agent(agent, isOps: isOps))
                 Group {
                     if let open { Button(action: open) { glyph.contentShape(.rect) }.buttonStyle(.plain).help("Open \(agent)" + (hasKey ? " (\(Shortcut.definition.keys))" : "")).accessibilityLabel("Open \(agent)") } else { glyph }
                 }

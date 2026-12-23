@@ -297,7 +297,7 @@ struct ScoreView: View {
         return HStack(spacing: 0) {
             Button { state.openDefinition(of: agent, store) } label: {
                 HStack(spacing: 11) {
-                    Glyph(agent, size: 28, color: ops ? Theme.ops : Theme.text)
+                    Glyph(agent, size: 28, color: Theme.agent(agent, isOps: ops))
                     VStack(alignment: .leading, spacing: 0) {
                         Text(agent).font(.fleet(13.5, 640)).foregroundStyle(Theme.text)
                         LaneStatus(store: store, glance: glance, tracks: tracks, agent: agent, now: now)
@@ -357,7 +357,7 @@ struct SpanPicker: View {
                 let on = state.span == span
                 Button { state.span = span } label: {
                     Text(span.label).font(.fleet(12, 560)).foregroundStyle(on ? Theme.ground : Theme.muted)
-                        .frame(width: 40, height: 21).background(on ? Theme.accent : .clear).contentShape(.rect)
+                        .frame(width: 40, height: 21).background(on ? Theme.text : .clear).contentShape(.rect)
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityLabel("Show \(Int(span.rawValue)) \(span == .hour ? "hour" : "hours")")
