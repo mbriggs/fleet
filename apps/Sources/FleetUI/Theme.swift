@@ -10,24 +10,23 @@ public enum Theme {
     public static let yellow = Color(hex: 0xFFD52A)
     public static let now = Color(light: 0xE8702A, dark: 0xFF8A3D)
 
-    // Three levels, each a touch lighter than the one behind it: the list of threads, the timeline, then
-    // the page. The tone is all that parts them, so there are no shadows.
-    public static let drawer = Color(light: 0xF7F6F3, dark: 0x181915)
-    public static let well = Color(light: 0xFBFAF8, dark: 0x1B1C18)
-    /// Behind the timeline's own controls and times.
-    public static let band = Color(light: 0xF1F0EB, dark: 0x252620)
+    // One surface. The sidebar and the controls on top are glass over it, and that's what parts them.
     public static let ground = Color(light: 0xFFFFFF, dark: 0x1E1F1B)
+    // The ground, thinned over glass. Night needs more of it, because a bright desktop glares through near-black.
+    // Day can't go much lower, or small grey text turns muddy over a dark window.
+    public static let sheet = Color(light: 0xFFFFFF, dark: 0x1E1F1B, opacity: (0, 0.6))
+    public static let veil = Color(light: 0xFFFFFF, dark: 0x1E1F1B, opacity: (0.6, 0.8))
     public static let raised = Color(light: 0xFFFFFF, dark: 0x292A24)
-    public static let selected = Color(light: 0xEAE9E4, dark: 0x2D2E28)
-    public static let field = Color(light: 0xEEEDE8, dark: 0x282923)
+    public static let selected = Color(light: 0xF1F0EC, dark: 0x2B2C27)
+    public static let field = Color(light: 0xF3F2EE, dark: 0x282923)
     public static let text = Color(light: 0x181915, dark: 0xF6F5EF)
     public static let muted = Color(light: 0x5A5B53, dark: 0xB3B2A8)
-    public static let rule = Color(light: 0xD9D8D1, dark: 0x3B3C35)
+    public static let rule = Color(light: 0xE7E6E1, dark: 0x33342E)
     /// The one thing to do next, and the field you're in. Blue by day, and the text's own color at night.
     public static let accent = Color(light: 0x1B5CE0, dark: 0xF6F5EF)
 
     // Around what agents write, in greys a touch lighter than the rest.
-    public static let line = Color(light: 0xDDDCD6, dark: 0x3B3C35)
+    public static let line = Color(light: 0xE4E3DE, dark: 0x36372F)
     public static let tint = Color(light: 0xF8F7F4, dark: 0x272822)
     public static let chip = Color(light: 0xEFEEE9, dark: 0x34352E)
     public static let codeKeyword = Color(light: 0xCF222E, dark: 0xFF7B72)
@@ -80,13 +79,14 @@ extension Color {
         self.init(.sRGB, red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255)
     }
 
-    init(light: UInt32, dark: UInt32) {
+    init(light: UInt32, dark: UInt32, opacity: (light: Double, dark: Double) = (1, 1)) {
         #if os(macOS)
         self.init(nsColor: NSColor(name: nil) { appearance in
-            NSColor(Color(hex: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light))
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return NSColor(Color(hex: isDark ? dark : light).opacity(isDark ? opacity.dark : opacity.light))
         })
         #else
-        self.init(uiColor: UIColor { UIColor(Color(hex: $0.userInterfaceStyle == .dark ? dark : light)) })
+        self.init(uiColor: UIColor { UIColor(Color(hex: $0.userInterfaceStyle == .dark ? dark : light).opacity($0.userInterfaceStyle == .dark ? opacity.dark : opacity.light)) })
         #endif
     }
 }
@@ -196,7 +196,7 @@ struct Diamond: Shape {
     }
 }
 
-/// Fills or outlines a control without the system's button chrome.
+/// Fills or tints a control without the system's button chrome.
 struct FleetButton: ButtonStyle {
     enum Look { case solid, outline, plain }
     var look: Look
@@ -214,8 +214,7 @@ struct FleetButton: ButtonStyle {
             .padding(.horizontal, look == .plain ? 0 : 14)
             .padding(.vertical, look == .plain ? 0 : 8)
             .frame(maxWidth: stretch ? .infinity : nil, alignment: .leading)
-            .background(look == .solid ? ink : ink.opacity(configuration.isPressed ? 0.14 : 0), in: .rect(cornerRadius: 4))
-            .overlay { if look == .outline { RoundedRectangle(cornerRadius: 4).strokeBorder(ink, lineWidth: 1.2) } }
+            .background(look == .solid ? ink : ink.opacity(look == .plain ? 0 : configuration.isPressed ? 0.16 : 0.08), in: .rect(cornerRadius: 7))
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.8 : 1)
             .contentShape(.rect)
     }

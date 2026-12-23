@@ -260,7 +260,6 @@ struct ScoreView: View {
         #if os(macOS)
         .background(SidewaysScroll(isOn: state.page == .work && state.overlay == nil) { pan($0, $1) })
         #endif
-        .background(Theme.well)
         .background {
             // Escape closes a run first. With nothing open, it leaves the past.
             if state.isPast, state.opened == nil, state.page == .work, state.confirming == nil, state.overlay == nil {
@@ -372,7 +371,7 @@ struct SpanPicker: View {
 extension View {
     /// The strip the timeline's controls and times sit on, set apart from the tracks below it.
     func timelineBand() -> some View {
-        frame(height: 28).padding(.vertical, 4).background(Theme.band).overlay(alignment: .bottom) { Theme.rule.frame(height: 1) }
+        frame(height: 28).padding(.vertical, 4).overlay(alignment: .bottom) { Theme.rule.frame(height: 1) }
     }
 }
 
@@ -407,7 +406,7 @@ struct TimeLabels: View {
         }
         if let pointer {
             Text(clock(moment ?? axis.date(pointer))).font(.time(11)).foregroundStyle(Theme.text)
-                .padding(.horizontal, 6).background(Theme.band).fixedSize().position(x: min(max(pointer, 22), axis.width - 2), y: 14)
+                .padding(.horizontal, 6).background(Theme.ground, in: .capsule).fixedSize().position(x: min(max(pointer, 22), axis.width - 2), y: 14)
         }
         }
     }
@@ -706,7 +705,7 @@ struct TrackView: View, Equatable {
                 marks.waiting.stroke(Theme.waitingEdge, style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
                 marks.quiet.fill((isOps ? Theme.ops : Theme.done).opacity(0.5))
                 marks.done.fill(isOps ? Theme.ops : Theme.done)
-                marks.cut.fill(Theme.well)
+                marks.cut.fill(Theme.ground)
                 marks.cut.stroke(Theme.muted, lineWidth: 1.4)
                 marks.active.fill(Theme.working)
                 // Striped as well as blue, so color isn't the only sign.

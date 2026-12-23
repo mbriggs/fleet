@@ -507,16 +507,14 @@ public struct MainView: View {
         TimelineView(.periodic(from: .now, by: 20)) { context in
             GeometryReader { area in
                 let list = state.showsList && store.loaded
-                HStack(spacing: 0) {
-                    if list {
-                        Drawer(store: store, state: state, now: context.date).frame(width: 284).transition(.move(edge: .leading))
-                    }
+                ZStack(alignment: .topLeading) {
                     VStack(spacing: 0) {
-                        Masthead(store: store, state: state, now: context.date, leading: list ? 20 : leading)
-                        if store.loaded { loaded(now: context.date, height: area.size.height - 86) } else { Starting(store: store) }
+                        if store.loaded { loaded(now: context.date, height: area.size.height - 86 - Pane.gap) } else { Starting(store: store) }
                     }
-                    // Over the list, which slides out from under it.
-                    .frame(maxWidth: .infinity).background(Theme.ground).zIndex(1)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).padding([.trailing, .bottom], Pane.gap)
+                    .safeAreaInset(edge: .top, spacing: 0) { Masthead(store: store, state: state, now: context.date, leading: list ? Pane.gap : leading) }
+                    .padding(.leading, list ? Drawer.width + Pane.gap * 2 : Pane.gap)
+                    if list { Drawer(store: store, state: state, now: context.date).padding(8).transition(.move(edge: .leading)) }
                 }
                 .animation(still ? nil : .snappy(duration: 0.22), value: list)
                 .animation(still ? nil : .snappy(duration: 0.22), value: state.showsTimeline)
@@ -524,7 +522,13 @@ public struct MainView: View {
         }
         .disabled(state.overlay != nil).accessibilityHidden(state.overlay != nil)
         .environment(\.openURL, OpenURLAction(handler: follow))
+        #if os(macOS)
+        // The window is clear, so this shows what's behind it. Regular glass, because clear glass barely blurs
+        // while the window is in front, and text behind then runs into the list.
+        .background { Theme.sheet.glassEffect(.regular, in: .rect).ignoresSafeArea() }
+        #else
         .background(Theme.ground)
+        #endif
         .overlay {
             switch state.overlay {
             case .search: SearchView(store: store, state: state)
@@ -558,7 +562,7 @@ public struct MainView: View {
         let asking = if case .question(let question)? = store.shown { state.opened == nil || state.opened?.id == question.sessionId } else { false }
         let reviewing = if case .thread(let thread)? = store.shown, state.opened == nil { thread.opsVerdict != nil } else { false }
         let banners = (store.offline != nil || state.hasFaults(store) ? 1 : 0) + (store.lane.map { store.problems[Store.key(nil, of: $0)] != nil } == true ? 1 : 0)
-        let split = Split(content: ScoreRow.all(store, state).map(\.height).reduce(0, +), area: height - SplitHandle.thick - Double(banners) * 34, roomy: asking ? 530 : reviewing ? 420 : 310, tight: asking ? 420 : 240)
+        let split = Split(content: ScoreRow.all(store, state).map(\.height).reduce(0, +), area: height - SplitHandle.thick - Double(banners) * (34 + Pane.gap), roomy: asking ? 530 : reviewing ? 420 : 310, tight: asking ? 420 : 240)
         let _ = state.split = split
         if let offline = store.offline {
             Banner(text: offline + " Reconnecting. What you see may be out of date.")
@@ -570,22 +574,26 @@ public struct MainView: View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) { work(now: now, split: split) }.shown(state.page == .work)
             if let agent = store.lane, state.keeps(.definition, store) {
-                DefinitionView(store: store, state: state, agent: agent, now: now).id("definition:" + agent).shown(state.page == .definition)
+                DefinitionView(store: store, state: state, agent: agent, now: now).background(alignment: .top) { Glow(store: store) }.pane().id("definition:" + agent).shown(state.page == .definition)
             }
             if state.keeps(.ops, store) {
-                OpsView(store: store, state: state, thread: state.opsThread, now: now).id(state.opsThread).shown(state.page == .ops)
+                OpsView(store: store, state: state, thread: state.opsThread, now: now).pane().id(state.opsThread).shown(state.page == .ops)
             }
-            if state.keeps(.spend, store) { SpendView(store: store, state: state, now: now).shown(state.page == .spend) }
-            if state.keeps(.summary, store) { SummaryView(store: store, state: state, now: now).shown(state.page == .summary) }
+            if state.keeps(.spend, store) { SpendView(store: store, state: state, now: now).pane().shown(state.page == .spend) }
+            if state.keeps(.summary, store) { SummaryView(store: store, state: state, now: now).pane().shown(state.page == .summary) }
             if state.keeps(.memory, store) {
-                Document(title: "Notes", state: state, store: store) { MemoryView(store: store, state: state, agent: store.lane ?? "", now: now) }.id("memory:" + (store.lane ?? "")).shown(state.page == .memory)
+                Document(title: "Notes", state: state, store: store) { MemoryView(store: store, state: state, agent: store.lane ?? "", now: now) }.background(alignment: .top) { Glow(store: store) }.pane().id("memory:" + (store.lane ?? "")).shown(state.page == .memory)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder private func work(now: Date, split: Split) -> some View {
-        if state.showsTimeline { ScoreView(store: store, state: state, now: now, split: split); SplitHandle(state: state).background(Theme.well) }
+        if state.showsTimeline { ScoreView(store: store, state: state, now: now, split: split).pane(); SplitHandle(state: state) }
+        VStack(spacing: 0) { conversation(now: now, split: split) }.background(alignment: .top) { Glow(store: store) }.pane()
+    }
+
+    @ViewBuilder private func conversation(now: Date, split: Split) -> some View {
         if let run = state.opened {
             // As last loaded, so one that's still going stays current.
             RunHeader(store: store, state: state, run: current(run), now: now)
@@ -659,8 +667,35 @@ struct Banner: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 20).padding(.vertical, 8).contentShape(.rect)
-        .background(Theme.failed.opacity(0.12))
+        .background(Theme.failed.opacity(0.12)).background(Theme.ground).clipShape(.rect(cornerRadius: 12)).padding(.bottom, Pane.gap)
     }
+}
+
+/// A solid, rounded surface. The desktop shows between one and the next.
+enum Pane {
+    static let gap = 8.0, corner = 16.0
+}
+
+extension View {
+    fileprivate func pane() -> some View { background(Theme.ground).clipShape(.rect(cornerRadius: Pane.corner)) }
+}
+
+/// The selected agent's color at the top of its page, fading out before the text.
+private struct Glow: View {
+    var store: Store
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if let agent = store.lane {
+            let color = Theme.agent(agent, isOps: store.agent?.isOps == true)
+            LinearGradient(colors: [color.opacity(scheme == .dark ? 0.12 : 0.13), color.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: 130).allowsHitTesting(false)
+        }
+    }
+}
+
+extension View {
+    /// Glass for a small group of controls over the page.
+    fileprivate func floating() -> some View { frame(height: 36).background(Theme.veil, in: .capsule).glassEffect(.regular, in: .capsule) }
 }
 
 struct Masthead: View {
@@ -668,53 +703,52 @@ struct Masthead: View {
     @Bindable var state: WindowState
     var now: Date
     var leading: Double
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 8) {
             if !state.showsList {
-                PaneButton(symbol: "sidebar.left", label: "Show threads (\(Shortcut.drawer.keys))", ink: Theme.muted) { state.showsList = true }
+                PaneButton(symbol: "sidebar.left", label: "Show threads (\(Shortcut.drawer.keys))", ink: Theme.muted) { state.showsList = true }.padding(.horizontal, 4).floating()
             }
             // These pages are about every agent, so naming the one you came from would mislead.
             if state.page != .ops, state.page != .summary, state.page != .spend {
-                if let agent = store.lane { title(agent) }
-                // Agents share some notes, so this stays without one.
-                if store.loaded {
-                    PaneButton(symbol: "note.text", label: "Notes (\(Shortcut.memory.keys))", ink: state.page == .memory ? Theme.text : Theme.muted) { state.toggle(.memory, store) }
-                        .accessibilityAddTraits(state.page == .memory ? .isSelected : [])
+                HStack(spacing: 10) {
+                    if let agent = store.lane { title(agent) }
+                    // Agents share some notes, so this stays without one.
+                    if store.loaded {
+                        PaneButton(symbol: "note.text", label: "Notes (\(Shortcut.memory.keys))", ink: state.page == .memory ? Theme.text : Theme.muted) { state.toggle(.memory, store) }
+                            .accessibilityAddTraits(state.page == .memory ? .isSelected : [])
+                    }
                 }
+                .padding(.leading, store.lane == nil ? 4 : 12).padding(.trailing, 6).floating()
             }
             Spacer(minLength: 0)
             if !state.showsList, !store.snapshot.questions.isEmpty { badge }
             // None of these is about the agent on the left, so they sit apart.
-            if store.summary != nil || store.snapshot.agents.contains(where: \.isOps) { SummaryButton(store: store, state: state) }
             if store.loaded {
-                let on = state.page == .spend, ink = on ? Theme.text : Theme.muted
-                BarButton(title: "Spend", ink: ink) { state.toggle(.spend, store) } mark: { Image(systemName: "chart.bar").font(.system(size: 12, weight: .medium)).foregroundStyle(ink) }
-                    .tip(.spend, on ? "Close spend" : "What runs cost").accessibilityAddTraits(on ? .isSelected : [])
-            }
-            if let ops = store.snapshot.agents.first(where: \.isOps)?.name {
-                let on = state.page == .ops, now = LaneState(store.snapshot, agent: ops, now: now)
-                BarButton(title: "Ops", ink: on ? Theme.text : Theme.ops) { state.toggleOps(store) } mark: {
-                    HStack(spacing: 7) {
-                        // It has no track of its own on the timeline, so this is where its trouble shows.
-                        if now.tone == .waiting || now.tone == .failed { ToneMark(tone: now.tone) }
-                        Glyph(ops, size: 16, color: Theme.ops)
+                HStack(spacing: 6) {
+                    if store.summary != nil || store.snapshot.agents.contains(where: \.isOps) { SummaryButton(store: store, state: state) }
+                    let onSpend = state.page == .spend, ink = onSpend ? Theme.text : Theme.muted
+                    BarButton(title: "Spend", ink: ink) { state.toggle(.spend, store) } mark: { Image(systemName: "chart.bar").font(.system(size: 12, weight: .medium)).foregroundStyle(ink) }
+                        .tip(.spend, onSpend ? "Close spend" : "What runs cost").accessibilityAddTraits(onSpend ? .isSelected : [])
+                    if let ops = store.snapshot.agents.first(where: \.isOps)?.name {
+                        let on = state.page == .ops, now = LaneState(store.snapshot, agent: ops, now: now)
+                        BarButton(title: "Ops", ink: on ? Theme.text : Theme.ops) { state.toggleOps(store) } mark: {
+                            HStack(spacing: 7) {
+                                // It has no track of its own on the timeline, so this is where its trouble shows.
+                                if now.tone == .waiting || now.tone == .failed { ToneMark(tone: now.tone) }
+                                Glyph(ops, size: 16, color: Theme.ops)
+                            }
+                        }
+                        .tip(.ops, on ? "Close Ops" : now.tone == .waiting || now.tone == .failed ? "Ops: " + now.text : "What Ops decided and did").accessibilityAddTraits(on ? .isSelected : []).accessibilityValue(now.text)
                     }
                 }
-                .tip(.ops, on ? "Close Ops" : now.tone == .waiting || now.tone == .failed ? "Ops: " + now.text : "What Ops decided and did").accessibilityAddTraits(on ? .isSelected : []).accessibilityValue(now.text)
+                .padding(.horizontal, 8).floating()
             }
-            if state.hasTimeline { PaneButton(symbol: "rectangle.topthird.inset.filled", label: (state.showsTimeline ? "Hide timeline" : "Show timeline") + " (\(Shortcut.timeline.keys))",
-                       ink: state.showsTimeline ? Theme.text : Theme.muted) { state.showsTimeline.toggle() } }
+            // Keeps its place on pages without a timeline, so the buttons beside it never move.
+            PaneButton(symbol: "rectangle.topthird.inset.filled", label: (state.showsTimeline ? "Hide timeline" : "Show timeline") + " (\(Shortcut.timeline.keys))",
+                       ink: state.showsTimeline ? Theme.text : Theme.muted) { state.showsTimeline.toggle() }.padding(.horizontal, 4).floating().shown(state.hasTimeline)
         }
-        .padding(.leading, leading).padding(.trailing, 18).frame(height: 52).background(wash).background(Theme.ground)
-        .overlay(alignment: .bottom) { Theme.rule.opacity(0.6).frame(height: 1) }
-    }
-
-    /// A little of the agent's own color, so switching agents shows from the corner of your eye.
-    private var wash: Color {
-        guard let agent = store.lane, state.page != .ops, state.page != .summary, state.page != .spend else { return .clear }
-        return Theme.agent(agent, isOps: store.agent?.isOps == true).opacity(scheme == .dark ? 0.06 : 0.13)
+        .padding(.leading, leading).padding(.trailing, 12).frame(height: 52)
     }
 
     private var badge: some View {
@@ -853,7 +887,7 @@ struct ItemRow: View {
         }
         .multilineTextAlignment(.leading)
         .padding(.vertical, 9).padding(.horizontal, 10)
-        .background(selected ? Theme.selected : .clear)
+        .background(selected ? Theme.text.opacity(0.08) : .clear)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -875,6 +909,7 @@ struct ItemRow: View {
 
 /// Everything open, down the full height of the window.
 struct Drawer: View {
+    static let width = 280.0
     var store: Store
     var state: WindowState
     var now: Date
@@ -887,7 +922,7 @@ struct Drawer: View {
                 PaneButton(symbol: "square.and.pencil", label: "New thread (\(Shortcut.newThread.keys))", ink: Theme.text) { state.overlay = .newThread }
                 PaneButton(symbol: "sidebar.left", label: "Hide threads (\(Shortcut.drawer.keys))", ink: Theme.muted) { state.showsList = false }
             }
-            .padding(.trailing, 12).frame(height: 52)
+            .padding(.trailing, 8).frame(height: 36).padding(.bottom, 8)
             Button { state.overlay = .search } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").font(.system(size: 11))
@@ -896,7 +931,7 @@ struct Drawer: View {
                     Text("⌘K").font(.time(11)).accessibilityHidden(true)
                 }
                 .foregroundStyle(Theme.muted).padding(.horizontal, 10).frame(height: 30)
-                .background(Theme.field, in: .rect(cornerRadius: 6)).contentShape(.rect)
+                .background(Theme.text.opacity(0.06), in: .rect(cornerRadius: 6)).contentShape(.rect)
             }
             .buttonStyle(.plain).tip(.search).padding(.horizontal, 12)
             ScrollView {
@@ -921,8 +956,10 @@ struct Drawer: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
-        .background(Theme.drawer)
-        .overlay(alignment: .trailing) { Theme.rule.opacity(0.7).frame(width: 1) }
+        .frame(width: Self.width)
+        // A tint on the window's glass. Its own would be a second blur as tall as the window.
+        .background(Theme.veil).clipShape(.rect(cornerRadius: Pane.corner))
+        .overlay { RoundedRectangle(cornerRadius: Pane.corner).strokeBorder(Theme.text.opacity(0.08)) }
     }
 
     private func quiet(_ text: String) -> some View { Text(text).font(.fleet(13)).foregroundStyle(Theme.muted).padding(.horizontal, 10) }
@@ -985,7 +1022,7 @@ struct Drawer: View {
             }
             .multilineTextAlignment(.leading).padding(.vertical, 9).padding(.horizontal, 10).contentShape(.rect)
         }
-        .buttonStyle(.plain).background(hovered == alert.id ? Theme.selected.opacity(0.5) : .clear).clipShape(.rect(cornerRadius: 6))
+        .buttonStyle(.plain).background(hovered == alert.id ? Theme.text.opacity(0.04) : .clear).clipShape(.rect(cornerRadius: 6))
         .help("Open this alert" + (store.snapshot.alerts.first?.id == alert.id ? " (\(Shortcut.alert.keys))" : ""))
         .onHover { if $0 { hovered = alert.id } else if hovered == alert.id { hovered = nil } }
     }
@@ -999,7 +1036,7 @@ struct Drawer: View {
         Button { state.showActivity(); store.select(item) } label: { ItemRow(item: item, now: now, selected: store.selected == item.id && state.page != .summary && state.page != .spend && state.page != .ops, isOps: isOps(item.agent)) }
             // A row that moves between sections would otherwise keep showing what it said in the first.
             .buttonStyle(.plain).id((item.needsYou ? "needs:" : "rest:") + item.id)
-            .background(hovered == item.id ? Theme.selected.opacity(0.5) : .clear)
+            .background(hovered == item.id ? Theme.text.opacity(0.04) : .clear)
             .clipShape(.rect(cornerRadius: 6))
             .onHover { if $0 { hovered = item.id } else if hovered == item.id { hovered = nil } }
     }

@@ -52,9 +52,8 @@ struct SplitHandle: View {
 
     var body: some View {
         let lit = pointed || from != nil
-        Capsule().fill(lit ? Theme.text : Theme.rule).frame(width: 36, height: 3)
+        Capsule().fill(Theme.text.opacity(lit ? 0.9 : 0.25)).frame(width: 36, height: 3)
             .frame(maxWidth: .infinity).frame(height: Self.thick).contentShape(.rect)
-            .overlay(alignment: .bottom) { Theme.rule.opacity(0.6).frame(height: 1) }
             .onHover { pointed = $0 }
             #if os(macOS)
             .pointerStyle(.rowResize)
