@@ -31,7 +31,7 @@ private struct MainWindow: View {
     @Environment(\.controlActiveState) private var active
 
     var body: some View {
-        MainView(store: store, state: state, leading: 92)
+        MainView(store: store, state: state, leading: 98)
             .ignoresSafeArea(edges: .top)
             .background(CenteredButtons())
             .frame(minWidth: 900, minHeight: 560)
@@ -57,6 +57,9 @@ private struct CenteredButtons: NSViewRepresentable {
                          NSWindow.didExitFullScreenNotification, NSWindow.didChangeScreenNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(place), name: name, object: window)
             }
+            // The gaps between panes let the desktop through.
+            window.isOpaque = false
+            window.backgroundColor = .clear
             place()
             Keyboard.window = window
         }
@@ -67,7 +70,7 @@ private struct CenteredButtons: NSViewRepresentable {
             guard buttons.count == 3, let bar = buttons[0].superview?.superview, let frame = bar.superview else { return }
             bar.frame = NSRect(x: 0, y: frame.bounds.height - height, width: frame.bounds.width, height: height)
             for (index, button) in buttons.enumerated() {
-                button.setFrameOrigin(NSPoint(x: 19 + Double(index) * 23, y: (height - button.frame.height) / 2))
+                button.setFrameOrigin(NSPoint(x: 22 + Double(index) * 23, y: (height - button.frame.height) / 2))
             }
         }
     }
