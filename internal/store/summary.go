@@ -25,6 +25,19 @@ func (d *Database) SaveSummary(ctx context.Context, s fleet.DailySummary) error 
 	return sqlErr(err)
 }
 
+// UpdateSummary replaces the text of the latest summary if it was first written after oldest. It reports false if
+// there's none that recent. The same text again changes nothing, so it doesn't look like news.
+func (d *Database) UpdateSummary(ctx context.Context, s fleet.DailySummary, oldest fleet.Timestamp) (bool, error) {
+	res, err := d.db.ExecContext(ctx, `UPDATE daily_summaries SET agent_id=?, session_id=?, body=?,
+ updated_at=CASE WHEN body=? THEN updated_at ELSE ? END
+ WHERE day=(SELECT MAX(day) FROM daily_summaries) AND created_at>?`, s.AgentID, s.SessionID, s.Body, s.Body, s.UpdatedAt, oldest)
+	if err != nil {
+		return false, sqlErr(err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, sqlErr(err)
+}
+
 // LatestSummary returns nil if there has never been one.
 func (d *Database) LatestSummary(ctx context.Context) (*fleet.DailySummary, error) {
 	var s fleet.DailySummary
@@ -57,9 +70,9 @@ func (d *Database) LatestSummary(ctx context.Context) (*fleet.DailySummary, erro
 	return &s, nil
 }
 
-// MarkSummarySeen reports whether this was the first time.
+// MarkSummarySeen reports whether there was anything new to read.
 func (d *Database) MarkSummarySeen(ctx context.Context, day string, at fleet.Timestamp) (bool, error) {
-	res, err := d.db.ExecContext(ctx, `UPDATE daily_summaries SET seen_at=? WHERE day=? AND seen_at IS NULL`, at, day)
+	res, err := d.db.ExecContext(ctx, `UPDATE daily_summaries SET seen_at=? WHERE day=? AND (seen_at IS NULL OR seen_at<updated_at)`, at, day)
 	if err != nil {
 		return false, sqlErr(err)
 	}

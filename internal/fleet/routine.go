@@ -157,6 +157,16 @@ func RenderRoutineMarkdown(routine RoutineDef) (string, error) {
 	return RenderFrontmatter(routine.Meta, routine.Instructions, "routine")
 }
 
+// Routines that every Ops agent starts with.
+const (
+	RoutinePatrol  RoutineID = "patrol"
+	RoutineSummary RoutineID = "daily-summary"
+)
+
+// PatrolSummaryInstructions has a patrol keep the daily summary current. Installing Fleet adds it once to a patrol
+// that was made before this was part of the template.
+const PatrolSummaryInstructions = "Last, keep the daily summary current. Read it with `fleet summary show`. If this patrol found anything that changes it, such as a new question or failure, a recovery or finished work, edit those lines and save the whole text with `fleet summary update --stdin`. Keep its headings and its one-sentence headline of at most 90 characters, and drop what was settled more than a day ago. If nothing changed, leave it as it is."
+
 // BuildTemplateRoutine builds a draft RoutineDef from a built-in template. A nil schedule takes the
 // template's own, and a blank one means the routine only runs when asked.
 func BuildTemplateRoutine(name RoutineID, tpl RoutineTemplate, schedule, description *string, routinesDir string) RoutineDef {
@@ -273,7 +283,8 @@ For each decision run fleet thread review <id> --revision N --verdict escalate|r
 		instructions = "Inspect fleet notifications --since 24h --json first. Compare fleet work --json with fleet routine list --all --json, fleet sessions --json, fleet questions --pending --json, fleet status --json and fleet doctor --json.\n\n" +
 			"Warn immediately about time-sensitive risks. Keep approval for remediation separate. Track failed delivery locally and finish the patrol without waiting. Recheck before following up.\n\n" +
 			"Pause a repeatedly failing routine when warranted. For a clear transient failure schedule one delayed retry and record it to prevent loops. Track each operational pause with a stable work key, the failed stage, the next safe check and what would demonstrate recovery. Revisit it each patrol. A passing doctor check alone cannot confirm recovery.\n\n" +
-			"Notify on new actionable evidence, recovery or actions taken. Require approval before unpausing tripped routines, changing guardrails or instructions, or cancelling live sessions."
+			"Notify on new actionable evidence, recovery or actions taken. Require approval before unpausing tripped routines, changing guardrails or instructions, or cancelling live sessions.\n\n" +
+			PatrolSummaryInstructions
 	default:
 		if meta.Description == "" {
 			meta.Description = "Recurring workspace routine"

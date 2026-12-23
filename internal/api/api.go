@@ -318,6 +318,8 @@ type AddArtifactRequest struct {
 
 type WriteSummaryRequest struct {
 	Body string `json:"body"`
+	// Update puts the text in the latest summary instead of starting today's.
+	Update bool `json:"update,omitempty"`
 }
 
 type AddScheduleRequest struct {

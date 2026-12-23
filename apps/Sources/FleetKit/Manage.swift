@@ -169,8 +169,10 @@ public struct DailySummary: Decodable, Equatable, Sendable {
     public var createdAt: Date
     /// When Ops last changed it.
     public var updatedAt: Date
-    /// When you first read it, wherever that was.
+    /// When you last read it, wherever that was.
     public var seenAt: Date?
+    /// Ops keeps it current through the day, so there can be more to read after you have.
+    public var isUnread: Bool { seenAt.map { $0 < updatedAt } ?? true }
     /// When Fleet sent it, because you hadn't.
     public var deliveredAt: Date?
 }
@@ -178,12 +180,12 @@ public struct DailySummary: Decodable, Equatable, Sendable {
 extension Store {
     /// Tells Fleet you've read it, so it needn't send it. Offline, that waits for the next load.
     public func read(_ summary: DailySummary) async {
-        readDay = summary.day
+        readVersion = summary.updatedAt
         await confirmRead()
     }
 
     func confirmRead() async {
-        guard offline == nil, let summary, summary.day == readDay, summary.seenAt == nil else { return }
+        guard offline == nil, let summary, summary.updatedAt == readVersion, summary.isUnread else { return }
         _ = await perform("summary", "/api/summary/\(escape(summary.day))/seen")
     }
 }

@@ -60,6 +60,15 @@ func (d *Daemon) CreateAgent(caller fleet.Caller, in CreateAgentInput) (fleet.Ag
 	if err != nil {
 		return fleet.AgentDef{}, err
 	}
+	if in.Template == fleet.TemplateOps {
+		summary := fleet.BuildTemplateRoutine(fleet.RoutineSummary, fleet.RoutineTemplateSummary, nil, nil, d.agents.RoutinesDirFor(created.Meta.Name))
+		if _, err := d.agents.CreateRoutine(created.Meta.Name, summary); err != nil {
+			return fleet.AgentDef{}, err
+		}
+		if created, err = d.agents.Get(created.Meta.Name); err != nil {
+			return fleet.AgentDef{}, err
+		}
+	}
 	d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeAgents})
 	return created, nil
 }

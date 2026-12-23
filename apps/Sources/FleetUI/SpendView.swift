@@ -16,16 +16,15 @@ struct SpendView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: "Spend") { Text("What your agents’ runs used").font(.fleet(13)).foregroundStyle(Theme.muted) } actions: {
-                Choice(options: Spend.Measure.allCases, picked: $measure) { $0.rawValue }.accessibilityLabel("Measure")
-                Choice(options: [7, 30, 90], picked: $days) { "\($0) days" }.accessibilityLabel("Days")
-            } corner: { CloseButton(name: "Spend", escapes: state.overlay == nil) { state.back(store) } }
             ScrollView {
-                VStack(alignment: .leading, spacing: 34) {
-                    if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) }
-                    if let spend { content(spend) }
+                VStack(alignment: .leading, spacing: 0) {
+                    hero
+                    VStack(alignment: .leading, spacing: 34) {
+                        if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) }
+                        if let spend { content(spend) }
+                    }
+                    .padding(.horizontal, Measure.edge).padding(.top, 28).padding(.bottom, 40).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, Measure.edge).padding(.top, 24).padding(.bottom, 40).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .foregroundStyle(Theme.text)
@@ -42,15 +41,44 @@ struct SpendView: View {
         }
     }
 
+    /// The top, in the same shape as the daily summary's: what it comes to, then each day.
+    private var hero: some View {
+        let span = Spend.days(days, now: now), total = spend?.total(span)
+        return VStack(alignment: .leading, spacing: 26) {
+            HStack(alignment: .top, spacing: 20) {
+                Image(systemName: "chart.bar.fill").font(.system(size: 40)).foregroundStyle(Theme.spendBar).frame(width: 56, height: 50).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(total.map { ($0.runs == 0 ? "No spend" : words($0) + (measure == .tokens ? " tokens" : "")) + " in the last \(days) days" } ?? "Spend").font(.fleet(31, 700, width: 88)).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                    if let spend, let total {
+                        Text((measure == .cost ? short(total.tokens) + " tokens" : dollars(total.cost)) + " over " + counted(total.runs, "run", "runs") + ". Today " + words(spend.total(Spend.days(1, now: now))) + (days == 7 ? "" : ", last 7 days " + words(spend.total(Spend.days(7, now: now)))) + ".")
+                            .font(.fleet(13.5)).monospacedDigit().foregroundStyle(Theme.spendMuted).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !isWide { choices.padding(.top, 6) }
+                }
+                Spacer(minLength: 12)
+                HStack(spacing: 8) {
+                    if isWide { choices }
+                    CloseButton(name: "Spend", escapes: state.overlay == nil, ink: Theme.paper) { state.back(store) }
+                }
+                .fixedSize()
+            }
+            if let spend, let total, total.runs > 0 { chart(spend, span).padding(.trailing, Measure.edge - 20) }
+        }
+        .foregroundStyle(Theme.paper).padding(.leading, Measure.edge).padding(.trailing, 20).padding(.top, 22).padding(.bottom, 20)
+        .frame(maxWidth: .infinity, alignment: .leading).background(Theme.spend)
+    }
+
+    private var choices: some View {
+        HStack(spacing: 8) {
+            Choice(options: Spend.Measure.allCases, picked: $measure) { $0.rawValue }.accessibilityLabel("Measure")
+            Choice(options: [7, 30, 90], picked: $days) { "\($0) days" }.accessibilityLabel("Days")
+        }
+    }
+
     @ViewBuilder private func content(_ spend: Spend) -> some View {
         let span = Spend.days(days, now: now), total = spend.total(span)
-        HStack(alignment: .top, spacing: isWide ? 56 : 28) {
-            figure("Today", spend.total(Spend.days(1, now: now)))
-            figure("Last 7 days", spend.total(Spend.days(7, now: now)))
-            figure("Last 30 days", spend.total(Spend.days(30, now: now)))
-        }
         if total.runs == 0 { Text("No run used any tokens in the last \(days) days.").foregroundStyle(Theme.muted) } else {
-            chart(spend, span)
             let columns = isWide ? AnyLayout(HStackLayout(alignment: .top, spacing: Measure.gutter)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 34))
             columns {
                 agents(spend.shares(span, by: measure)).frame(maxWidth: 700, alignment: .leading)
@@ -67,15 +95,6 @@ struct SpendView: View {
 
     private func words(_ total: Spend.Total) -> String { measure == .cost ? total.cost > 0 || total.unpriced == 0 ? dollars(total.cost) : "No cost" : short(total.tokens) }
 
-    private func figure(_ title: String, _ total: Spend.Total) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.fleet(13)).foregroundStyle(Theme.muted)
-            Text(words(total)).font(.fleet(30, 640, width: 90)).monospacedDigit()
-            Text((measure == .cost ? short(total.tokens) + " tokens" : dollars(total.cost)) + ", " + counted(total.runs, "run", "runs")).font(.fleet(12.5)).monospacedDigit().foregroundStyle(Theme.muted)
-        }
-        .lineLimit(1).accessibilityElement(children: .combine)
-    }
-
     /// Ops at the bottom in its own color, so what it costs to look after the others shows.
     private func chart(_ spend: Spend, _ span: [String]) -> some View {
         let ops = Set(store.snapshot.agents.filter(\.isOps).map(\.name))
@@ -85,10 +104,10 @@ struct SpendView: View {
             HStack(spacing: 10) {
                 if let at = pointed, span.indices.contains(at) {
                     Text(date(span[at])).fontWeight(.semibold)
-                    Text("\(words(bars[at].all)), \(counted(bars[at].all.runs, "run", "runs"))").foregroundStyle(Theme.muted)
+                    Text("\(words(bars[at].all)), \(counted(bars[at].all.runs, "run", "runs"))").foregroundStyle(Theme.spendMuted)
                 } else {
                     Text("Each day").font(.fleet(15.5, 640))
-                    if !ops.isEmpty { HStack(spacing: 5) { Theme.done.frame(width: 9, height: 9); Text("Agents"); Theme.ops.frame(width: 9, height: 9).padding(.leading, 8); Text("Ops") }.foregroundStyle(Theme.muted) }
+                    if !ops.isEmpty { HStack(spacing: 5) { Theme.spendBar.frame(width: 9, height: 9); Text("Agents"); Theme.barOps.frame(width: 9, height: 9).padding(.leading, 8); Text("Ops") }.foregroundStyle(Theme.spendMuted) }
                 }
             }
             .font(.fleet(13)).monospacedDigit().frame(height: 20)
@@ -96,18 +115,18 @@ struct SpendView: View {
                 ForEach(Array(bars.enumerated()), id: \.offset) { at, bar in
                     let mine = measure.of(bar.ops) / top * height, rest = measure.of(bar.all) / top * height - mine
                     VStack(spacing: 0) {
-                        Theme.done.frame(height: max(rest, 0))
-                        Theme.ops.frame(height: max(mine, 0))
+                        Theme.spendBar.frame(height: max(rest, 0))
+                        Theme.barOps.frame(height: max(mine, 0))
                     }
                     .clipShape(.rect(topLeadingRadius: 2, topTrailingRadius: 2)).frame(maxWidth: 24, maxHeight: height, alignment: .bottom).opacity(pointed == nil || pointed == at ? 1 : 0.45)
                     .frame(maxWidth: .infinity).contentShape(.rect)
                 }
             }
-            .frame(height: height).overlay(alignment: .bottom) { Theme.rule.frame(height: 1).offset(y: 1) }
+            .frame(height: height).overlay(alignment: .bottom) { Theme.heroRule.frame(height: 1).offset(y: 1) }
             .overlay { GeometryReader { area in Color.clear.contentShape(.rect).onContinuousHover { phase in
                 if case .active(let point) = phase { pointed = min(max(Int(point.x / max(area.size.width, 1) * Double(span.count)), 0), span.count - 1) } else { pointed = nil }
             } } }
-            HStack { Text(date(span[0])); Spacer(); Text("Today") }.font(.fleet(12)).foregroundStyle(Theme.muted)
+            HStack { Text(date(span[0])); Spacer(); Text("Today") }.font(.fleet(12)).foregroundStyle(Theme.spendMuted)
         }
         .accessibilityElement(children: .ignore).accessibilityLabel("Each day").accessibilityValue("At most \(measure == .cost ? dollars(top) : short(Int64(top)) + " tokens") in a day")
     }
@@ -185,7 +204,7 @@ struct SpendView: View {
     }
 }
 
-/// A few choices side by side, one of them on.
+/// A few choices side by side, one of them on, over the page's own color.
 private struct Choice<Option: Hashable>: View {
     var options: [Option]
     @Binding var picked: Option
@@ -196,11 +215,11 @@ private struct Choice<Option: Hashable>: View {
             ForEach(options, id: \.self) { option in
                 let on = option == picked
                 Button { picked = option } label: {
-                    Text(name(option)).font(.fleet(12.5, 560)).foregroundStyle(on ? Theme.ground : Theme.muted).padding(.horizontal, 11).frame(height: 26).background(on ? Theme.text : .clear).contentShape(.rect)
+                    Text(name(option)).font(.fleet(12.5, 560)).foregroundStyle(on ? Theme.spend : Theme.spendMuted).padding(.horizontal, 11).frame(height: 26).background(on ? Theme.paper : .clear).contentShape(.rect)
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .fixedSize().clipShape(.rect(cornerRadius: 5)).overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.rule) }.accessibilityElement(children: .contain)
+        .fixedSize().clipShape(.rect(cornerRadius: 5)).overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.heroRule) }.accessibilityElement(children: .contain)
     }
 }

@@ -679,7 +679,10 @@ struct RuleTests {
         #expect(describe(schedule: "15 */4 * * *") == "Every 4 hours at :15")
         #expect(describe(schedule: "5 8,20 * * 0") == "Sundays at 08:05, 20:05")
         // Not evenly spaced, or limited to some hours or dates.
-        for odd in ["*/45 * * * *", "0 9-17 * * *", "0 */5 * * *", "0 9 1 * *", "0 9 * * 1,3"] { #expect(describe(schedule: odd) == odd) }
+        #expect(describe(schedule: "40 9 * * SUN") == "Sundays at 09:40")
+        #expect(describe(schedule: "0 9 * * MON,3") == "Mon, Wed at 09:00")
+        #expect(describe(schedule: "0 9 1 * *") == "Day 1 of each month at 09:00")
+        for odd in ["*/45 * * * *", "0 9-17 * * *", "0 */5 * * *", "0 9 1 * 1", "0 9 1,15 * *", "0 9 * * 2-4", "0 9 * JAN *"] { #expect(describe(schedule: odd) == odd) }
     }
 
     /// Two menu items with the same keys leave one of them dead.
@@ -874,6 +877,36 @@ struct RuleTests {
         #expect(first.full == 9000)
         #expect(ToolDetail(record, "b")?.full == nil)
         #expect(ToolDetail(record, "missing") == nil)
+    }
+
+    /// Agents repeat what strangers wrote, so a link's words can't be trusted to say where it goes.
+    @Test func linksSayWhereTheyGo() {
+        func shown(_ raw: String) -> [String] { Phrase.parse(raw).map { ($0.isBold ? "b:" : "") + ($0.isCode ? "c:" : "") + $0.text + ($0.link.map { " -> \($0)" } ?? "") } }
+        let pull = "https://github.com/acme/gs/pull/528"
+        #expect(shown("Merged [#528](\(pull)).") == ["Merged ", "gs#528 -> \(pull)", "."])
+        #expect(shown("See \(pull)#issuecomment-9, then (\(pull)).") == ["See ", "gs#528 comment -> \(pull)#issuecomment-9", ", then (", "gs#528 -> \(pull)", ")."])
+        #expect(shown("[your bank](https://evil.example/a)") == ["your bank -> https://evil.example/a", " (evil.example/a)"])
+        #expect(shown("[#528](https://github.com/acme/gs/pull/52)")[1] == " (gs#52)")
+        // Neither opens, and both stay in sight.
+        for bad in ["[x](javascript:alert)", "https://github.com@evil.example/a", "http://plain.example", "[x](fleet-run:0a1b2c3d)"] { #expect(shown(bad) == [bad]) }
+        #expect(shown("In session 293b480b, not commit 293b480b") == ["In session ", "293b480b -> fleet-run:293b480b", ", not commit 293b480b"])
+        // A command stays whole and unlinked, and an odd mark stays as written.
+        #expect(shown("**Run `curl \(pull)`** 2 ** 3") == ["b:Run ", "b:c:curl \(pull)", " 2 ** 3"])
+    }
+
+    @Test func longParagraphsBreakBetweenSentencesAndLoseNothing() {
+        let wall = "Merged v1.2 today. " + String(repeating: "It ran `a. B` for 3.5 s (see x. Y) and passed, e.g. On CI. ", count: 12) + "Done."
+        let parts = Block.paragraphs(wall)
+        #expect(parts.count > 2 && parts.allSatisfy { $0.count < 420 })
+        #expect(parts.joined(separator: " ") == wall)
+        #expect(parts.allSatisfy { !$0.hasPrefix("B`") && !$0.hasPrefix("Y)") && !$0.hasPrefix("On CI") })
+        #expect(Block.paragraphs("Short. Stays.") == ["Short. Stays."])
+    }
+
+    @Test func notesReadTablesAndQuotes() {
+        #expect(Block.parse("| Step | Time |\n|---|--:|\n| a \\| b | `x|y` |\n\n> one\n> two\n\n---\n| lone") == [
+            .table([["Step", "Time"], ["a | b", "`x|y`"]]), .quote("one two"), .rule, .table([["lone"]]),
+        ])
     }
 
     @Test func notesKeepTheirStructure() {

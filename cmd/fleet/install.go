@@ -12,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,7 +145,15 @@ func runInstall(ctx context.Context, paths fleet.Paths, svcMode serviceInstallMo
 		return err
 	}
 	if seeded {
-		fmt.Printf("Seeded agent:     ops (with patrol routine) in %s\n", effectivePaths.AgentsDir)
+		fmt.Printf("Seeded agent:     ops (with patrol and daily-summary routines) in %s\n", effectivePaths.AgentsDir)
+	}
+	added, err := addDailySummaryOnce(effectivePaths)
+	if err != nil {
+		// Fleet works without it, so this mustn't stop an upgrade.
+		fmt.Printf("Daily summary:    not set up: %v\n", err)
+	}
+	for _, what := range added {
+		fmt.Printf("Daily summary:    %s\n", what)
 	}
 	if err := syncKeychainBestEffort(ctx, effectivePaths, capturedPath); err != nil {
 		return err
@@ -174,19 +183,66 @@ func seedDefaultOpsIfEmpty(agentsDir string, defaultHarness fleet.HarnessKind) (
 	if err != nil {
 		return false, err
 	}
-	patrolID, err := fleet.ParseRoutineID("patrol")
-	if err != nil {
-		return false, err
-	}
 	ops := fleet.BuildTemplateAgent(opsID, fleet.TemplateOps, defaultHarness, nil, nil, agentsDir)
 	if _, err := agentStore.Create(ops); err != nil {
 		return false, err
 	}
-	patrol := fleet.BuildTemplateRoutine(patrolID, fleet.RoutineTemplatePatrol, nil, nil, agentStore.RoutinesDirFor(opsID))
+	patrol := fleet.BuildTemplateRoutine(fleet.RoutinePatrol, fleet.RoutineTemplatePatrol, nil, nil, agentStore.RoutinesDirFor(opsID))
 	if _, err := agentStore.CreateRoutine(opsID, patrol); err != nil {
 		return false, err
 	}
+	summary := fleet.BuildTemplateRoutine(fleet.RoutineSummary, fleet.RoutineTemplateSummary, nil, nil, agentStore.RoutinesDirFor(opsID))
+	if _, err := agentStore.CreateRoutine(opsID, summary); err != nil {
+		return false, err
+	}
 	return true, nil
+}
+
+// addDailySummaryOnce gives an Ops agent the routine that writes the daily summary, and has its patrol keep that
+// current. A marker file records that it ran, so nothing comes back after the operator removes it.
+func addDailySummaryOnce(paths fleet.Paths) ([]string, error) {
+	marker := filepath.Join(paths.Home, ".daily-summary-added")
+	if _, err := os.Lstat(marker); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	agentStore := store.NewAgentStore(paths.AgentsDir)
+	agents, err := agentStore.List()
+	if err != nil {
+		return nil, err
+	}
+	at := slices.IndexFunc(agents, func(a fleet.AgentDef) bool {
+		return slices.Contains(a.Meta.Capabilities, fleet.CapDispatchAgents)
+	})
+	if at < 0 {
+		// There may be an Ops agent the next time.
+		return nil, nil
+	}
+	ops := agents[at]
+	var added []string
+	if !slices.ContainsFunc(ops.Routines, func(r fleet.RoutineDef) bool {
+		return strings.Contains(r.Instructions, "fleet summary write")
+	}) {
+		routine := fleet.BuildTemplateRoutine(fleet.RoutineSummary, fleet.RoutineTemplateSummary, nil, nil, agentStore.RoutinesDirFor(ops.Meta.Name))
+		if _, err := agentStore.CreateRoutine(ops.Meta.Name, routine); err != nil {
+			return nil, err
+		}
+		added = append(added, fmt.Sprintf("added the routine %s:%s", ops.Meta.Name, fleet.RoutineSummary))
+	}
+	for _, r := range ops.Routines {
+		if r.Meta.Name != fleet.RoutinePatrol || strings.Contains(r.Instructions, "fleet summary") {
+			continue
+		}
+		_, raw, err := agentStore.ReadRoutineSource(ops.Meta.Name, r.Meta.Name)
+		if err != nil {
+			return added, err
+		}
+		revision := fleet.RevisionOf(raw)
+		if _, err := agentStore.SaveRoutineSource(ops.Meta.Name, r.Meta.Name, strings.TrimRight(raw, "\n")+"\n\n"+fleet.PatrolSummaryInstructions+"\n", &revision); err != nil {
+			return added, err
+		}
+		added = append(added, fmt.Sprintf("%s:%s now keeps it current", ops.Meta.Name, r.Meta.Name))
+	}
+	return added, os.WriteFile(marker, nil, 0o600)
 }
 
 func hasVisibleEntries(dir string) (bool, error) {

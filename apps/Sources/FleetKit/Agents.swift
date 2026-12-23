@@ -54,15 +54,20 @@ extension Store {
 /// Says a cron schedule in words, or returns it unchanged when it's more than a time and some days.
 public func describe(schedule: String) -> String {
     let parts = schedule.split(separator: " ").map(String.init)
-    guard parts.count == 5, parts[2] == "*", parts[3] == "*" else { return schedule }
-    let days: String
-    switch parts[4] {
-    case "*": days = "Every day"
+    guard parts.count == 5, parts[3] == "*", parts[2] == "*" || parts[4] == "*" else { return schedule }
+    let days: String, names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    let on = names.enumerated().reduce(parts[4].uppercased()) { $0.replacingOccurrences(of: $1.element.uppercased(), with: "\($1.offset)") }
+    switch on {
+    case "*" where parts[2] == "*": days = "Every day"
+    case "*":
+        guard let day = Int(parts[2]), (1...31).contains(day), Int(parts[1]) != nil else { return schedule }
+        days = "Day \(day) of each month"
     case "1-5": days = "Weekdays"
     case "0,6", "6,0": days = "Weekends"
     default:
-        guard let day = Int(parts[4]), (0...7).contains(day) else { return schedule }
-        days = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"][day % 7]
+        let picked = on.split(separator: ",", omittingEmptySubsequences: false).map { Int($0) }
+        guard picked.allSatisfy({ $0.map((0...7).contains) == true }) else { return schedule }
+        days = picked.count == 1 ? ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"][picked[0]! % 7] : picked.map { names[$0! % 7] }.joined(separator: ", ")
     }
     if parts[1] == "*" {
         let often: String
@@ -70,10 +75,10 @@ public func describe(schedule: String) -> String {
         else if parts[0].hasPrefix("*/"), let step = Int(parts[0].dropFirst(2)), step > 0, 60 % step == 0 { often = step == 1 ? "Every minute" : "Every \(step) minutes" }
         else if let minute = Int(parts[0]), (0..<60).contains(minute) { often = minute == 0 ? "Every hour" : String(format: "Every hour at :%02d", minute) }
         else { return schedule }
-        return parts[4] == "*" ? often : often + ", " + days.lowercased()
+        return parts[4] == "*" ? often : often + ", " + (days.contains(",") ? days : days.lowercased())
     }
     if parts[1].hasPrefix("*/"), let step = Int(parts[1].dropFirst(2)), step > 1, 24 % step == 0, let minute = Int(parts[0]), (0..<60).contains(minute) {
-        return "Every \(step) hours" + (minute == 0 ? "" : String(format: " at :%02d", minute)) + (parts[4] == "*" ? "" : ", " + days.lowercased())
+        return "Every \(step) hours" + (minute == 0 ? "" : String(format: " at :%02d", minute)) + (parts[4] == "*" ? "" : ", " + (days.contains(",") ? days : days.lowercased()))
     }
     let hours = parts[1].split(separator: ",").map { Int($0) }
     guard let minute = Int(parts[0]), (0..<60).contains(minute), !hours.isEmpty, hours.allSatisfy({ $0.map((0..<24).contains) == true }) else { return schedule }
@@ -87,9 +92,12 @@ public enum Block: Equatable, Sendable {
     case code(String)
     case chart(Chart)
     case text(String)
+    case quote(String)
+    case table([[String]])
+    case rule
 
     public static func parse(_ raw: String) -> [Block] {
-        var out: [Block] = [], paragraph: [String] = [], code: [String]?, metric: String?
+        var out: [Block] = [], paragraph: [String] = [], code: [String]?, metric: String?, isApart = true
         func flush() {
             if !paragraph.isEmpty { out.append(.text(paragraph.joined(separator: " "))) }
             paragraph = []
@@ -104,7 +112,23 @@ public enum Block: Equatable, Sendable {
                 continue
             }
             if code != nil { code?.append(line); continue }
-            if trimmed.isEmpty { flush(); continue }
+            if trimmed.isEmpty { flush(); isApart = true; continue }
+            defer { isApart = false }
+            if trimmed.count > 2, trimmed.hasPrefix("|") {
+                flush()
+                let cells = Block.cells(trimmed)
+                // The line under the names says only how the columns line up.
+                let isGuide = cells.allSatisfy { !$0.isEmpty && $0.allSatisfy { "-: ".contains($0) } }
+                if !isApart, case .table(let rows)? = out.last { if !isGuide { out[out.count - 1] = .table(rows + [cells]) } } else { out.append(.table([cells])) }
+                continue
+            }
+            if trimmed.count > 2, Set(trimmed).count == 1, "-*_".contains(trimmed.first!) { flush(); out.append(.rule); continue }
+            if trimmed.hasPrefix(">") {
+                flush()
+                let words = trimmed.drop { $0 == ">" || $0 == " " }
+                if !isApart, case .quote(let text)? = out.last { out[out.count - 1] = .quote(text + " " + words) } else { out.append(.quote(String(words))) }
+                continue
+            }
             if let found = trimmed.firstMatch(of: /^(#{1,6})\s+(.+)$/) {
                 flush()
                 out.append(.heading(found.1.count, String(found.2)))
@@ -121,5 +145,17 @@ public enum Block: Equatable, Sendable {
         flush()
         if let code { out.append(.code(code.joined(separator: "\n"))) }
         return out
+    }
+
+    /// A bar inside code or after a backslash belongs to the cell.
+    private static func cells(_ line: String) -> [String] {
+        var out = [""], isCode = false, isEscaped = false
+        for c in line.dropFirst() {
+            if c == "`" { isCode.toggle() }
+            if c == "|", !isCode, !isEscaped { out.append("") } else if c == "|", isEscaped { out[out.count - 1].removeLast(); out[out.count - 1].append(c) } else { out[out.count - 1].append(c) }
+            isEscaped = c == "\\"
+        }
+        if out.count > 1, out.last!.allSatisfy(\.isWhitespace) { out.removeLast() }
+        return out.map { $0.trimmingCharacters(in: .whitespaces) }
     }
 }
