@@ -59,25 +59,43 @@ struct WatchList: View {
     var state: WindowState
     var watched: [Trouble]
     var now: Date
+    @State private var showsFine = false
 
     var body: some View {
         if !watched.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 SectionTitle("What it watches").padding(.bottom, 4)
-                ForEach(watched) { one in
-                    Button { state.overlay = .alert(one) } label: {
+                let fine = watched.count(where: \.isHealthy)
+                ForEach(watched.filter { !$0.isHealthy }) { row($0) }
+                if fine > 0 {
+                    // Good news takes one line until you ask for more.
+                    Button { showsFine.toggle() } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Group { if one.isHealthy { Rectangle().fill(Theme.done) } else { Rectangle().strokeBorder(Theme.failed, lineWidth: 1.6) } }.frame(width: 9, height: 9).accessibilityHidden(true)
-                            Text(verbatim: one.name).lineLimit(1).truncationMode(.middle)
+                            Rectangle().fill(Theme.done).frame(width: 9, height: 9).accessibilityHidden(true)
+                            Text(fine < watched.count ? "\(fine) others are fine" : fine == 1 ? "1 check, and it’s fine" : "All \(fine) checks are fine")
                             Spacer(minLength: 0)
-                            Text(words(one)).foregroundStyle(one.isHealthy ? Theme.muted : Theme.failed).monospacedDigit().fixedSize()
+                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.muted).rotationEffect(.degrees(showsFine ? 90 : 0)).accessibilityHidden(true)
                         }
                         .font(.fleet(13.5)).padding(.vertical, 4).contentShape(.rect)
                     }
-                    .buttonStyle(RowStyle()).help(one.detail.isEmpty ? "Details" : cleanLine(one.detail)).accessibilityElement(children: .combine).accessibilityHint("Shows details, and lets you stop watching it")
+                    .buttonStyle(RowStyle()).accessibilityValue(showsFine ? "Open" : "")
+                    if showsFine { ForEach(watched.filter(\.isHealthy)) { row($0) }.padding(.leading, 19) }
                 }
             }
         }
+    }
+
+    private func row(_ one: Trouble) -> some View {
+        Button { state.overlay = .alert(one) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if !one.isHealthy { Rectangle().strokeBorder(Theme.failed, lineWidth: 1.6).frame(width: 9, height: 9).accessibilityHidden(true) }
+                Text(verbatim: one.name).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                Text(words(one)).foregroundStyle(one.isHealthy ? Theme.muted : Theme.failed).monospacedDigit().fixedSize()
+            }
+            .font(.fleet(13.5)).padding(.vertical, 4).contentShape(.rect)
+        }
+        .buttonStyle(RowStyle()).help(one.detail.isEmpty ? "Details" : cleanLine(one.detail)).accessibilityElement(children: .combine).accessibilityHint("Shows details, and lets you stop watching it")
     }
 
     private func words(_ one: Trouble) -> String {
@@ -105,7 +123,7 @@ struct Measurements: View {
                             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.muted).rotationEffect(.degrees(isOpen ? 90 : 0)).accessibilityHidden(true)
                             Text(verbatim: cleanLine(chart.title)).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 0)
-                            if chart.points.count > 1, !isOpen { Spark(values: chart.points.map(\.value)).stroke(Theme.done, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round)).frame(width: 90, height: 16).accessibilityHidden(true) }
+                            if chart.points.count > 1, !isOpen { Spark(values: chart.points.map(\.value)).stroke(Theme.muted, style: StrokeStyle(lineWidth: 1.3, lineJoin: .round)).frame(width: 90, height: 16).accessibilityHidden(true) }
                             Text(verbatim: chart.figure(chart.points.last?.value ?? 0)).monospacedDigit().lineLimit(1).frame(minWidth: 84, alignment: .trailing).fixedSize()
                         }
                         .font(.fleet(13.5)).padding(.vertical, 5).contentShape(.rect)

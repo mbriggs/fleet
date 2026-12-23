@@ -18,18 +18,18 @@ public enum Theme {
     public static let band = Color(light: 0xF1F0EB, dark: 0x252620)
     public static let ground = Color(light: 0xFFFFFF, dark: 0x1E1F1B)
     public static let raised = Color(light: 0xFFFFFF, dark: 0x292A24)
-    public static let selected = Color(light: 0xDFEAFE, dark: 0x2D2E28)
+    public static let selected = Color(light: 0xEAE9E4, dark: 0x2D2E28)
     public static let field = Color(light: 0xEEEDE8, dark: 0x282923)
     public static let text = Color(light: 0x181915, dark: 0xF6F5EF)
     public static let muted = Color(light: 0x5A5B53, dark: 0xB3B2A8)
     public static let rule = Color(light: 0xD9D8D1, dark: 0x3B3C35)
-    /// What's on, and what a button does. Blue by day, and the text's own color at night.
+    /// The one thing to do next, and the field you're in. Blue by day, and the text's own color at night.
     public static let accent = Color(light: 0x1B5CE0, dark: 0xF6F5EF)
 
-    // Around what agents write, in the cool greys that go with blue.
-    public static let line = Color(light: 0xD1D9E0, dark: 0x3B3C35)
-    public static let tint = Color(light: 0xF6F8FA, dark: 0x272822)
-    public static let chip = Color(light: 0xEBEEF1, dark: 0x34352E)
+    // Around what agents write, in greys a touch lighter than the rest.
+    public static let line = Color(light: 0xDDDCD6, dark: 0x3B3C35)
+    public static let tint = Color(light: 0xF8F7F4, dark: 0x272822)
+    public static let chip = Color(light: 0xEFEEE9, dark: 0x34352E)
     public static let codeKeyword = Color(light: 0xCF222E, dark: 0xFF7B72)
     public static let codeString = Color(light: 0x0A3069, dark: 0xA5D6FF)
     public static let codeValue = Color(light: 0x0550AE, dark: 0x79C0FF)
@@ -62,12 +62,17 @@ public enum Theme {
     public static let spendMuted = Color(hex: 0xCBC6EA)
     public static let spendBar = Color(hex: 0xB4A9F2)
 
-    // The masthead is dark in both appearances: bright blue by day, and nearly black at night.
-    public static let bar = Color(light: 0x1B5CE0, dark: 0x181915)
-    public static let barMuted = Color(light: 0xD6E3FF, dark: 0xB3B2A8)
-    public static let barWorking = Color(light: 0xB9F0FF, dark: 0x7FD8FF)
-    public static let barOps = Color(light: 0x8DF0C6, dark: 0x5FD3A6)
-    public static let barFailed = Color(light: 0xFFC2B5, dark: 0xFF8A75)
+    /// Ops on the colored tops of those pages.
+    public static let barOps = Color(hex: 0x5FD3A6)
+
+    /// Each agent keeps one color, so you know whose something is before you've read the name. None of them is
+    /// a color that says how a run went.
+    public static func agent(_ name: String, isOps: Bool = false) -> Color { isOps ? ops : inks[Int(Glyph.hash(name) >> 16) % inks.count] }
+
+    private static let inks = [
+        Color(light: 0x1F7DB8, dark: 0x86BEEA), Color(light: 0x00858A, dark: 0x5CCBD8), Color(light: 0xC0319A, dark: 0xEE8FD0),
+        Color(light: 0x6B7D0E, dark: 0xC3CC62), Color(light: 0xA85F1A, dark: 0xDDA876), Color(light: 0x9A3BC2, dark: 0xD69BEF),
+    ]
 }
 
 extension Color {
@@ -144,9 +149,10 @@ public struct Glyph: View {
         .accessibilityHidden(true)
     }
 
+    nonisolated static func hash(_ name: String) -> UInt32 { name.unicodeScalars.reduce(2_166_136_261) { ($0 ^ $1.value) &* 16_777_619 } }
+
     public nonisolated static func pixels(_ name: String) -> [(Int, Int)] {
-        var hash: UInt32 = 2_166_136_261
-        for scalar in name.unicodeScalars { hash = (hash ^ scalar.value) &* 16_777_619 }
+        let hash = hash(name)
         return (0..<7).flatMap { y in
             (0..<7).filter { x in hash >> UInt32(y * 4 + min(x, 6 - x)) & 1 == 1 }.map { ($0, y) }
         }

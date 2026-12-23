@@ -146,7 +146,7 @@ struct SpendView: View {
                     Button { store.select(lane: agent.id); state.openDefinition(of: agent.id, store) } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 9) {
-                                Glyph(agent.id, size: 15, color: isOps ? Theme.ops : Theme.text)
+                                Glyph(agent.id, size: 15, color: Theme.agent(agent.id, isOps: isOps))
                                 Text(verbatim: agent.id).font(.fleet(14, 620))
                                 if agent.parts.count == 1, let only = agent.parts.first, !only.id.isEmpty { Text(verbatim: only.id).font(.fleet(13)).foregroundStyle(Theme.muted).lineLimit(1) }
                                 numbers(agent.total)
@@ -189,7 +189,7 @@ struct SpendView: View {
                 ForEach(all.prefix(10)) { run in
                     Button { Task { do { state.open(try await store.session(run.id), from: store) } catch { problem = (error as? FleetError)?.text ?? "Couldn’t open the run." } } } label: {
                         HStack(spacing: 10) {
-                            Glyph(run.agentId, size: 14, color: Theme.text)
+                            Glyph(run.agentId, size: 14, color: Theme.agent(run.agentId, isOps: store.snapshot.agents.contains { $0.isOps && $0.name == run.agentId }))
                             Text(verbatim: cleanLine(!run.title.isEmpty ? run.title : run.routineId.isEmpty ? "Manual run" : run.routineId)).lineLimit(1)
                             Text([dayName(run.createdAt), clock(run.createdAt)].filter { !$0.isEmpty }.joined(separator: " ")).foregroundStyle(Theme.muted).fixedSize()
                             Spacer(minLength: 0)

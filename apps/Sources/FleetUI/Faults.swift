@@ -67,7 +67,7 @@ struct FaultPanel: View {
     private func row(_ update: Update) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                if let agent = update.agentId { Glyph(agent, size: 14, color: Theme.text); Text(verbatim: agent).font(.fleet(13.5, 640)) }
+                if let agent = update.agentId { Glyph(agent, size: 14, color: Theme.agent(agent)); Text(verbatim: agent).font(.fleet(13.5, 640)) }
                 Text([dayName(update.createdAt), clock(update.createdAt)].filter { !$0.isEmpty }.joined(separator: " ")).font(.fleet(12.5)).foregroundStyle(Theme.muted)
             }
             Notes(text: update.body, lazy: false).fixedSize(horizontal: false, vertical: true)

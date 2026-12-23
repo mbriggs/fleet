@@ -38,7 +38,7 @@ struct Choices<Value: Hashable>: View {
                 let on = picked == option
                 Button { picked = option } label: {
                     Text(name(option)).font(.fleet(12.5, 560)).foregroundStyle(on ? Theme.ground : Theme.muted)
-                        .padding(.horizontal, 11).frame(height: 23).background(on ? Theme.accent : .clear).contentShape(.rect)
+                        .padding(.horizontal, 11).frame(height: 23).background(on ? Theme.text : .clear).contentShape(.rect)
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
             }

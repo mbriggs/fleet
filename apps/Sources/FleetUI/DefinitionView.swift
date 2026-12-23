@@ -24,17 +24,17 @@ struct DefinitionView: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
-                        if let found, found.routines?.contains(where: { $0.nextRunAt != nil }) == true || !(store.snapshot.runs[agent] ?? []).isEmpty { DayStrip(store: store, state: state, agent: found, now: now) }
+                        if current == nil, let found, found.routines?.contains(where: { $0.nextRunAt != nil }) == true || !(store.snapshot.runs[agent] ?? []).isEmpty { DayStrip(store: store, state: state, agent: found, now: now) }
                         page
                     }
-                    .padding(.horizontal, Measure.edge).padding(.top, 22).padding(.bottom, 32).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Measure.edge).padding(.top, 22).padding(.bottom, 32).frame(maxWidth: .infinity, alignment: .leading).id("top")
                 }
                 .onChange(of: state.confirming) {
                     guard let asked = state.confirming else { return }
                     // After it's been laid out.
                     Task { scroll.scrollTo(Optional(asked), anchor: .center) }
                 }
-                .onChange(of: state.routine, initial: true) { if let routine = state.routine { Task { scroll.scrollTo("routine:" + routine) } } }
+                .onChange(of: state.routine) { Task { scroll.scrollTo("top", anchor: .top) } }
             }
             if !unsaved.isEmpty { SaveBar(store: store, state: state, agent: agent, unsaved: unsaved) }
         }
@@ -51,6 +51,11 @@ struct DefinitionView: View {
         var loads: Int
         var routine: String?
     }
+
+    /// The routine that's open, if it still exists.
+    private var current: Routine? { found?.routines?.first { $0.name == state.routine } }
+
+    private var past: [Session] { detail?.sessions?.map(\.session) ?? [] }
 
     private var found: Agent? { store.snapshot.agents.first { $0.name == agent } }
 
@@ -136,35 +141,55 @@ struct DefinitionView: View {
                 }
             }
             .padding(.bottom, 14)
-            if isWide {
-                HStack(alignment: .top, spacing: isWidest ? 56 : Measure.gutter) {
-                    // What it's for, then how it's doing.
-                    if isWidest {
-                        VStack(alignment: .leading, spacing: 32) { routines; instructions }.frame(maxWidth: 600, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 32) { runs; facts }.frame(maxWidth: 900, alignment: .leading)
-                    } else { VStack(alignment: .leading, spacing: 32) { work }.frame(maxWidth: 820, alignment: .leading) }
-                    VStack(alignment: .leading, spacing: 32) { watches; settings }.frame(width: Measure.rail)
+            // One thing at a time in the middle. What's beside it is about that thing.
+            HStack(alignment: .top, spacing: isWidest ? 56 : Measure.gutter) {
+                if isWidest { index.frame(width: 260) }
+                VStack(alignment: .leading, spacing: 36) {
+                    if let current { RoutinePage(store: store, state: state, routine: current, agent: agent, now: now, hasIndex: isWidest) } else {
+                        if !isWidest { routines }
+                        runs
+                        UpdateList(store: store, state: state, updates: updates, now: now)
+                        if !isWide { watches; settings.frame(maxWidth: 440, alignment: .leading) }
+                        Measurements(charts: charts)
+                        instructions
+                    }
+                    if let current, !isWide { RoutineAside(store: store, state: state, routine: current, agent: agent, now: now, past: past) }
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 32) { routines; instructions; settings.frame(maxWidth: 440, alignment: .leading); watches; runs; facts }
+                .frame(maxWidth: isWidest ? 960 : 820, alignment: .leading)
+                if isWide {
+                    VStack(alignment: .leading, spacing: 32) {
+                        if let current { RoutineAside(store: store, state: state, routine: current, agent: agent, now: now, past: past) } else { watches; settings }
+                    }
+                    .frame(width: Measure.rail(isWidest))
+                }
             }
         }
     }
 
-    @ViewBuilder private var work: some View { routines; instructions; runs; facts }
+    /// Always there in a big window, so going from one routine to the next is a single click.
+    private var index: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button { state.confirming = nil; state.routine = nil } label: {
+                Text("Overview").font(.fleet(14, 600)).padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                    .background(current == nil ? Theme.selected : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect)
+            }
+            .buttonStyle(.plain).accessibilityAddTraits(current == nil ? .isSelected : []).padding(.horizontal, -12)
+            Text("Routines").font(.fleet(13, 640)).foregroundStyle(Theme.muted).padding(.top, 16).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
+            RoutineList(store: store, state: state, agent: agent, now: now, past: past, isIndex: true)
+            LaterList(store: store, later: detail?.oneShots ?? [])
+            VStack(alignment: .leading, spacing: 9) { adders }.padding(.top, 14)
+        }
+    }
 
-    @ViewBuilder private var facts: some View {
-        UpdateList(store: store, state: state, updates: updates, now: now)
-        Measurements(charts: charts)
+    @ViewBuilder private var adders: some View {
+        Button("New routine…") { state.overlay = .newRoutine(agent) }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).disabled(store.offline != nil).tip(.newRoutine, "Add a routine to \(agent)")
+        Button("Run once later…") { state.overlay = .runLater(agent, state.routine) }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).disabled(store.offline != nil).tip(.runLater, "Run \(agent) one time, when you say")
     }
 
     private var routines: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SectionTitle("Routines") {
-                Button("Run once later…") { state.overlay = .runLater(agent, state.routine) }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).disabled(store.offline != nil).tip(.runLater, "Run \(agent) one time, when you say")
-                Button("New routine…") { state.overlay = .newRoutine(agent) }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).disabled(store.offline != nil).tip(.newRoutine, "Add a routine to \(agent)")
-            }
-            RoutineList(store: store, state: state, agent: agent, now: now, past: detail?.sessions?.map(\.session) ?? []).padding(.top, 6)
+            SectionTitle("Routines") { adders }
+            RoutineList(store: store, state: state, agent: agent, now: now, past: past).padding(.top, 6)
             LaterList(store: store, later: detail?.oneShots ?? [])
         }
     }
@@ -180,28 +205,27 @@ struct DefinitionView: View {
         if let runs = detail?.sessions, !runs.isEmpty {
             let cost = runs.compactMap(\.cost).reduce(0, +)
             let asking = Set(store.snapshot.questions.compactMap(\.sessionId))
-            let shown = showsAll ? runs : Array(runs.prefix(6)), longest = shown.filter { !asking.contains($0.id) }.map { $0.session.end(now: now).timeIntervalSince($0.session.start) }.max() ?? 1
+            let shown = showsAll ? runs : Array(runs.prefix(6))
             VStack(alignment: .leading, spacing: 4) {
                 SectionTitle("Recent runs", cost > 0 ? "\(dollars(cost)) over the last \(runs.count)" : nil) {
                     if runs.count > 6 { Button(showsAll ? "Show fewer" : "Show all \(runs.count)") { showsAll.toggle() }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)) }
                 }
                 let days = shown.contains { !dayName($0.session.start).isEmpty }
-                ForEach(shown) { row($0, longest, asking.contains($0.session.id), days) }
+                ForEach(shown) { row($0, asking.contains($0.session.id), days) }
                 SkippedChecks(store: store, state: state, agent: agent, now: now).padding(.top, 4)
             }
         }
     }
 
-    private func row(_ run: AgentDetail.Run, _ longest: Double, _ isAsking: Bool, _ hasDays: Bool) -> some View {
-        let share = run.session.end(now: now).timeIntervalSince(run.session.start) / max(longest, 1)
+    private func row(_ run: AgentDetail.Run, _ isAsking: Bool, _ hasDays: Bool) -> some View {
         return Button { state.open(run.session, from: store) } label: {
             HStack(spacing: 12) {
-                // As long as the run was, next to the others.
-                RunMark(run: run.session, isAsking: isAsking, isOps: found?.isOps == true, width: 6 + 50 * share).frame(width: 56, alignment: .leading)
-                Text(verbatim: run.session.routineId ?? store.snapshot.title(of: run.session)).lineLimit(1).layoutPriority(1)
+                RunMark(run: run.session, isAsking: isAsking, isOps: found?.isOps == true, width: 9).frame(width: 12, alignment: .leading)
+                // One width, so what each run said starts in the same place.
+                Text(verbatim: run.session.routineId ?? store.snapshot.title(of: run.session)).lineLimit(1).frame(width: isRoomy ? 130 : 100, alignment: .leading)
                 if run.session.isTerminal, run.session.said.lowercased() != run.session.result { Text(verbatim: run.session.said).foregroundStyle(Theme.muted).lineLimit(1).help(run.session.said) }
-                // A finished run needs no word for it.
-                if isAsking { if isRoomy { Text("waiting for you").foregroundStyle(Theme.muted).fixedSize() } } else if run.session.result != "completed" { Text(run.session.result).foregroundStyle(run.session.failed ? Theme.failed : run.session.isExecuting ? Theme.working : Theme.muted).fixedSize() }
+                // A run that went well needs no word for it.
+                if isAsking { if isRoomy { Text("waiting for you").foregroundStyle(Theme.muted).fixedSize() } } else if !["completed", "healthy"].contains(run.session.result) { Text(run.session.result).foregroundStyle(run.session.failed ? Theme.failed : run.session.isExecuting ? Theme.working : Theme.muted).fixedSize() }
                 Spacer(minLength: 0)
                 Group {
                     if isRoomy, let cost = run.cost, cost > 0 { Text(dollars(cost)).fixedSize() }

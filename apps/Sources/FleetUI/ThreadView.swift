@@ -418,10 +418,10 @@ private struct PostRow: View {
     var body: some View {
         let isYours = post.authorKind == "operator"
         HStack(alignment: .top, spacing: 12) {
-            if !isYours { Group { if post.authorKind == "system" { Color.clear } else { Glyph(post.authorId, size: 22, color: isOps ? Theme.ops : Theme.text) } }.frame(width: 22, height: 22) }
+            if !isYours { Group { if post.authorKind == "system" { Color.clear } else { Glyph(post.authorId, size: 22, color: Theme.agent(post.authorId, isOps: isOps)) } }.frame(width: 22, height: 22) }
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(author).font(.fleet(13.5, 640)).foregroundStyle(isOps ? Theme.ops : Theme.text)
+                    Text(author).font(.fleet(13.5, 640)).foregroundStyle(post.authorKind == "agent" ? Theme.agent(post.authorId, isOps: isOps) : Theme.text)
                     Text((post.kind == "question" ? "asked you, " : post.kind == "answer" ? "answered, " : "") + when).font(.fleet(12)).foregroundStyle(Theme.muted)
                 }
                 if post.kind == "system" {

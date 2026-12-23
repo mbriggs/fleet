@@ -17,6 +17,9 @@ public struct OpsEntry: Decodable, Identifiable, Equatable, Sendable {
     public var failed: Bool { result == "unconfirmed" || result?.contains("failed") == true }
     public var title: String { OpsEntry.names.first { $0.0 == action }?.1 ?? action.replacingOccurrences(of: "-", with: " ") }
 
+    /// Records something and changes nothing else. A failure or a correction still gets a line of its own.
+    var isFiling: Bool { ["report", "append", "file", "metrics", "artifacts"].contains(action) && !failed && corrected != true && (parent ?? 0) == 0 && session?.isEmpty == false }
+
     /// Matches the labels in the web dashboard.
     public static let names = [
         ("escalate", "Escalated to you"), ("recommend-dismiss", "Suggested dismissing"), ("watching", "Watching"),
@@ -27,6 +30,37 @@ public struct OpsEntry: Decodable, Identifiable, Equatable, Sendable {
         ("delete-routine", "Deleted a routine"), ("source", "Edited a routine"), ("metrics", "Recorded a measurement"),
         ("artifacts", "Saved an artifact"), ("append", "Added to notes"), ("file", "Wrote notes"),
     ]
+}
+
+/// One line of the history. What a single run only filed, such as reports and notes, counts as one, because a
+/// patrol can file ten of them in a minute.
+public struct OpsGroup: Identifiable, Equatable, Sendable {
+    /// Newest first, and never empty.
+    public var entries: [OpsEntry]
+    public init(entries: [OpsEntry]) { self.entries = entries }
+    public var first: OpsEntry { entries[0] }
+    /// Its oldest entry, which stays the same as newer ones arrive.
+    public var id: Int64 { entries[entries.count - 1].id }
+
+    public static func all(_ entries: [OpsEntry]) -> [OpsGroup] {
+        entries.reduce(into: []) { groups, entry in
+            if entry.isFiling, let last = groups.last?.first, last.isFiling, last.session == entry.session { groups[groups.count - 1].entries.append(entry) } else { groups.append(OpsGroup(entries: [entry])) }
+        }
+    }
+
+    /// Such as "8 reports, 2 notes".
+    public var counts: String {
+        [("report", "report", "reports"), ("append", "note", "notes"), ("file", "file", "files"), ("metrics", "measurement", "measurements"), ("artifacts", "artifact", "artifacts")].compactMap { action, one, many in
+            let count = entries.count { $0.action == action }
+            return count == 0 ? nil : "\(count) \(count == 1 ? one : many)"
+        }.joined(separator: ", ")
+    }
+
+    /// The one most of them share.
+    public var reason: String? { reasons.max { a, b in entries.count { $0.reason == a } < entries.count { $0.reason == b } } }
+
+    /// Each different reason once.
+    public var reasons: [String] { entries.reduce(into: []) { if !$1.reason.isEmpty, !$0.contains($1.reason) { $0.append($1.reason) } } }
 }
 
 public struct OpsFilter: Equatable, Sendable {

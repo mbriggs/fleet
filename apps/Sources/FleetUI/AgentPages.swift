@@ -35,7 +35,7 @@ struct LaterList: View {
     }
 }
 
-/// Every routine. The selected one opens where it is, with everything about it.
+/// Every routine of an agent, each leading to its own page.
 struct RoutineList: View {
     var store: Store
     var state: WindowState
@@ -43,62 +43,80 @@ struct RoutineList: View {
     var now: Date
     /// Newest first, and further back than the timeline goes.
     var past: [Session] = []
+    /// Down the side of the page, with room for little more than names.
+    var isIndex = false
 
     var body: some View {
         let found = store.snapshot.agents.first { $0.name == agent }
         let routines = found?.routines ?? []
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: isIndex ? 2 : 0) {
             if routines.isEmpty { Text("None yet. A routine is something \(agent) does on a schedule, or whenever you ask.").font(.fleet(14)).foregroundStyle(Theme.muted) }
-            ForEach(routines) { row($0, of: found).id("routine:" + $0.name) }
+            ForEach(routines) { row($0, of: found) }
         }
     }
 
     private func row(_ routine: Routine, of found: Agent?) -> some View {
-        let current = store.snapshot.runs[agent] ?? [], seen = Set(current.map(\.id))
-        let runs = (past.filter { !seen.contains($0.id) }.reversed() + current).filter { $0.routineId == routine.name }.sorted { $0.start < $1.start }, last = runs.last
+        let runs = history(of: routine.name, store.snapshot.runs[agent] ?? [], past), hasFailed = runs.last?.failed == true
         let draft = store.definitions[.routine(routine.name, agent: agent)], isMoved = draft?.changes("schedule") == true
-        let schedule = isMoved ? draft?["schedule"].text : routine.schedule
+        let schedule = (isMoved ? draft?["schedule"].text : routine.schedule).flatMap { $0.isEmpty ? nil : describe(schedule: $0) } ?? "Only when asked"
         let isHeld = routine.paused || found?.isHeld == true || routine.circuitTripped, about = draft?["description"].text ?? routine.description
         let isOpen = state.routine == routine.name, isStopped = routine.circuitTripped || found?.circuitTripped == true
-        return VStack(alignment: .leading, spacing: 0) {
-            Button { state.confirming = nil; state.writing = nil; state.routine = isOpen ? nil : routine.name } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted)
-                        .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 10).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(verbatim: cleanLine(routine.name)).font(.fleet(14, 620))
-                            if draft?.isChanged == true { Circle().fill(Theme.now).frame(width: 7, height: 7).offset(y: -1).accessibilityLabel("Unsaved changes") }
-                            Text(schedule.flatMap { $0.isEmpty ? nil : describe(schedule: $0) } ?? "Only when asked").font(.fleet(13)).foregroundStyle(isMoved ? Theme.nowText : Theme.muted)
-                            Spacer(minLength: 0)
-                            if !runs.isEmpty { Outcomes(runs: Array(runs.suffix(7)), asking: Set(store.snapshot.questions.compactMap(\.sessionId)), isOps: found?.isOps == true).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 } }
-                            // Until it's saved, the old schedule is still what happens.
-                            Text(isMoved && !isHeld ? "Once you save" : next(routine, of: found)).font(.fleet(13)).foregroundStyle(isMoved && !isHeld ? Theme.nowText : isStopped ? Theme.failed : Theme.muted)
-                        }
-                        if !isOpen, !about.isEmpty || last?.failed == true {
-                            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Text(verbatim: cleanLine(about)).foregroundStyle(Theme.muted)
-                                Spacer(minLength: 0)
-                                if last?.failed == true { Text("Last run failed").foregroundStyle(Theme.failed) }
-                            }
-                            .font(.fleet(13))
-                        }
+        // Until it's saved, the old schedule is still what happens.
+        let coming = isMoved && !isHeld ? "Once you save" : next(routine, of: found, agent), tone = isMoved && !isHeld ? Theme.nowText : isStopped ? Theme.failed : Theme.muted
+        return Button { state.confirming = nil; state.writing = nil; state.routine = routine.name } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: cleanLine(routine.name)).font(.fleet(14, 600))
+                        if draft?.isChanged == true { Circle().fill(Theme.now).frame(width: 7, height: 7).offset(y: -1).accessibilityLabel("Unsaved changes") }
+                        if !isIndex { Text(schedule).font(.fleet(13)).foregroundStyle(isMoved ? Theme.nowText : Theme.muted) }
                     }
-                    .lineLimit(1)
+                    if isIndex { Text(isHeld ? coming : schedule).font(.fleet(12.5)).foregroundStyle(isHeld ? tone : isMoved ? Theme.nowText : Theme.muted) } else if !about.isEmpty { Text(verbatim: cleanLine(about)).font(.fleet(13)).foregroundStyle(Theme.muted) }
                 }
-                .padding(.vertical, 10).contentShape(.rect)
+                Spacer(minLength: 0)
+                if isIndex { if hasFailed { Rectangle().fill(Theme.failed).frame(width: 7, height: 7).help("Its last run failed").accessibilityLabel("Last run failed") } } else {
+                    if !runs.isEmpty { Outcomes(runs: Array(runs.suffix(7)), asking: Set(store.snapshot.questions.compactMap(\.sessionId)), isOps: found?.isOps == true).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 } }
+                    Text(coming).font(.fleet(13)).foregroundStyle(tone)
+                }
             }
-            .buttonStyle(.plain).accessibilityValue(isOpen ? "Open" : "").accessibilityAddTraits(isOpen ? .isSelected : [])
-            if isOpen { opened(routine, last).padding(.leading, 19).padding(.bottom, 18) }
+            .lineLimit(1).padding(.vertical, isIndex ? 7 : 10).padding(.horizontal, 12).background(isOpen ? Theme.selected : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect)
         }
-        .padding(.horizontal, 12).background(isOpen ? Theme.drawer : .clear, in: .rect(cornerRadius: 6)).padding(.horizontal, -12)
-        .overlay(alignment: .bottom) { if !isOpen { Theme.rule.opacity(0.6).frame(height: 1) } }
+        .buttonStyle(.plain).padding(.horizontal, -12).help(cleanLine(about)).accessibilityAddTraits(isOpen ? .isSelected : [])
+        .overlay(alignment: .bottom) { if !isIndex { Theme.rule.opacity(0.6).frame(height: 1) } }
     }
+}
 
-    private func opened(_ routine: Routine, _ last: Session?) -> some View {
+/// A routine's runs, oldest first.
+private func history(of routine: String, _ current: [Session], _ past: [Session]) -> [Session] {
+    let seen = Set(current.map(\.id))
+    return (past.filter { !seen.contains($0.id) } + current).filter { $0.routineId == routine }.sorted { $0.start < $1.start }
+}
+
+/// What a routine is told to do, and the buttons that start and stop it.
+struct RoutinePage: View {
+    var store: Store
+    var state: WindowState
+    var routine: Routine
+    var agent: String
+    var now: Date
+    /// The other routines are listed beside it, so it needs no way back to them.
+    var hasIndex: Bool
+
+    var body: some View {
         let file = FleetFile.routine(routine.name, agent: agent), key = Store.key(routine.name, of: agent), held = routine.paused || routine.circuitTripped
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 18) {
+        let found = store.snapshot.agents.first { $0.name == agent }
+        VStack(alignment: .leading, spacing: 18) {
+            if !hasIndex {
+                Button { state.confirming = nil; state.routine = nil } label: { HStack(spacing: 5) { Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold)); Text(agent) } }
+                    .buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).help("Back to \(agent)").accessibilityLabel("Back to \(agent)")
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: cleanLine(routine.name)).font(.fleet(20, 660, width: 94)).accessibilityAddTraits(.isHeader)
+                    Text([routine.schedule.flatMap { $0.isEmpty ? nil : describe(schedule: $0) } ?? "Only when asked", next(routine, of: found, agent)].filter { !$0.isEmpty }.joined(separator: ". "))
+                        .font(.fleet(13.5)).foregroundStyle(routine.circuitTripped ? Theme.failed : Theme.muted)
+                }
+                Spacer(minLength: 0)
                 Group {
                     Button("Run now…") { state.confirming = .routine(routine.name, agent: agent) }.tip(.again, "Start \(cleanLine(routine.name)) now")
                     Button(held ? "Resume" : "Pause") { Task { await store.hold(!held, routine.name, of: agent) } }.tip(.holdRoutine, held ? "Let its schedule start it again" : "Keep its schedule from starting it")
@@ -108,17 +126,6 @@ struct RoutineList: View {
                         .menuStyle(.button).menuIndicator(.hidden).fixedSize().help("More").accessibilityLabel("More for \(routine.name)")
                 }
                 .buttonStyle(FleetButton(look: .plain, ink: Theme.text)).disabled(store.offline != nil || store.working.contains(key))
-                Spacer(minLength: 0)
-                if let last {
-                    Button { state.open(last, from: store) } label: {
-                        HStack(spacing: 6) {
-                            Text("Last run \(age(last.start, now: now)) ago, \(last.result)").foregroundStyle(last.failed ? Theme.failed : Theme.muted)
-                            Image(systemName: "arrow.right").font(.system(size: 10)).foregroundStyle(Theme.muted)
-                        }
-                        .font(.fleet(13)).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain).help("Open this run")
-                }
             }
             ForEach([key, Store.key(file)], id: \.self) { if let notice = store.problems[$0] { NoticeRow(notice: notice) } }
             if state.confirming == .routine(routine.name, agent: agent) {
@@ -134,26 +141,59 @@ struct RoutineList: View {
                     }
                 }
             }
-            RoutineSettings(store: store, state: state, routine: routine.name, agent: agent) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Instructions").font(.fleet(13, 640)).accessibilityAddTraits(.isHeader)
-                    FileFrame(name: routine.name + ".md") { WriteButton(store: store, state: state, file: file, hasKey: true) } content: { Instructions(store: store, state: state, file: file) }
+            FileFrame(name: routine.name + ".md") { WriteButton(store: store, state: state, file: file, hasKey: true) } content: { Instructions(store: store, state: state, file: file) }
+        }
+        .frame(maxWidth: Notes.measure + 56, alignment: .leading)
+    }
+}
+
+/// How a routine is set up and how it's been going.
+struct RoutineAside: View {
+    var store: Store
+    var state: WindowState
+    var routine: Routine
+    var agent: String
+    var now: Date
+    var past: [Session]
+
+    var body: some View {
+        let runs = history(of: routine.name, store.snapshot.runs[agent] ?? [], past).suffix(8).reversed(), asking = Set(store.snapshot.questions.compactMap(\.sessionId))
+        VStack(alignment: .leading, spacing: 10) {
+            SectionTitle("Routine settings")
+            RoutineSettings(store: store, state: state, routine: routine.name, agent: agent) { EmptyView() }
+        }
+        VStack(alignment: .leading, spacing: 4) {
+            SectionTitle("Its runs").padding(.bottom, 4)
+            if runs.isEmpty { Text("None yet.").font(.fleet(13.5)).foregroundStyle(Theme.muted) }
+            ForEach(Array(runs)) { run in
+                Button { state.open(run, from: store) } label: {
+                    HStack(spacing: 10) {
+                        RunMark(run: run, isAsking: asking.contains(run.id), isOps: store.agent?.isOps == true, width: 9).frame(width: 12, alignment: .leading)
+                        Text([dayName(run.start), clock(run.start)].filter { !$0.isEmpty }.joined(separator: " "))
+                        Spacer(minLength: 0)
+                        if !["completed", "healthy"].contains(run.result) { Text(run.result).foregroundStyle(run.failed ? Theme.failed : Theme.muted) }
+                        Text(length(run, now: now)).foregroundStyle(Theme.muted).frame(width: 60, alignment: .trailing)
+                    }
+                    .font(.fleet(13.5)).monospacedDigit().lineLimit(1).padding(.vertical, 5).contentShape(.rect)
                 }
+                .buttonStyle(RowStyle()).help(run.said).accessibilityElement(children: .combine).accessibilityHint("Opens this run")
             }
+            SkippedChecks(store: store, state: state, agent: agent, routine: routine.name, now: now)
         }
     }
+}
 
-    private func next(_ routine: Routine, of found: Agent?) -> String {
-        if found?.circuitTripped == true { return "Stopped with \(agent) after failing" }
-        if found?.paused == true { return "Paused with \(agent)" }
-        if routine.circuitTripped { return "Stopped after failing" }
-        if routine.paused { return "Paused" }
-        guard let at = routine.nextRunAt else { return "" }
-        let calendar = Calendar.current
-        if calendar.isDateInToday(at) { return "Next at " + clock(at) }
-        if calendar.isDateInTomorrow(at) { return "Next tomorrow at " + clock(at) }
-        return "Next \(at.formatted(.dateTime.weekday().day().month())) at " + clock(at)
-    }
+/// When a routine runs next, or why it won't.
+private func next(_ routine: Routine, of found: Agent?, _ agent: String) -> String {
+    if found?.circuitTripped == true { return "Stopped with \(agent) after failing" }
+    if found?.paused == true { return "Paused with \(agent)" }
+    if routine.circuitTripped { return "Stopped after failing" }
+    if routine.paused { return "Paused" }
+    guard let at = routine.nextRunAt else { return "" }
+    let calendar = Calendar.current
+    if calendar.isDateInToday(at) { return "Next at " + clock(at) }
+    if calendar.isDateInTomorrow(at) { return "Next tomorrow at " + clock(at) }
+    return "Next \(at.formatted(.dateTime.weekday().day().month())) at " + clock(at)
 }
 
 struct MemoryView: View {

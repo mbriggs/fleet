@@ -65,14 +65,11 @@ struct OpsStrip: View {
         }
         .onChange(of: dragging) { if !dragging { moment = nil } }
         .frame(height: 36 + Self.tall + ScoreRow.short + 6, alignment: .top)
-        .background(alignment: .top) { Color.clear.timelineBand() }
-        .overlay(alignment: .bottom) { Theme.rule.frame(height: 1) }
         #if os(macOS)
         .background(SidewaysScroll(isOn: state.page == .ops && state.overlay == nil) { points, width in
             state.pan(by: -points / max(width - gutter - margin, 1) * state.span.seconds, store)
         })
         #endif
-        .background(Theme.well)
         // What it points at goes over the list.
         .zIndex(1)
         .accessibilityElement(children: .ignore).accessibilityLabel("What Ops did, by time").accessibilityValue(counted(entries.count { $0.at >= from && $0.at <= to }, "entry", "entries") + ", listed below")

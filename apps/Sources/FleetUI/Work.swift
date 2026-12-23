@@ -24,7 +24,7 @@ struct NewThread: View {
                             }
                         } label: {
                             HStack(spacing: 9) {
-                                Glyph(agent.name, size: 21, color: Theme.text)
+                                Glyph(agent.name, size: 21, color: Theme.agent(agent.name))
                                 Text(verbatim: agent.name).font(.fleet(15, 660)).foregroundStyle(Theme.text)
                                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.muted)
                             }
