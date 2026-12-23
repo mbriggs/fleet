@@ -22,7 +22,7 @@ func TestE2ECLIThreadLifecycle(t *testing.T) {
 	runCLI("agent", "init", "worker", "--template", "workspace", "--harness", "script", "--description", "Worker")
 	wid, _ := fleet.ParseAgentID("worker")
 	md := "---\nname: worker\ndescription: Worker\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho \"FLEET_SUMMARY=handled\"\n"
-	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), wid, md); err != nil {
+	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), wid, md, nil); err != nil {
 		t.Fatalf("UpdateAgentSource: %v", err)
 	}
 

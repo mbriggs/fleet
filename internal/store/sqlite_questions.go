@@ -198,6 +198,14 @@ func (d *Database) ListQuestionsForSessions(ctx context.Context, sessionIDs []fl
 }
 
 func (d *Database) CreateNotification(ctx context.Context, req NewNotification) (fleet.NotificationRecord, error) {
+	return insertNotification(ctx, d.db, req)
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func insertNotification(ctx context.Context, db execer, req NewNotification) (fleet.NotificationRecord, error) {
 	createdAt := fleet.Now()
 	var sidArg, aidArg, nextArg any
 	if req.SessionID != nil {
@@ -209,7 +217,7 @@ func (d *Database) CreateNotification(ctx context.Context, req NewNotification) 
 	if req.NextDeliveryAt != nil {
 		nextArg = *req.NextDeliveryAt
 	}
-	if _, err := d.db.ExecContext(ctx, `
+	if _, err := db.ExecContext(ctx, `
 		INSERT INTO notifications (
 			id, session_id, agent_id, source, delivery_status, delivery_attempts, next_delivery_at, delivery_error, body, external_id, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

@@ -182,6 +182,10 @@ func opsRequest(r *http.Request, pattern string, auth fleet.SessionAuth) (fleet.
 		if a.Reason == "" {
 			a.Reason = fields.Detail
 		}
+	case "POST /api/summary":
+		if a.Reason == "" {
+			a.Reason = "Wrote the daily summary."
+		}
 	case "POST /api/metrics":
 		a.Target = fields.Name
 	case "POST /api/artifacts":

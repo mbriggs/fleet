@@ -139,8 +139,9 @@ func (m *MemoryStore) ReadOptional(rel fleet.RelMemoryPath) (string, bool, error
 	return content, true, nil
 }
 
-// Write atomically replaces a memory file and updates the FTS5 index.
-func (m *MemoryStore) Write(ctx context.Context, rel fleet.RelMemoryPath, content string) error {
+// Write atomically replaces a memory file and updates the FTS5 index. With an expected
+// revision, it writes nothing if the file holds something else.
+func (m *MemoryStore) Write(ctx context.Context, rel fleet.RelMemoryPath, content string, expected *fleet.Revision) error {
 	if len(content) > MaxMemoryFileBytes {
 		return fleet.InvalidInput(fmt.Sprintf("memory file exceeds maximum size of %d bytes", MaxMemoryFileBytes))
 	}
@@ -151,7 +152,29 @@ func (m *MemoryStore) Write(ctx context.Context, rel fleet.RelMemoryPath, conten
 	if err != nil {
 		return err
 	}
-	if err := AtomicWrite(full, []byte(content)); err != nil {
+	if expected != nil {
+		current, exists, err := ReadFileNoSymlink(full, MaxMemoryFileBytes)
+		if err != nil {
+			return err
+		}
+		var now fleet.Revision
+		if exists {
+			now = fleet.RevisionOf(current)
+		}
+		if err := fleet.CheckRevision(*expected, now); err != nil {
+			return err
+		}
+	}
+	if expected != nil && *expected == "" {
+		// An agent can create the file on disk at the same moment.
+		created, err := AtomicWriteNoClobber(full, []byte(content))
+		if err != nil {
+			return err
+		}
+		if !created {
+			return fleet.Conflict("the file was just created, so nothing was saved")
+		}
+	} else if err := AtomicWrite(full, []byte(content)); err != nil {
 		return err
 	}
 	mtime := time.Now()

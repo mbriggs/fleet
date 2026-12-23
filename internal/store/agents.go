@@ -227,11 +227,17 @@ func (s *AgentStore) Create(agent fleet.AgentDef) (fleet.AgentDef, error) {
 	return s.Get(agent.Meta.Name)
 }
 
-// Save atomically persists a structured AgentDef.
-func (s *AgentStore) Save(agent fleet.AgentDef) (fleet.AgentDef, error) {
+// SaveGuardrails replaces only an agent's guardrails, so an edit made while they were being
+// worked out isn't lost.
+func (s *AgentStore) SaveGuardrails(id fleet.AgentID, guardrails fleet.Guardrails) (fleet.AgentDef, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	agent, err := s.Get(id)
+	if err != nil {
+		return fleet.AgentDef{}, err
+	}
+	agent.Meta.Guardrails = guardrails
 	rendered, err := fleet.RenderAgentMarkdown(agent)
 	if err != nil {
 		return fleet.AgentDef{}, err
@@ -246,7 +252,7 @@ func (s *AgentStore) Save(agent fleet.AgentDef) (fleet.AgentDef, error) {
 }
 
 // SaveSource validates and persists raw Markdown source for an existing agent.
-func (s *AgentStore) SaveSource(id fleet.AgentID, raw string) (fleet.AgentDef, error) {
+func (s *AgentStore) SaveSource(id fleet.AgentID, raw string, expected *fleet.Revision) (fleet.AgentDef, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -257,6 +263,19 @@ func (s *AgentStore) SaveSource(id fleet.AgentID, raw string) (fleet.AgentDef, e
 	}
 	if parsed.Meta.Name != id {
 		return fleet.AgentDef{}, fleet.InvalidInput(fmt.Sprintf("frontmatter name '%s' must match agent '%s'", parsed.Meta.Name, id))
+	}
+	if expected != nil {
+		current, exists, err := ReadFileNoSymlink(path, fleet.MaxAgentFileBytes)
+		if err != nil {
+			return fleet.AgentDef{}, err
+		}
+		// Saving an edit never brings back something that was deleted.
+		if !exists {
+			return fleet.AgentDef{}, fleet.Conflict("this was deleted since it was opened, so nothing was saved")
+		}
+		if err := fleet.CheckRevision(*expected, fleet.RevisionOf(current)); err != nil {
+			return fleet.AgentDef{}, err
+		}
 	}
 	if err := EnsureOwnerDir(s.AgentDirFor(id)); err != nil {
 		return fleet.AgentDef{}, err
@@ -394,7 +413,7 @@ func (s *AgentStore) SaveRoutine(agentID fleet.AgentID, routine fleet.RoutineDef
 	return fleet.ParseRoutineMarkdown(rendered, path)
 }
 
-func (s *AgentStore) SaveRoutineSource(agentID fleet.AgentID, routineID fleet.RoutineID, raw string) (fleet.RoutineDef, error) {
+func (s *AgentStore) SaveRoutineSource(agentID fleet.AgentID, routineID fleet.RoutineID, raw string, expected *fleet.Revision) (fleet.RoutineDef, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -412,6 +431,19 @@ func (s *AgentStore) SaveRoutineSource(agentID fleet.AgentID, routineID fleet.Ro
 	}
 	if parsed.Meta.Name != routineID {
 		return fleet.RoutineDef{}, fleet.InvalidInput(fmt.Sprintf("frontmatter name '%s' must match routine '%s'", parsed.Meta.Name, routineID))
+	}
+	if expected != nil {
+		current, exists, err := ReadFileNoSymlink(path, fleet.MaxAgentFileBytes)
+		if err != nil {
+			return fleet.RoutineDef{}, err
+		}
+		// Saving an edit never brings back something that was deleted.
+		if !exists {
+			return fleet.RoutineDef{}, fleet.Conflict("this was deleted since it was opened, so nothing was saved")
+		}
+		if err := fleet.CheckRevision(*expected, fleet.RevisionOf(current)); err != nil {
+			return fleet.RoutineDef{}, err
+		}
 	}
 	if err := AtomicWrite(path, []byte(raw)); err != nil {
 		return fleet.RoutineDef{}, err

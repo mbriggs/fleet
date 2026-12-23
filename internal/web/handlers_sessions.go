@@ -19,7 +19,12 @@ func (h handlers) apiListSessions(w http.ResponseWriter, r *http.Request) {
 		agentID = &parsed
 	}
 	limit := parsePositiveIntQuery(r, "limit", 50, 500)
-	sessions, err := h.d.ListSessions(r.Context(), callerFromRequest(r), agentID, limit)
+	skipsSince, err := parseSkipsSince(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	sessions, err := h.d.ListSessionsSince(r.Context(), callerFromRequest(r), agentID, limit, skipsSince)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -29,6 +34,15 @@ func (h handlers) apiListSessions(w http.ResponseWriter, r *http.Request) {
 		out[i] = api.ToSessionSummaryDTO(s)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// parseSkipsSince reads when to start listing checks that found nothing to do. Nil lists them all.
+func parseSkipsSince(r *http.Request) (*fleet.Timestamp, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("skips_since"))
+	if raw == "" {
+		return nil, nil
+	}
+	return fleet.ParseOptionalRFC3339(&raw)
 }
 
 func (h handlers) apiGetSession(w http.ResponseWriter, r *http.Request) {

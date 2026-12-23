@@ -78,7 +78,7 @@ func TestDaemonConversationArtifactsQuestionsAndCancel(t *testing.T) {
 		}
 	}
 	fastMD := "---\nname: worker\ndescription: Worker\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho \"FLEET_SUMMARY=hello world\"\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), workerID, fastMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), workerID, fastMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource: %v", err)
 	}
 
@@ -155,7 +155,7 @@ func TestDaemonConversationArtifactsQuestionsAndCancel(t *testing.T) {
 
 	// CancelSession: running session cancelled via controller; already-terminal cancel is idempotent.
 	slowMD := "---\nname: worker\ndescription: Worker\nharness: script\nworkspace: readonly\ndelivery: report\n---\nsleep 30\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), workerID, slowMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), workerID, slowMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource slow: %v", err)
 	}
 	sRun, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), workerID, fleet.TriggerManual, nil)
@@ -218,10 +218,10 @@ func TestDaemonPauseCircuitCalibrateAndRoutineSource(t *testing.T) {
 	}
 
 	// UpdateRoutineSource: valid update + mismatched name rejection.
-	if _, err := d.UpdateRoutineSource(fleet.OperatorCaller(), aid, rid, "---\nname: wrong\n---\nhi\n"); err == nil {
+	if _, err := d.UpdateRoutineSource(fleet.OperatorCaller(), aid, rid, "---\nname: wrong\n---\nhi\n", nil); err == nil {
 		t.Fatal("expected error for mismatched routine name")
 	}
-	if _, err := d.UpdateRoutineSource(fleet.OperatorCaller(), aid, rid, "---\nname: patrol\ndescription: Updated\n---\necho \"FLEET_SUMMARY=ok\"\n"); err != nil {
+	if _, err := d.UpdateRoutineSource(fleet.OperatorCaller(), aid, rid, "---\nname: patrol\ndescription: Updated\n---\necho \"FLEET_SUMMARY=ok\"\n", nil); err != nil {
 		t.Fatalf("UpdateRoutineSource valid: %v", err)
 	}
 
@@ -257,7 +257,7 @@ func TestDaemonPauseCircuitCalibrateAndRoutineSource(t *testing.T) {
 
 	// Run one completed session then calibrate dry-run and apply.
 	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho \"FLEET_SUMMARY=done\"\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, opsMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, opsMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource: %v", err)
 	}
 	s, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), aid, fleet.TriggerManual, nil)
@@ -299,7 +299,7 @@ func TestDaemonOverlapQueueApprovalsAndGuardrails(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "queue.log")
 	queueMD := "---\nname: queued\ndescription: Queued\nharness: script\nworkspace: readonly\ndelivery: report\noverlap: queue\n---\n" +
 		"echo start >> '" + marker + "'\nsleep 0.15\necho end >> '" + marker + "'\necho \"FLEET_SUMMARY=ok\"\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, queueMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, queueMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource queue: %v", err)
 	}
 	s1, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), aid, fleet.TriggerManual, nil)
@@ -433,11 +433,11 @@ func TestDaemonOneShotsDoctorPruneEnvAndReapOrphan(t *testing.T) {
 		}
 	}
 	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nrepo: " + validRepo + "\nworkspace: auto\ndelivery: pr\nsecrets:\n  - PRESENT_KEY\n  - MISSING_KEY\n---\necho \"FLEET_SUMMARY=ran\"\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, opsMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, opsMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource ops: %v", err)
 	}
 	missMD := "---\nname: missing-repo-agent\ndescription: Miss\nharness: script\nrepo: " + missingRepo + "\nworkspace: readonly\ndelivery: report\n---\necho ok\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid2, missMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid2, missMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource miss: %v", err)
 	}
 	_ = os.WriteFile(paths.SecretsFile, []byte("PRESENT_KEY = \"val\"\n"), 0o600)
@@ -620,7 +620,7 @@ func TestReportRoutineOnLaneAgentSkipsWorktreeProvision(t *testing.T) {
 		t.Fatalf("CreateAgent: %v", err)
 	}
 	agentMD := "---\nname: gs\ndescription: GS\nharness: script\nrepo: " + repoDir + "\nworkspace: lane\ndelivery: pr\n---\necho \"FLEET_SUMMARY=agent\"\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, agentMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, agentMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource: %v", err)
 	}
 	if _, err := d.CreateRoutine(fleet.OperatorCaller(), aid, CreateRoutineInput{
@@ -630,7 +630,7 @@ func TestReportRoutineOnLaneAgentSkipsWorktreeProvision(t *testing.T) {
 		t.Fatalf("CreateRoutine: %v", err)
 	}
 	routineMD := "---\nname: infra\ndescription: Check AWS\ndelivery: report\noverlap: skip\nmissed_schedule: coalesce\nnotify: quiet\n---\necho \"FLEET_SUMMARY=infra ok\"\n"
-	if _, err := d.UpdateRoutineSource(fleet.OperatorCaller(), aid, rid, routineMD); err != nil {
+	if _, err := d.UpdateRoutineSource(fleet.OperatorCaller(), aid, rid, routineMD, nil); err != nil {
 		t.Fatalf("UpdateRoutineSource: %v", err)
 	}
 
@@ -739,7 +739,7 @@ func TestFailedSessionSurfacesHarnessErrorAndTearsDownCleanLane(t *testing.T) {
 
 	// 1. Clean lane that fails on stderr: error is surfaced in session + notification, clean lane is torn down.
 	cleanFailMD := "---\nname: gs\ndescription: GS\nharness: script\nrepo: " + primaryRepo + "\nworkspace: lane\ndelivery: pr\nnotify: quiet\n---\necho 'billing payment past due' >&2\nexit 1\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, cleanFailMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, cleanFailMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource clean fail: %v", err)
 	}
 	s1, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), aid, fleet.TriggerManual, nil)
@@ -769,7 +769,7 @@ func TestFailedSessionSurfacesHarnessErrorAndTearsDownCleanLane(t *testing.T) {
 
 	// 2. Dirty lane that fails after editing a file: worktree must be preserved.
 	dirtyFailMD := "---\nname: gs\ndescription: GS\nharness: script\nrepo: " + primaryRepo + "\nworkspace: lane\ndelivery: pr\nnotify: quiet\n---\necho 'wip' > dirty.txt\necho 'failed mid-task' >&2\nexit 1\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, dirtyFailMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, dirtyFailMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource dirty fail: %v", err)
 	}
 	s2, err := d.TriggerAgent(ctx, fleet.OperatorCaller(), aid, fleet.TriggerManual, nil)

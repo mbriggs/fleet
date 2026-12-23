@@ -1,0 +1,19 @@
+#!/bin/sh
+# Build the Mac app into target/Fleet.app. It isn't installed or opened.
+# Signing is ad hoc unless FLEET_SIGN_IDENTITY names a certificate.
+set -eu
+
+top=$(cd "$(dirname "$0")/.." && pwd -P)
+app=$top/target/Fleet.app
+
+swift build --package-path "$top/apps" -c release --product FleetMac
+built=$(swift build --package-path "$top/apps" -c release --show-bin-path)
+
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$built/FleetMac" "$app/Contents/MacOS/Fleet"
+cp "$top/apps/Info.plist" "$app/Contents/Info.plist"
+cp -RL "$built/Fleet_FleetUI.bundle" "$app/Contents/Resources/"
+cp "$top/apps/Fleet.icns" "$app/Contents/Resources/"
+codesign --force --sign "${FLEET_SIGN_IDENTITY:--}" --identifier com.fleet.mac "$app"
+echo "built $app"

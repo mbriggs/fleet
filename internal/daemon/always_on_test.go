@@ -67,7 +67,7 @@ func TestDaemonOutboxRetriesNotificationsQuestionsAndOpsReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\noverlap: queue\nnotify: always\n---\necho \"FLEET_SUMMARY=ops-reply-body\"\n"
-	if _, err := d.UpdateAgentSource(op, "ops", opsMD); err != nil {
+	if _, err := d.UpdateAgentSource(op, "ops", opsMD, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -178,7 +178,7 @@ else
 fi
 `
 	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\noverlap: queue\n---\n" + script
-	if _, err := d.UpdateAgentSource(op, "ops", opsMD); err != nil {
+	if _, err := d.UpdateAgentSource(op, "ops", opsMD, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -255,7 +255,7 @@ fi
 		t.Fatal(err)
 	}
 	repMD := "---\nname: replayer\ndescription: Replay\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho \"FLEET_SUMMARY=replayed-ok\"\n"
-	if _, err := d.UpdateAgentSource(op, "replayer", repMD); err != nil {
+	if _, err := d.UpdateAgentSource(op, "replayer", repMD, nil); err != nil {
 		t.Fatal(err)
 	}
 	repAgent, err := d.agents.Get("replayer")
@@ -317,7 +317,7 @@ echo "TURN2_SECOND:$line2" >> '` + respLog + `'
 exit 0
 `
 	md := "---\nname: deployer\ndescription: Deployer\nharness: script\nworkspace: readonly\ndelivery: report\n---\n" + script
-	if _, err := d.UpdateAgentSource(op, "deployer", md); err != nil {
+	if _, err := d.UpdateAgentSource(op, "deployer", md, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -444,7 +444,7 @@ func TestDaemonAgentMemoryWriteBriefingIndexNotificationsAndReadOnlyRoutine(t *t
 	}
 	briefingDump := filepath.Join(t.TempDir(), "briefing.txt")
 	workerMD := "---\nname: worker\ndescription: Worker\nharness: script\nworkspace: readonly\ndelivery: report\n---\nprintf '%s' \"$FLEET_BRIEFING\" > '" + briefingDump + "'\necho \"FLEET_SUMMARY=ok\"\n"
-	if _, err := d.UpdateAgentSource(op, "worker", workerMD); err != nil {
+	if _, err := d.UpdateAgentSource(op, "worker", workerMD, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -459,12 +459,12 @@ func TestDaemonAgentMemoryWriteBriefingIndexNotificationsAndReadOnlyRoutine(t *t
 	}
 	rwCaller := fleet.AgentCaller(fleet.SessionAuth{SessionID: sid, AgentID: "worker", MemoryAccess: fleet.MemoryReadWrite})
 	subPath, _ := fleet.ParseRelMemoryPath("agents/worker/progress-v2.md")
-	if err := d.WriteMemory(ctx, rwCaller, subPath, "# Progress\nStep 1 done\n"); err != nil {
+	if err := d.WriteMemory(ctx, rwCaller, subPath, "# Progress\nStep 1 done\n", nil); err != nil {
 		t.Fatalf("agent WriteMemory topic subfile: %v", err)
 	}
 	// Read-only routine caller cannot write or append.
 	roCaller := fleet.AgentCaller(fleet.SessionAuth{SessionID: sid, AgentID: "worker", MemoryAccess: fleet.MemoryReadOnly})
-	if err := d.WriteMemory(ctx, roCaller, subPath, "overwrite"); !fleet.IsKind(err, fleet.ErrForbidden) {
+	if err := d.WriteMemory(ctx, roCaller, subPath, "overwrite", nil); !fleet.IsKind(err, fleet.ErrForbidden) {
 		t.Fatalf("expected ErrForbidden for read-only memory write, got %v", err)
 	}
 	if _, err := d.AppendMemory(ctx, roCaller, fleet.MemoryTarget{Target: "agent_self"}, "note"); !fleet.IsKind(err, fleet.ErrForbidden) {
@@ -507,7 +507,7 @@ func TestDaemonAgentMemoryWriteBriefingIndexNotificationsAndReadOnlyRoutine(t *t
 	if _, err := d.CreateRoutine(op, "worker", CreateRoutineInput{Name: "triage"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.UpdateRoutineSource(op, "worker", "triage", roRoutineMD); err != nil {
+	if _, err := d.UpdateRoutineSource(op, "worker", "triage", roRoutineMD, nil); err != nil {
 		t.Fatalf("UpdateRoutineSource memory: read-only: %v", err)
 	}
 	agentDef, _ := d.agents.Get("worker")

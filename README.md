@@ -75,7 +75,7 @@ Inspect newly opened GitHub issues. Implement clear fixes in a lane and open a P
 Call `fleet ask` before changing public APIs or making product tradeoffs.
 ```
 
-Built-in agent templates in `internal/fleet/agent.go` are `workspace`, `home`, and `ops`. Built-in routine templates in `internal/fleet/routine.go` are `default`, `patrol`, `issue-triage`, `perf-monitor`, `infra-monitor`, `thread-review`, and `retro`.
+Built-in agent templates in `internal/fleet/agent.go` are `workspace`, `home`, and `ops`. Built-in routine templates in `internal/fleet/routine.go` are `default`, `patrol`, `issue-triage`, `perf-monitor`, `infra-monitor`, `thread-review`, `daily-summary`, and `retro`.
 
 ```sh
 # Set up ops, a catch-all home workspace, and a code workspace
@@ -101,6 +101,7 @@ For an existing Ops coordinator with `dispatch_agents` and an LLM harness, enabl
 
 ```sh
 fleet routine init ops:review --template thread-review
+fleet routine init ops:summary --template daily-summary
 fleet thread list --needs-review --json
 fleet ops log --agent my-app
 ```
@@ -277,6 +278,39 @@ Control and invisible characters in agent text appear as symbols such as `␛`, 
 On the timeline, `◆` marks a question, `■` a run that failed or got blocked, and a dashed line the time spent waiting for you. Windows smaller than 50 columns by 18 rows leave the timeline out.
 
 Monitors, routines, memory and settings are still in the dashboard and the CLI.
+
+### Use the Mac app
+
+The Mac app shows the same timeline and questions in a window and the menu bar, and notifies you when an agent asks something. It connects to the daemon on this Mac. Building it needs Xcode 27 or later, and running it needs macOS 26 or later.
+
+```sh
+make mac-app
+open target/Fleet.app
+```
+
+- Click an answer, press ⌘1 to ⌘9, or write your own. The app waits three seconds before sending, and ⌘Z undoes it until then. Fleet can't take back an answer once it has it.
+- If your Mac sleeps, the connection drops or someone else answers first, the app sends nothing. It asks before quitting with an unsent answer.
+- Point at a run on the timeline to see what it was, when, how long it took and how it ended. Click it to open it, or click a yellow diamond to open that question.
+- Hold and drag along the timeline to scrub. The names on the left show what each agent was doing at that moment, and the run under the line opens beneath. Let go and the names show the present again. ⌥⌘← and ⌥⌘→ step through the selected agent's runs.
+- Scroll the timeline sideways to look further back, or press ⌥⌘[ and ⌥⌘]. Press Esc, press ⌥⌘0 or scroll all the way right to follow now again.
+- Press ⌘N to start a thread. The panel says which agent will do it, where, and how it delivers. An agent with a repository responds the way its **Responds by** setting says: by doing the work, by answering only, or by planning with you first. `fleet send --mode` overrides that for one message.
+- Click an agent's name, in the title bar or on the timeline, to open its screen, or press ⌘I. A band across the top says what matters most now, such as a question to answer or a failed run, and below it are the agent's last 24 hours and what runs next. The rest is its routines, instructions, recent runs and every setting. Click a routine's name on the timeline to open the screen at that routine. The arrow beside the name in the title bar switches agents.
+- Drag the edge under the timeline to resize it, and scroll if the agents no longer fit. Double-click the edge, or press ⌃⌘0, for the usual height.
+- A thread shows what it's waiting on across the top, the conversation below, and its runs and files beside it. While a question waits, answer it there; the reply box comes back once it's answered.
+- Click Ops in the title bar, or press ⌘O, for what Ops decided and why. A yellow band means a suggestion still needs you. Filter by agent, action or day beside the history.
+- Change settings, schedules and instructions where they are. Nothing takes effect until you press ⌘S, and then only runs that start afterwards use it. A dot marks what isn't saved yet. Saving keeps the comments in the file.
+- Your mouse's back and forward buttons, or ⌃⌘← and ⌃⌘→, walk through what you've looked at. Esc closes what's open.
+- The note button in the title bar shows the agent's notes and the ones every agent shares. ⌥⌘I opens it too, and ⌘F searches every note. Press Esc to go back to where you were.
+- Press ⌘E to edit the note on screen, or the instructions of the routine or agent, and ⌘S to save. If the text changed after you opened it, the app saves nothing and shows you both versions. An agent that writes the file directly, at the same instant as your save, can still overwrite it.
+- Press ⇧⌘N to create an agent, ⌥⌘N to create a routine, and ⌘⌫ to delete the one on screen. Deleting an agent asks you to type its name, and keeps its notes and past runs.
+- Open a run to read what the agent said and did, what it cost, and its raw log. Click a tool call to see what came back. You can also stop or retry it there. Stopping, retrying and running a routine ask first.
+- Press ⌥⌘/ for every shortcut. They're also in the menus. ⌘K finds threads, agents, routines and notes, ⌘/ hides the thread list and ⌥⌘T hides the timeline. ⇧⌘T hides the tracks that show each routine's runs.
+- The thread list also shows alerts, such as a check that stopped covering something, and closed threads (⌥⌘C). Replying to a closed thread opens it again. ⇧⌘F narrows open and closed threads to the selected agent. What needs you always stays listed.
+- **Ops** in the title bar, or ⌘O, shows what Ops decided and did. You can correct a decision there or on its thread, and tell Ops what to remember. ⇧⌘H shows only what it did on the open thread. On the timeline, Ops comes last, in green.
+
+Closing the window leaves Fleet in the menu bar. Set `FLEET_HOME` and `FLEET_PORT` to connect to another daemon, such as a worktree's.
+
+If `macos_notifications` is on in `config.toml`, the daemon sends its own notifications too, so you'll see each question twice.
 
 ### Schedule one-shot runs
 

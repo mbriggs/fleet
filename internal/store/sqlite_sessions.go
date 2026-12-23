@@ -696,6 +696,20 @@ func (d *Database) ListSessions(ctx context.Context, agentID *fleet.AgentID, lim
 	return querySessions(ctx, d.db, q, lim)
 }
 
+// ListSessionsWithoutOldSkips leaves out checks from before skipsSince that found nothing to do. A
+// routine that checks every few minutes would otherwise push real runs off the end of the list.
+func (d *Database) ListSessionsWithoutOldSkips(ctx context.Context, agentID *fleet.AgentID, limit int, skipsSince fleet.Timestamp) ([]fleet.SessionRecord, error) {
+	agent := ""
+	if agentID != nil {
+		agent = string(*agentID)
+	}
+	q := "SELECT " + sessionColumns + ` FROM sessions
+		WHERE (? = '' OR agent_id = ?)
+			AND (status <> 'skipped' OR outcome NOT IN ('', 'healthy', 'no_work') OR created_at >= ?)
+		ORDER BY created_at DESC LIMIT ?`
+	return querySessions(ctx, d.db, q, agent, agent, skipsSince, clampLimit(limit, 100, 1000))
+}
+
 func (d *Database) ListExecutingSessions(ctx context.Context, agentID fleet.AgentID) ([]fleet.SessionRecord, error) {
 	q := fmt.Sprintf(
 		"SELECT %s FROM sessions WHERE agent_id = ? AND status IN (%s) ORDER BY created_at DESC",

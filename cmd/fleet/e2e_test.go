@@ -102,7 +102,7 @@ func TestE2ECLIRoundTripNegativeRateMemoryFlagsAndNonceExchange(t *testing.T) {
 	// Update alpha agent script and run it with --wait.
 	alphaID, _ := fleet.ParseAgentID("alpha")
 	alphaMD := "---\nname: alpha\ndescription: Alpha agent\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho 'FLEET_SESSION_ID=s-alpha'\necho 'hello stdout'\necho 'FLEET_SUMMARY=alpha-done'\n"
-	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), alphaID, alphaMD); err != nil {
+	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), alphaID, alphaMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource: %v", err)
 	}
 
@@ -199,7 +199,7 @@ func TestE2EAgentSocketIsolationPGIDExclusionAndGuardrails(t *testing.T) {
 	}
 
 	victimMD := "---\nname: victim\ndescription: Victim\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho 'SECRET_VICTIM_OUTPUT'\necho 'FLEET_SUMMARY=victim-secret'\n"
-	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), victimID, victimMD); err != nil {
+	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), victimID, victimMD, nil); err != nil {
 		t.Fatalf("update victim: %v", err)
 	}
 	victimSess, err := h.daemon.TriggerAgent(ctx, fleet.OperatorCaller(), victimID, fleet.TriggerManual, nil)
@@ -264,7 +264,7 @@ echo "FLEET_SUMMARY=probed"
 `, probeFile, h.paths.AdminSocket, victimSess.ID.String())
 
 	snooperMD := "---\nname: snooper\ndescription: Snooper\nharness: script\nworkspace: readonly\ndelivery: report\n---\n" + snooperScript
-	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), snooperID, snooperMD); err != nil {
+	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), snooperID, snooperMD, nil); err != nil {
 		t.Fatalf("update snooper: %v", err)
 	}
 	snooperSess, err := h.daemon.TriggerAgent(ctx, fleet.OperatorCaller(), snooperID, fleet.TriggerManual, nil)
@@ -314,7 +314,7 @@ echo "FLEET_SUMMARY=probed"
 		t.Fatalf("create breaker: %v", err)
 	}
 	breakerMD := "---\nname: breaker\ndescription: Breaker\nharness: script\nworkspace: readonly\ndelivery: report\npre_check: \"exit 1\"\nguardrails:\n  max_consecutive_failures: 2\n---\necho should-not-run\n"
-	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), breakerID, breakerMD); err != nil {
+	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), breakerID, breakerMD, nil); err != nil {
 		t.Fatalf("update breaker: %v", err)
 	}
 	skipSess, err := h.daemon.TriggerAgent(ctx, fleet.OperatorCaller(), breakerID, fleet.TriggerManual, nil)
@@ -328,7 +328,7 @@ echo "FLEET_SUMMARY=probed"
 
 	// Failing post_check turns completed script into failed and trips circuit after 2 consecutive failures.
 	failMD := "---\nname: breaker\ndescription: Breaker\nharness: script\nworkspace: readonly\ndelivery: report\npost_check: \"echo check-failed; exit 2\"\nguardrails:\n  max_consecutive_failures: 2\n---\necho 'FLEET_SUMMARY=ran'\n"
-	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), breakerID, failMD); err != nil {
+	if _, err := h.daemon.UpdateAgentSource(fleet.OperatorCaller(), breakerID, failMD, nil); err != nil {
 		t.Fatalf("update breaker failMD: %v", err)
 	}
 	for i := 0; i < 2; i++ {
@@ -369,7 +369,7 @@ pre_check: |
   echo 'FLEET_CHECK={"state":"healthy","coverage":["web"],"detail":"ready"}'
 ---
 exit 1
-`)
+`, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

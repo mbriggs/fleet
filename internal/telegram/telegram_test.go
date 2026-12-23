@@ -368,7 +368,7 @@ func TestBridgeSlashCommandsOffsetPersistenceAndOpsReply(t *testing.T) {
 	// Failed resumed ops session emits Error (failed), never resending stale summary.
 	md := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\n---\n" +
 		"echo \"FLEET_SESSION_ID=c1\"\nif [ -n \"${FLEET_RESUME_SESSION_ID:-}\" ]; then\n  exit 2\nfi\necho \"FLEET_SUMMARY=first-reply\"\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), opsID, md); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), opsID, md, nil); err != nil {
 		t.Fatalf("UpdateAgentSource: %v", err)
 	}
 	s1, err := d.SendMessage(ctx, fleet.OperatorCaller(), opsID, "hi", nil)

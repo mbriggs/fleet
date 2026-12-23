@@ -203,6 +203,7 @@ func (h handlers) apiHealth(w http.ResponseWriter, r *http.Request) {
 		Scheduler:           summary.Scheduler,
 		OpsWatchdog:         summary.OpsWatchdog,
 		OpsChecks:           summary.OpsChecks,
+		MacOSNotifications:  h.d.Config().MacOSNotifications,
 	})
 }
 

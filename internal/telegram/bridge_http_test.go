@@ -177,7 +177,7 @@ func TestPollingLoopCallbacksHandoffAndUnpark(t *testing.T) {
 		t.Fatalf("CreateAgent ops: %v", err)
 	}
 	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\n---\necho \"FLEET_SUMMARY=prod is green\"\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), opsID, opsMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), opsID, opsMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource ops: %v", err)
 	}
 
@@ -278,7 +278,7 @@ func TestProcessUpdateBatchCoalescesConsecutiveFreeformMessages(t *testing.T) {
 		t.Fatalf("CreateAgent ops: %v", err)
 	}
 	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\noverlap: queue\n---\necho \"FLEET_SUMMARY=got:$FLEET_MESSAGE\"\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), opsID, opsMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), opsID, opsMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource ops: %v", err)
 	}
 
@@ -339,7 +339,7 @@ func TestReplyToNotificationRoutesToOps(t *testing.T) {
 	if _, err := d.CreateAgent(op, daemon.CreateAgentInput{Name: aid, Template: fleet.TemplateOps, Harness: &h}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.UpdateAgentSource(op, aid, "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\n---\necho FLEET_SUMMARY=ok\n"); err != nil {
+	if _, err := d.UpdateAgentSource(op, aid, "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\n---\necho FLEET_SUMMARY=ok\n", nil); err != nil {
 		t.Fatal(err)
 	}
 	id, err := d.Notify(ctx, op, &aid, "Untrusted alert")

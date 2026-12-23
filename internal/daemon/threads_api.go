@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/mbriggs/fleet/internal/fleet"
@@ -40,6 +41,10 @@ type ThreadDetail struct {
 	Sessions         []fleet.SessionRecord  `json:"sessions"`
 	Artifacts        []fleet.ArtifactRecord `json:"artifacts"`
 	PendingQuestions []fleet.QuestionRecord `json:"pending_questions"`
+	// Settled are the questions its own runs asked that no longer wait, oldest first.
+	Settled []fleet.QuestionRecord `json:"settled"`
+	// Origin is the run that opened it, when nobody asked for it in a post.
+	Origin *fleet.SessionRecord `json:"origin"`
 }
 
 // StartThread creates a single-owner thread with an opening post and starts its first execution turn.
@@ -294,7 +299,7 @@ func (d *Daemon) GetThreadDetail(ctx context.Context, caller fleet.Caller, ref s
 	if err != nil {
 		return ThreadDetail{}, err
 	}
-	posts, err := d.db.ListThreadPosts(ctx, rec.ID, 500)
+	posts, err := d.db.ListThreadPosts(ctx, rec.ID, threadPostLimit)
 	if err != nil {
 		return ThreadDetail{}, err
 	}
@@ -306,11 +311,13 @@ func (d *Daemon) GetThreadDetail(ctx context.Context, caller fleet.Caller, ref s
 	if err != nil {
 		return ThreadDetail{}, err
 	}
-	pending, err := d.listThreadPendingQuestions(ctx, rec.ID)
+	pending, settled, err := d.threadQuestions(ctx, rec.ID, sessions)
 	if err != nil {
 		return ThreadDetail{}, err
 	}
 	return ThreadDetail{
+		Origin:           threadOrigin(caller, rec, posts, sessions),
+		Settled:          settled,
 		Thread:           summary,
 		Posts:            posts,
 		Sessions:         sessions,
@@ -466,28 +473,53 @@ func (d *Daemon) hasPendingThreadApproval(ctx context.Context, threadID fleet.Th
 	return false, nil
 }
 
+const threadPostLimit = 500
+
+// threadOrigin finds the run whose report opened the thread. Its prompt is what set the work off, and no post
+// has it. An agent may only see its own.
+func threadOrigin(caller fleet.Caller, rec fleet.ThreadRecord, posts []fleet.ThreadPost, sessions []fleet.SessionRecord) *fleet.SessionRecord {
+	if len(posts) == 0 || len(posts) >= threadPostLimit || posts[0].SessionID == nil || posts[0].AuthorKind == fleet.AuthorOperator {
+		return nil
+	}
+	i := slices.IndexFunc(sessions, func(s fleet.SessionRecord) bool { return s.ID == *posts[0].SessionID })
+	if i < 0 || sessions[i].Prompt == "" || (caller.IsAgent() && sessions[i].AgentID != rec.AgentID) {
+		return nil
+	}
+	return &sessions[i]
+}
+
 func (d *Daemon) listThreadPendingQuestions(ctx context.Context, threadID fleet.ThreadID) ([]fleet.QuestionRecord, error) {
 	sessions, err := d.db.ListThreadSessions(ctx, threadID, 100)
-	if err != nil || len(sessions) == 0 {
-		return []fleet.QuestionRecord{}, err
+	if err != nil {
+		return nil, err
 	}
+	pending, _, err := d.threadQuestions(ctx, threadID, sessions)
+	return pending, err
+}
+
+// threadQuestions splits what a thread's runs asked into what still waits and what's settled. A run that only
+// reported on the thread may have asked about something else, so its settled questions are left out.
+func (d *Daemon) threadQuestions(ctx context.Context, threadID fleet.ThreadID, sessions []fleet.SessionRecord) (pending, settled []fleet.QuestionRecord, err error) {
 	ids := make([]fleet.SessionID, len(sessions))
 	for i, s := range sessions {
 		ids[i] = s.ID
 	}
 	bySess, err := d.db.ListQuestionsForSessions(ctx, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := []fleet.QuestionRecord{}
-	for _, sid := range ids {
-		for _, q := range bySess[sid] {
+	pending, settled = []fleet.QuestionRecord{}, []fleet.QuestionRecord{}
+	for _, s := range sessions {
+		for _, q := range bySess[s.ID] {
 			if q.Status == fleet.QuestionPending {
-				out = append(out, q)
+				pending = append(pending, q)
+			} else if s.ThreadID != nil && *s.ThreadID == threadID {
+				settled = append(settled, q)
 			}
 		}
 	}
-	return out, nil
+	slices.SortStableFunc(settled, func(a, b fleet.QuestionRecord) int { return a.CreatedAt.Time.Compare(b.CreatedAt.Time) })
+	return pending, settled, nil
 }
 
 func (d *Daemon) loadThreadSummary(ctx context.Context, rec fleet.ThreadRecord) (fleet.ThreadSummary, error) {

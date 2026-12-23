@@ -1,0 +1,265 @@
+import CoreText
+import FleetKit
+import SwiftUI
+
+/// DESIGN.md's palette. Dark mode keeps its surfaces neutral and puts the color in the runs, questions
+/// and failures.
+public enum Theme {
+    public static let ink = Color(hex: 0x181915)
+    public static let paper = Color(hex: 0xF6F5EF)
+    public static let yellow = Color(hex: 0xFFD52A)
+    public static let now = Color(light: 0xE8702A, dark: 0xFF8A3D)
+
+    // Three levels, each a touch lighter than the one behind it: the list of threads, the timeline, then
+    // the page. The tone is all that parts them, so there are no shadows.
+    public static let drawer = Color(light: 0xF7F6F3, dark: 0x181915)
+    public static let well = Color(light: 0xFBFAF8, dark: 0x1B1C18)
+    /// Behind the timeline's own controls and times.
+    public static let band = Color(light: 0xF1F0EB, dark: 0x252620)
+    public static let ground = Color(light: 0xFFFFFF, dark: 0x1E1F1B)
+    public static let raised = Color(light: 0xFFFFFF, dark: 0x292A24)
+    public static let selected = Color(light: 0xEAE9E4, dark: 0x2D2E28)
+    public static let field = Color(light: 0xEEEDE8, dark: 0x282923)
+    public static let text = Color(light: 0x181915, dark: 0xF6F5EF)
+    public static let muted = Color(light: 0x5A5B53, dark: 0xB3B2A8)
+    public static let rule = Color(light: 0xD9D8D1, dark: 0x3B3C35)
+    /// A run that finished.
+    public static let done = Color(light: 0x6A5CC2, dark: 0x7C93F5)
+    /// What you've changed and not saved. The same orange as now, in a shade that can be read.
+    public static let nowText = Color(light: 0xA8450F, dark: 0xFF8A3D)
+    /// Goes straight to main, which is worth a second look.
+    public static let care = Color(light: 0x845200, dark: 0xF0B45A)
+    /// Ops, which looks after the other agents.
+    public static let ops = Color(light: 0x14785A, dark: 0x5FD3A6)
+    /// The time a run spent waiting for you.
+    public static let waiting = Color(light: 0xF8ECB4, dark: 0x5E4D12)
+    public static let waitingEdge = Color(light: 0x181915, dark: 0xFFD52A)
+    public static let working = Color(light: 0x154DDA, dark: 0x7FD8FF)
+    public static let failed = Color(light: 0xBF3018, dark: 0xFF8A75)
+
+    // The top of the daily summary, in Ops's own green. It's deep in both appearances, so what's on it isn't.
+    public static let hero = Color(light: 0x0F5C45, dark: 0x103A2D)
+    public static let heroMuted = Color(hex: 0xB9D6CA)
+    public static let heroRule = Color(hex: 0xF6F5EF).opacity(0.28)
+    public static let heroNow = Color(hex: 0xFF9A52)
+    public static let heroFailed = Color(hex: 0xFFAB9B)
+    public static let heroWorking = Color(hex: 0x8FDCFF)
+
+    // The masthead is dark in both appearances.
+    public static let bar = ink
+    public static let barRaised = Color(hex: 0x393A33)
+    public static let barMuted = Color(hex: 0xB3B2A8)
+    public static let barWorking = Color(light: 0x8FB0FF, dark: 0x7FD8FF)
+    public static let barOps = Color(hex: 0x5FD3A6)
+    public static let barFailed = Color(hex: 0xFF8A75)
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(.sRGB, red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255)
+    }
+
+    init(light: UInt32, dark: UInt32) {
+        #if os(macOS)
+        self.init(nsColor: NSColor(name: nil) { appearance in
+            NSColor(Color(hex: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light))
+        })
+        #else
+        self.init(uiColor: UIColor { UIColor(Color(hex: $0.userInterfaceStyle == .dark ? dark : light)) })
+        #endif
+    }
+}
+
+@MainActor
+enum Archivo {
+    private static let base: CTFontDescriptor? = {
+        guard let url = Bundle.fleetUI.url(forResource: "archivo", withExtension: "woff2"),
+              let found = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] else { return nil }
+        return found.first
+    }()
+    private struct Key: Hashable { var size, weight, width: Double }
+    private static var made: [Key: Font] = [:]
+
+    static func font(_ size: Double, weight: Double, width: Double) -> Font {
+        let key = Key(size: size, weight: weight, width: width)
+        if let font = made[key] { return font }
+        guard let base else { return .system(size: size, weight: weight >= 600 ? .semibold : .regular) }
+        let axes: [UInt32: Double] = [0x7767_6874: weight, 0x7764_7468: width] // wght, wdth
+        let described = CTFontDescriptorCreateCopyWithAttributes(base, [kCTFontVariationAttribute: axes] as CFDictionary)
+        let font = Font(CTFontCreateWithFontDescriptor(described, size, nil))
+        made[key] = font
+        return font
+    }
+}
+
+extension Bundle {
+    /// SwiftPM's own accessor stops the app when the bundle isn't beside the executable, where a Mac
+    /// app can't keep it.
+    static let fleetUI: Bundle = {
+        let packaged = Bundle.main.resourceURL?.appending(path: "Fleet_FleetUI.bundle")
+        return packaged.flatMap(Bundle.init(url:)) ?? .module
+    }()
+}
+
+extension Font {
+    @MainActor static func fleet(_ size: Double, _ weight: Double = 400, width: Double = 100) -> Font {
+        Archivo.font(size, weight: weight, width: width)
+    }
+
+    static func time(_ size: Double) -> Font { .system(size: size, design: .monospaced) }
+}
+
+/// The agent's name as mirrored pixels, the same as agentGlyph in the web dashboard.
+public struct Glyph: View {
+    var name: String
+    var size: Double
+    var color: Color
+
+    public init(_ name: String, size: Double, color: Color = Theme.text) {
+        self.name = name
+        self.size = size
+        self.color = color
+    }
+
+    public var body: some View {
+        // A Canvas would take a graphics buffer of several megabytes each time one appears.
+        Pixels(name: name).fill(color, style: FillStyle(antialiased: false))
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    public nonisolated static func pixels(_ name: String) -> [(Int, Int)] {
+        var hash: UInt32 = 2_166_136_261
+        for scalar in name.unicodeScalars { hash = (hash ^ scalar.value) &* 16_777_619 }
+        return (0..<7).flatMap { y in
+            (0..<7).filter { x in hash >> UInt32(y * 4 + min(x, 6 - x)) & 1 == 1 }.map { ($0, y) }
+        }
+    }
+}
+
+private struct Pixels: Shape {
+    var name: String
+
+    func path(in r: CGRect) -> Path {
+        let unit = r.width / 7
+        return Path { p in
+            for (x, y) in Glyph.pixels(name) { p.addRect(CGRect(x: Double(x) * unit, y: Double(y) * unit, width: unit, height: unit)) }
+        }
+    }
+}
+
+/// Fits what it holds, up to a limit, where a scroll view inside starts to scroll.
+struct Capped: Layout {
+    var limit: Double
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? size.width, height: min(size.height, limit))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+struct Diamond: Shape {
+    func path(in r: CGRect) -> Path {
+        Path { p in
+            p.move(to: CGPoint(x: r.midX, y: r.minY))
+            p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+            p.addLine(to: CGPoint(x: r.midX, y: r.maxY))
+            p.addLine(to: CGPoint(x: r.minX, y: r.midY))
+            p.closeSubpath()
+        }
+    }
+}
+
+/// Fills or outlines a control without the system's button chrome.
+struct FleetButton: ButtonStyle {
+    enum Look { case solid, outline, plain }
+    var look: Look
+    var ink = Theme.text
+    var ground = Theme.ground
+    var stretch = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(look == .plain ? .fleet(13, 520) : .fleet(14, 600))
+            .multilineTextAlignment(.leading)
+            .foregroundStyle(look == .solid ? ground : ink)
+            .padding(.horizontal, look == .plain ? 0 : 14)
+            .padding(.vertical, look == .plain ? 0 : 8)
+            .frame(maxWidth: stretch ? .infinity : nil, alignment: .leading)
+            .background(look == .solid ? ink : ink.opacity(configuration.isPressed ? 0.14 : 0), in: .rect(cornerRadius: 4))
+            .overlay { if look == .outline { RoundedRectangle(cornerRadius: 4).strokeBorder(ink, lineWidth: 1.2) } }
+            .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.8 : 1)
+            .contentShape(.rect)
+    }
+}
+
+/// Puts views side by side and wraps them onto new lines.
+struct Wrap: Layout {
+    var spacing = 8.0
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let placed = place(subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: placed.map(\.maxX).max() ?? 0, height: placed.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, place(subviews, width: bounds.width)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func place(_ subviews: Subviews, width: Double) -> [CGRect] {
+        var x = 0.0, y = 0.0, row = 0.0
+        return subviews.map { view in
+            var size = view.sizeThatFits(.unspecified)
+            if size.width > width { size = view.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+            if x > 0, x + size.width > width { (x, y, row) = (0, y + row + spacing, 0) }
+            defer { x += size.width + spacing; row = max(row, size.height) }
+            return CGRect(origin: CGPoint(x: x, y: y), size: size)
+        }
+    }
+}
+
+/// The 24-hour clock everywhere, like the dashboard and terminal, so the axis stays unambiguous.
+func clock(_ date: Date) -> String {
+    let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+    return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+}
+
+/// Agents mark up their messages. Only bold is rendered, because a rendered link could hide where it goes.
+@MainActor func message(_ raw: String, size: Double = 14, bold weight: Double = 680, width: Double = 100) -> AttributedString {
+    var out = AttributedString()
+    let parts = clean(raw).components(separatedBy: "**")
+    for (i, part) in parts.enumerated() {
+        let bold = i % 2 == 1 && i < parts.count - 1
+        var run = AttributedString(i % 2 == 1 && !bold ? "**" + part : part)
+        // Archivo is variable, so the system can't find its bold by itself.
+        if bold { run.font = .fleet(size, weight, width: width) }
+        out += run
+    }
+    return out
+}
+
+/// The first line of a longer message, without the mark that makes it a heading or a list.
+@MainActor func preview(_ raw: String) -> AttributedString {
+    let first = raw.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+    return message(String(first.trimmingPrefix(/(#{1,6}|[-*>])\s+/)))
+}
+
+/// A message that can also hold code.
+@MainActor func richText(_ raw: String, size: Double = 14) -> AttributedString {
+    let parts = raw.components(separatedBy: "`")
+    guard parts.count > 2, parts.count % 2 == 1 else { return message(raw, size: size) }
+    return parts.enumerated().reduce(into: AttributedString()) { out, part in
+        if part.offset % 2 == 0 { out += message(part.element, size: size) } else {
+            var code = AttributedString(clean(part.element))
+            code.font = .system(size: size - 1.5, design: .monospaced)
+            out += code
+        }
+    }
+}

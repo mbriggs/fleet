@@ -37,7 +37,7 @@ func (h handlers) apiReadMemory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.MemoryFileResponse{Path: rel, Content: content})
+	writeJSON(w, http.StatusOK, api.MemoryFileResponse{Path: rel, Content: content, Revision: fleet.RevisionOf(content)})
 }
 
 func (h handlers) apiWriteMemory(w http.ResponseWriter, r *http.Request) {
@@ -46,11 +46,11 @@ func (h handlers) apiWriteMemory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := h.d.WriteMemory(r.Context(), callerFromRequest(r), req.Path, req.Content); err != nil {
+	if err := h.d.WriteMemory(r.Context(), callerFromRequest(r), req.Path, req.Content, req.ExpectedRevision); err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]fleet.RelMemoryPath{"path": req.Path})
+	writeJSON(w, http.StatusOK, map[string]any{"path": req.Path, "revision": fleet.RevisionOf(req.Content)})
 }
 
 func (h handlers) apiAppendMemory(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +93,7 @@ func (h handlers) apiListMetrics(w http.ResponseWriter, r *http.Request) {
 		namePtr = &raw
 	}
 	limit := parsePositiveIntQuery(r, "limit", 200, 2000)
-	pts, err := h.d.ListMetrics(r.Context(), callerFromRequest(r), agentID, namePtr, limit)
+	pts, err := h.d.ListMetrics(r.Context(), callerFromRequest(r), agentID, namePtr, limit, parsePositiveIntQuery(r, "per_name", 0, 2000))
 	if err != nil {
 		writeError(w, err)
 		return

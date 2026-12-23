@@ -132,7 +132,7 @@ func (d *Daemon) GetAgentDetail(ctx context.Context, caller fleet.Caller, id fle
 		return AgentDetail{}, err
 	}
 	var calibration *fleet.CalibrationSuggestion
-	if sug, err := fleet.SuggestGuardrails(id, sessions, agent.Meta.Guardrails.AskParkGraceSecs); err == nil {
+	if sug, err := fleet.SuggestGuardrails(id, sessions[:min(len(sessions), calibrationSessions)], agent.Meta.Guardrails.AskParkGraceSecs); err == nil {
 		calibration = &sug
 	}
 	pending := fleet.OneShotPending
@@ -223,6 +223,11 @@ func (d *Daemon) GetConversation(ctx context.Context, caller fleet.Caller, agent
 }
 
 func (d *Daemon) ListSessions(ctx context.Context, caller fleet.Caller, agentID *fleet.AgentID, limit int) ([]fleet.SessionRecord, error) {
+	return d.ListSessionsSince(ctx, caller, agentID, limit, nil)
+}
+
+// ListSessionsSince leaves out checks that found nothing to do before skipsSince, if it's set.
+func (d *Daemon) ListSessionsSince(ctx context.Context, caller fleet.Caller, agentID *fleet.AgentID, limit int, skipsSince *fleet.Timestamp) ([]fleet.SessionRecord, error) {
 	if err := caller.Validate(); err != nil {
 		return nil, err
 	}
@@ -233,6 +238,9 @@ func (d *Daemon) ListSessions(ctx context.Context, caller fleet.Caller, agentID 
 		}
 		a := auth.AgentID
 		effectiveAgent = &a
+	}
+	if skipsSince != nil {
+		return d.db.ListSessionsWithoutOldSkips(ctx, effectiveAgent, limit, *skipsSince)
 	}
 	return d.db.ListSessions(ctx, effectiveAgent, limit)
 }

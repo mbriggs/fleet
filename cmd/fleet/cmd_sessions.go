@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -22,7 +23,7 @@ import (
 func newSessionsCmd(client *ipc.Client) *cobra.Command {
 	var agent string
 	var limit int
-	var asJSON bool
+	var asJSON, noSkips bool
 	cmd := &cobra.Command{
 		Use:     "sessions",
 		Aliases: []string{"runs"},
@@ -32,6 +33,9 @@ func newSessionsCmd(client *ipc.Client) *cobra.Command {
 			u := fmt.Sprintf("/api/sessions?limit=%d", limit)
 			if agent != "" {
 				u += "&agent=" + encQuery(agent)
+			}
+			if noSkips {
+				u += "&skips_since=" + encQuery(time.Now().UTC().Format(time.RFC3339))
 			}
 			var sessions []api.SessionSummaryDTO
 			if err := client.Get(cmdCtx(cmd), u, &sessions); err != nil {
@@ -58,6 +62,7 @@ func newSessionsCmd(client *ipc.Client) *cobra.Command {
 	}
 	bindAgentAndJobFlag(cmd, &agent, "Filter by agent name")
 	cmd.Flags().IntVar(&limit, "limit", 20, "Maximum sessions to list")
+	cmd.Flags().BoolVar(&noSkips, "no-skips", false, "Leave out checks that found nothing to do")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	return cmd
 }

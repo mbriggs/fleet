@@ -216,6 +216,7 @@ export function renderDetailsPanel() {
           <option value="infra-monitor">Infrastructure watch</option>
           <option value="retro">Weekly retro</option>
           <option value="patrol">Fleet patrol (ops)</option>
+          <option value="daily-summary">Daily summary (ops)</option>
         </select>
       </div>
       <div class="field"><label for="rtSchedule">Schedule (optional cron)</label><input id="rtSchedule" class="input mono" type="text" placeholder="0 7 * * *" autocomplete="off" /></div>
@@ -404,7 +405,7 @@ export async function saveDefinitionEditor() {
   if (btn) btn.disabled = true;
   $('defErr').textContent = '';
   try {
-    await postJson(`/api/agents/${enc(state.agentName)}/source`, { content: ed.value }, 'PUT');
+    await postJson(`/api/agents/${enc(state.agentName)}/source`, { content: ed.value, expected_revision: state.defRevision }, 'PUT');
     state.defSaved = ed.value;
     state.defCurrent = ed.value;
     state.defEditing = false;
@@ -422,6 +423,7 @@ export async function openDefinitionEditor() {
     const src = await api(`/api/agents/${enc(state.agentName)}/source`);
     state.defEditing = true;
     state.defSaved = src.content;
+    state.defRevision = src.revision;
     state.defCurrent = src.content;
     state.defPath = src.path;
     if (!window.matchMedia('(max-width: 1100px)').matches) {
@@ -466,7 +468,7 @@ export async function saveRoutineEditor() {
   if (btn) btn.disabled = true;
   $('routineErr').textContent = '';
   try {
-    await postJson(`/api/agents/${enc(state.agentName)}/routines/${enc(rName)}/source`, { content: ed.value }, 'PUT');
+    await postJson(`/api/agents/${enc(state.agentName)}/routines/${enc(rName)}/source`, { content: ed.value, expected_revision: state.routineRevision }, 'PUT');
     state.routineSaved = ed.value;
     state.routineCurrent = ed.value;
     state.routineEditing = null;
@@ -485,6 +487,7 @@ export async function openRoutineEditor(rName) {
     const src = await api(`/api/agents/${enc(state.agentName)}/routines/${enc(rName)}/source`);
     state.routineEditing = rName;
     state.routineSaved = src.content;
+    state.routineRevision = src.revision;
     state.routineCurrent = src.content;
     state.routinePath = src.path;
     if (!window.matchMedia('(max-width: 1100px)').matches) {
@@ -739,6 +742,16 @@ $('btnKbdClose').addEventListener('click', closeKbdModal);
 $('kbdModalScrim').addEventListener('click', (e) => { if (e.target === $('kbdModalScrim')) closeKbdModal(); });
 
 
+// Keeps the revision that an open editor started from.
+async function readMemory(path) {
+  const { content, revision } = await api(`/api/memory/file?path=${enc(path)}`).catch((err) => {
+    if (err.status === 404) return { content: '', revision: '' };
+    throw err;
+  });
+  if (!state.memEditing.has(path)) state.memRevision[path] = revision;
+  return content;
+}
+
 export async function loadMemoryPanel() {
   const a = currentAgent();
   const body = $('panelBody');
@@ -746,7 +759,7 @@ export async function loadMemoryPanel() {
   if (!body.querySelector('.mem-block')) body.innerHTML = '<div class="loading-line"><span class="sem"></span>Loading memory…</div>';
   try {
     const [content, charts, metrics] = await Promise.all([
-      api(`/api/memory/file?path=${enc(a.notes_path)}`).then((r) => r.content).catch(() => ''),
+      readMemory(a.notes_path),
       api('/api/memory/charts').catch(() => []),
       api(`/api/metrics?agent=${enc(a.name)}&limit=200`).catch(() => []),
     ]);
@@ -797,7 +810,8 @@ export function memBlockHtml(path, title, emptyText, { link } = {}) {
 export async function saveMemoryPath(path, reload) {
   try {
     const content = state.memFiles[path] || '';
-    await postJson('/api/memory/file', { path, content }, 'PUT');
+    const saved = await postJson('/api/memory/file', { path, content, expected_revision: state.memRevision[path] }, 'PUT');
+    state.memRevision[path] = saved.revision;
     state.memSaved[path] = content;
     state.memEditing.delete(path);
     showToast(`Saved ${path}`);
@@ -901,7 +915,7 @@ export function renderMemoryIndex() {
 export async function loadMemoryDoc() {
   const path = memState.selected;
   if (!state.memEditing.has(path)) {
-    const content = await api(`/api/memory/file?path=${enc(path)}`).then((r) => r.content).catch(() => '');
+    const content = await readMemory(path);
     state.memSaved[path] = content;
     state.memFiles[path] = content;
   }

@@ -1,7 +1,7 @@
-.PHONY: build fmt fmt-check lint lint-go lint-js lint-sh audit test crap crap-report check install e2e
+.PHONY: mac-app mac-test build fmt fmt-check lint lint-go lint-js lint-sh audit test crap crap-report check install e2e
 
 WORKTREE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))bin/worktree
-SHELL_SCRIPTS := bin/crap bin/dev bin/pr-wait bin/verify bin/worktree.lane .claude/hooks/worktree-bash.sh .claude/hooks/worktree-env.sh .claude/hooks/worktree-sweep.sh
+SHELL_SCRIPTS := bin/crap bin/dev bin/mac-app bin/pr-wait bin/verify bin/worktree.lane .claude/hooks/worktree-bash.sh .claude/hooks/worktree-env.sh .claude/hooks/worktree-sweep.sh
 GO_DIRS := assets cmd internal tools
 FLEET_OUT := target/fleet
 
@@ -58,6 +58,13 @@ check: fmt-check lint audit
 # Dashboard journey tests: real `fleet daemon` per test, driven by Playwright.
 e2e: build
 	cd tests/e2e && npm ci --ignore-scripts --no-audit --no-fund && npx playwright install chromium && FLEET_BIN="$(CURDIR)/$(FLEET_OUT)" npx playwright test
+
+# Native Mac app. Needs Xcode.
+mac-app:
+	./bin/mac-app
+
+mac-test:
+	swift test --package-path apps
 
 install:
 	@"$(WORKTREE)" guard --deny "make install"
