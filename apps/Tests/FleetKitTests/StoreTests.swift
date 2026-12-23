@@ -903,6 +903,17 @@ struct RuleTests {
         #expect(Block.paragraphs("Short. Stays.") == ["Short. Stays."])
     }
 
+    /// Coloring must never change a command you might copy.
+    @Test func coloringCodeKeepsEveryCharacter() {
+        let codes = ["dir=$(mktemp -d \"/tmp/a b\"); echo \"${dir}\" # it's done", "if x != 'don\\'t' { run(3.5) } // http://a", "it's `open", "$", ""]
+        for code in codes { for language in ["sh", "go", "", "diff", "json"] { #expect(Token.parse(code, language: language).map(\.text).joined() == code) } }
+        let shell = Token.parse(codes[0], language: "sh")
+        #expect(shell.contains(Token(kind: .string, text: "\"/tmp/a b\"")) && shell.last == Token(kind: .comment, text: "# it's done"))
+        #expect(Block.parse("```sh title\nls\n```") == [.code("ls", language: "sh")])
+        #expect(Block.parse("---\nname: a\ndescription: b: c\n---\nText") == [.fields([["name", "a"], ["description", "b: c"]]), .text("Text")])
+        #expect(Block.parse("---\nText\n---") == [.rule, .text("Text"), .rule])
+    }
+
     @Test func notesReadTablesAndQuotes() {
         #expect(Block.parse("| Step | Time |\n|---|--:|\n| a \\| b | `x|y` |\n\n> one\n> two\n\n---\n| lone") == [
             .table([["Step", "Time"], ["a | b", "`x|y`"]]), .quote("one two"), .rule, .table([["lone"]]),

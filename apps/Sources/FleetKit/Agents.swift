@@ -89,26 +89,34 @@ public func describe(schedule: String) -> String {
 public enum Block: Equatable, Sendable {
     case heading(Int, String)
     case item(depth: Int, mark: String, String)
-    case code(String)
+    case code(String, language: String = "")
     case chart(Chart)
     case text(String)
     case quote(String)
     case table([[String]])
+    /// What a file says about itself before it starts.
+    case fields([[String]])
     case rule
 
     public static func parse(_ raw: String) -> [Block] {
-        var out: [Block] = [], paragraph: [String] = [], code: [String]?, metric: String?, isApart = true
+        var out: [Block] = [], paragraph: [String] = [], code: [String]?, metric: String?, language = "", isApart = true
         func flush() {
             if !paragraph.isEmpty { out.append(.text(paragraph.joined(separator: " "))) }
             paragraph = []
         }
-        for line in raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+        var lines = raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        if lines[0] == "---", let end = lines.dropFirst().firstIndex(of: "---") {
+            let found = lines[1..<end].map { $0.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) } }
+            // Anything more than names and values stays as written.
+            if !found.isEmpty, zip(found, lines[1..<end]).allSatisfy({ $0.count == 2 && $1.first?.isWhitespace == false }) { out.append(.fields(found)); lines.removeSubrange(0...end) }
+        }
+        for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") {
                 if let lines = code {
-                    out.append(metric.flatMap { Chart(header: $0, lines: lines) }.map(Block.chart) ?? .code(lines.joined(separator: "\n")))
+                    out.append(metric.flatMap { Chart(header: $0, lines: lines) }.map(Block.chart) ?? .code(lines.joined(separator: "\n"), language: metric == nil ? language : ""))
                     code = nil
-                } else { flush(); code = []; metric = trimmed.firstMatch(of: /^```metric(?:\s+(.*))?$/).map { String($0.1 ?? "") } }
+                } else { flush(); code = []; language = String(trimmed.drop { $0 == "`" }.prefix { $0.isLetter || $0.isNumber || $0 == "+" }); metric = trimmed.firstMatch(of: /^```metric(?:\s+(.*))?$/).map { String($0.1 ?? "") } }
                 continue
             }
             if code != nil { code?.append(line); continue }
@@ -143,7 +151,7 @@ public enum Block: Equatable, Sendable {
             }
         }
         flush()
-        if let code { out.append(.code(code.joined(separator: "\n"))) }
+        if let code { out.append(.code(code.joined(separator: "\n"), language: language)) }
         return out
     }
 

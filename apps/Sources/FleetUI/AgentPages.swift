@@ -136,12 +136,8 @@ struct RoutineList: View {
             }
             RoutineSettings(store: store, state: state, routine: routine.name, agent: agent) {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Instructions").font(.fleet(13, 640)).accessibilityAddTraits(.isHeader)
-                        Spacer(minLength: 0)
-                        WriteButton(store: store, state: state, file: file, hasKey: true)
-                    }
-                    Instructions(store: store, state: state, file: file)
+                    Text("Instructions").font(.fleet(13, 640)).accessibilityAddTraits(.isHeader)
+                    FileFrame(name: routine.name + ".md") { WriteButton(store: store, state: state, file: file, hasKey: true) } content: { Instructions(store: store, state: state, file: file) }
                 }
             }
         }
@@ -222,7 +218,7 @@ struct MemoryView: View {
         HStack(alignment: .firstTextBaseline, spacing: 18) {
             Text(verbatim: summary(text)).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
-            EditButton(store: store, state: state, file: edited)
+            if text.allSatisfy(\.isWhitespace) { EditButton(store: store, state: state, file: edited) }
         }
         .font(.fleet(12.5)).foregroundStyle(Theme.muted)
         if let notice = store.problems[Store.key(edited)] { NoticeRow(notice: notice) }
@@ -231,13 +227,14 @@ struct MemoryView: View {
             Text(file.path == MemoryFile.notes(of: agent) ? "What \(agent) saves here, it reads at the start of every session. You can write the first note yourself."
                 : file.path == "MEMORY.md" ? "Every agent reads this at the start of a session." : "Agents can add to this as they work.").font(.fleet(14)).foregroundStyle(Theme.muted)
         } else {
-            Notes(text: text)
+            FileFrame(name: file.path) { EditButton(store: store, state: state, file: edited) } content: { Notes(text: text) }
         }
     }
 
     private func summary(_ text: String) -> String {
         let changed = file.updatedAt.map { "updated \(age($0, now: now)) ago" }
-        return [cleanLine(file.path), file.bytes > 0 ? file.bytes.formatted(.byteCount(style: .file)) : nil, changed].compactMap { $0 }.joined(separator: ", ")
+        // The frame below has the name.
+        return [text.allSatisfy(\.isWhitespace) ? cleanLine(file.path) : nil, file.bytes > 0 ? file.bytes.formatted(.byteCount(style: .file)) : nil, changed].compactMap { $0 }.joined(separator: ", ")
     }
 
     @ViewBuilder private var files: some View {
@@ -377,122 +374,4 @@ struct ChartView: View {
     }
 
     private func figure(_ value: Double) -> String { chart.figure(value) }
-}
-
-/// Anything longer than a line that an agent wrote or reads.
-struct Notes: View {
-    /// About 80 letters, past which it's hard to find the next line.
-    static let measure = 600.0
-    var text: String
-    /// Long files build only what's on screen. Posts are short, and a list needs their exact height.
-    var lazy = true
-    var ink = Theme.text
-    var size = 14.5
-    /// Sets off how a long message opens, which is usually its point.
-    var leads = false
-    var links = Theme.working
-
-    var body: some View {
-        var parts = Block.parse(text)
-        let opens = leads && text.count > 360 && { if case .text(let first)? = parts.first { opening(&parts, first) } else { false } }()
-        let blocks = Array(parts.flatMap(broken).enumerated())
-        Group {
-            if lazy { LazyVStack(alignment: .leading, spacing: 0) { rows(blocks, opens) } } else { VStack(alignment: .leading, spacing: 0) { rows(blocks, opens) } }
-        }
-        .font(.fleet(size)).foregroundStyle(ink).textSelection(.enabled)
-    }
-
-    /// Puts the first sentence on its own, unless it's too long to stand out.
-    private func opening(_ parts: inout [Block], _ first: String) -> Bool {
-        let sentences = Block.sentences(first)
-        guard let lead = sentences.first, lead.count <= 220 else { return false }
-        if sentences.count > 1 { parts.replaceSubrange(0..<1, with: [.text(lead), .text(sentences.dropFirst().joined(separator: " "))]) }
-        return parts.count > 1
-    }
-
-    private func broken(_ block: Block) -> [Block] {
-        switch block {
-        case .text(let text): Block.paragraphs(text).map(Block.text)
-        case .quote(let text): Block.paragraphs(text).map(Block.quote)
-        default: [block]
-        }
-    }
-
-    private func rows(_ blocks: [(offset: Int, element: Block)], _ opens: Bool) -> some View {
-        ForEach(blocks, id: \.offset) { at, block in
-            row(block, isLead: opens && at == 0).padding(.top, at == 0 ? 0 : gap(blocks[at - 1].element, block)).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    /// Lines of one list sit close, and a heading sits closer to what it's over than to what came before.
-    private func gap(_ above: Block, _ below: Block) -> Double {
-        switch (above, below) {
-        case (_, .heading(let level, _)): level < 3 ? 24 : 18
-        case (.heading, _): 7
-        case (.item, .item(let depth, _, _)): depth > 0 ? 5 : 8
-        case (.quote, .quote): 6
-        case (.text, .item): 8
-        case (.rule, _), (_, .rule): 16
-        case (.table, _), (_, .table), (.code, _), (_, .code), (.chart, _), (_, .chart): 14
-        default: 11
-        }
-    }
-
-    private func words(_ raw: String) -> some View { Text(message(raw, size: size, links: links)).lineSpacing(size * 0.32) }
-
-    @ViewBuilder private func row(_ block: Block, isLead: Bool) -> some View {
-        switch block {
-        case .heading(let level, let text):
-            let size = level == 1 ? size + 4.5 : level == 2 ? size + 2 : size
-            Text(message(text, size: size, bold: 660, links: links)).font(.fleet(size, 660, width: level == 1 ? 94 : 100)).frame(maxWidth: Self.measure, alignment: .leading).accessibilityAddTraits(.isHeader)
-        case .item(let depth, let mark, let text):
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Text(verbatim: mark).monospacedDigit().foregroundStyle(ink.opacity(0.6)).frame(minWidth: 12, alignment: .trailing)
-                words(text)
-            }
-            .padding(.leading, Double(depth) * 21).frame(maxWidth: Self.measure, alignment: .leading)
-        case .code(let text):
-            Text(verbatim: clean(text)).font(.system(size: size - 2, design: .monospaced)).lineSpacing(4)
-                .padding(12).padding(.trailing, 44).frame(maxWidth: Self.measure, alignment: .leading).background(Theme.muted.opacity(0.09), in: .rect(cornerRadius: 6))
-                .overlay(alignment: .topTrailing) {
-                    Button("Copy") { copyText(text) }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).padding(.top, 10).padding(.trailing, 12).accessibilityLabel("Copy code")
-                }
-        case .chart(let chart): ChartView(chart: chart).frame(maxWidth: Self.measure, alignment: .leading)
-        case .table(let rows): TableView(rows: rows, size: size - 1, links: links)
-        case .quote(let text):
-            words(text).foregroundStyle(ink.opacity(0.75)).padding(.leading, 14).overlay(alignment: .leading) { Theme.rule.frame(width: 1) }.frame(maxWidth: Self.measure, alignment: .leading)
-        case .rule: Theme.rule.opacity(0.7).frame(maxWidth: Self.measure).frame(height: 1)
-        case .text(let text): words(text).font(.fleet(size, isLead ? 570 : 400)).frame(maxWidth: Self.measure, alignment: .leading)
-        }
-    }
-}
-
-/// The names of the columns on top, then a line between rows. Numbers line up on the right.
-private struct TableView: View {
-    var rows: [[String]]
-    var size: Double
-    var links: Color
-
-    var body: some View {
-        let count = rows.map(\.count).max() ?? 0, right = (0..<count).map(isNumbers)
-        Grid(alignment: .topLeading, horizontalSpacing: 20, verticalSpacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { at, row in
-                if at > 0 { Theme.rule.opacity(at == 1 ? 1 : 0.6).frame(height: 1).gridCellUnsizedAxes(.horizontal) }
-                GridRow {
-                    ForEach(0..<count, id: \.self) { column in
-                        let text = column < row.count ? row[column] : ""
-                        Text(message(text, size: size, links: links)).font(.fleet(size, at == 0 ? 600 : 400)).monospacedDigit().foregroundStyle(at == 0 ? Theme.muted : Theme.text)
-                            .lineSpacing(3).multilineTextAlignment(right[column] ? .trailing : .leading).fixedSize(horizontal: false, vertical: true)
-                            .gridColumnAlignment(right[column] ? .trailing : .leading).padding(.vertical, 7)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: 760, alignment: .leading)
-    }
-
-    private func isNumbers(_ column: Int) -> Bool {
-        let cells = rows.dropFirst().compactMap { column < $0.count ? $0[column] : nil }.filter { !$0.isEmpty }
-        return !cells.isEmpty && cells.allSatisfy { $0.count < 14 && $0.contains(where: \.isNumber) && $0.allSatisfy { !$0.isLetter || "msMGKBhk".contains($0) } && !$0.contains("#") }
-    }
 }
