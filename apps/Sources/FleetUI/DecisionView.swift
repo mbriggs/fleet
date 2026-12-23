@@ -161,7 +161,7 @@ struct Composer: View {
         .background(onPaper ? .white : Theme.raised, in: .rect(cornerRadius: 4))
         .overlay {
             RoundedRectangle(cornerRadius: 4)
-                .strokeBorder(focused ? (onPaper ? Theme.ink : Theme.text) : (onPaper ? Color(hex: 0xC9C8BE) : Theme.rule), lineWidth: focused ? 1.6 : 1)
+                .strokeBorder(focused ? (onPaper ? Theme.ink : Theme.accent) : (onPaper ? Color(hex: 0xC9C8BE) : Theme.rule), lineWidth: focused ? 1.6 : 1)
         }
         .frame(maxWidth: 760)
         .onChange(of: focus.wrappedValue, initial: true) { _, wanted in

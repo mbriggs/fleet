@@ -40,7 +40,7 @@ struct UpdateList: View {
             .buttonStyle(RowStyle()).accessibilityValue(isOpen ? "Open" : "")
             if isOpen {
                 VStack(alignment: .leading, spacing: 10) {
-                    Notes(text: update.body, lazy: false, leads: true).fixedSize(horizontal: false, vertical: true)
+                    Notes(text: update.body, lazy: false).fixedSize(horizontal: false, vertical: true)
                     if let why = update.undelivered { NoticeRow(notice: Notice(text: why.isEmpty ? "It couldn’t be delivered." : "It couldn’t be delivered: " + why, bad: true)) }
                     if let run = update.sessionId, !run.isEmpty {
                         Button("Open run") { Task { do { state.open(try await store.session(run), from: store) } catch { store.report((error as? FleetError)?.text ?? "Couldn’t open the run.", "update:" + update.id) } } }

@@ -18,11 +18,23 @@ public enum Theme {
     public static let band = Color(light: 0xF1F0EB, dark: 0x252620)
     public static let ground = Color(light: 0xFFFFFF, dark: 0x1E1F1B)
     public static let raised = Color(light: 0xFFFFFF, dark: 0x292A24)
-    public static let selected = Color(light: 0xEAE9E4, dark: 0x2D2E28)
+    public static let selected = Color(light: 0xDFEAFE, dark: 0x2D2E28)
     public static let field = Color(light: 0xEEEDE8, dark: 0x282923)
     public static let text = Color(light: 0x181915, dark: 0xF6F5EF)
     public static let muted = Color(light: 0x5A5B53, dark: 0xB3B2A8)
     public static let rule = Color(light: 0xD9D8D1, dark: 0x3B3C35)
+    /// What's on, and what a button does. Blue by day, and the text's own color at night.
+    public static let accent = Color(light: 0x1B5CE0, dark: 0xF6F5EF)
+
+    // Around what agents write, in the cool greys that go with blue.
+    public static let line = Color(light: 0xD1D9E0, dark: 0x3B3C35)
+    public static let tint = Color(light: 0xF6F8FA, dark: 0x272822)
+    public static let chip = Color(light: 0xEBEEF1, dark: 0x34352E)
+    public static let codeKeyword = Color(light: 0xCF222E, dark: 0xFF7B72)
+    public static let codeString = Color(light: 0x0A3069, dark: 0xA5D6FF)
+    public static let codeValue = Color(light: 0x0550AE, dark: 0x79C0FF)
+    public static let codeCall = Color(light: 0x8250DF, dark: 0xD2A8FF)
+
     /// A run that finished.
     public static let done = Color(light: 0x6A5CC2, dark: 0x7C93F5)
     /// What you've changed and not saved. The same orange as now, in a shade that can be read.
@@ -50,12 +62,12 @@ public enum Theme {
     public static let spendMuted = Color(hex: 0xCBC6EA)
     public static let spendBar = Color(hex: 0xB4A9F2)
 
-    // The masthead is dark in both appearances: blue by day, and nearly black at night.
-    public static let bar = Color(light: 0x1E3B6E, dark: 0x181915)
-    public static let barMuted = Color(light: 0xBFCDE8, dark: 0xB3B2A8)
-    public static let barWorking = Color(light: 0x8FB0FF, dark: 0x7FD8FF)
-    public static let barOps = Color(hex: 0x5FD3A6)
-    public static let barFailed = Color(hex: 0xFF8A75)
+    // The masthead is dark in both appearances: bright blue by day, and nearly black at night.
+    public static let bar = Color(light: 0x1B5CE0, dark: 0x181915)
+    public static let barMuted = Color(light: 0xD6E3FF, dark: 0xB3B2A8)
+    public static let barWorking = Color(light: 0xB9F0FF, dark: 0x7FD8FF)
+    public static let barOps = Color(light: 0x8DF0C6, dark: 0x5FD3A6)
+    public static let barFailed = Color(light: 0xFFC2B5, dark: 0xFF8A75)
 }
 
 extension Color {
@@ -188,7 +200,8 @@ struct FleetButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let ink = look == .solid && ink == Theme.text ? Theme.accent : ink
+        return configuration.label
             .font(look == .plain ? .fleet(13, 520) : .fleet(14, 600))
             .multilineTextAlignment(.leading)
             .foregroundStyle(look == .solid ? ground : ink)
@@ -237,20 +250,24 @@ func clock(_ date: Date) -> String {
 
 /// What an agent wrote on one line: bold, code and links. Without a color for links they're plain words, as in a
 /// button, which already leads somewhere.
-@MainActor func message(_ raw: String, size: Double = 14, bold weight: Double = 680, width: Double = 100, links: Color? = Theme.working) -> AttributedString {
-    Phrase.parse(raw).reduce(into: AttributedString()) { out, phrase in
+@MainActor func message(_ raw: String, size: Double = 14, bold weight: Double = 680, width: Double = 100, links: Color? = Theme.working, isProse: Bool = false) -> AttributedString {
+    message(Phrase.parse(raw), size: size, bold: weight, width: width, links: links, isProse: isProse)
+}
+
+@MainActor func message(_ phrases: [Phrase], size: Double, bold weight: Double = 680, width: Double = 100, links: Color?, isProse: Bool) -> AttributedString {
+    phrases.reduce(into: AttributedString()) { out, phrase in
         var run = AttributedString(phrase.text)
         if phrase.isCode {
-            run.font = .system(size: size - 1.5, weight: phrase.isBold ? .semibold : .regular, design: .monospaced)
-            run.backgroundColor = Theme.muted.opacity(0.13)
+            run.font = .system(size: isProse ? size * 0.85 : size - 1.5, weight: phrase.isBold ? .semibold : .regular, design: .monospaced)
+            if !isProse { run.backgroundColor = Theme.muted.opacity(0.13) }
         } else if phrase.isBold {
             // Archivo is variable, so the system can't find its bold by itself.
-            run.font = .fleet(size, weight, width: width)
+            run.font = isProse ? .system(size: size, weight: .semibold) : .fleet(size, weight, width: width)
         }
         if let links, let link = phrase.link {
             run.link = link
             run.foregroundColor = links
-            if links != Theme.working { run.underlineStyle = .single }
+            if isProse || links != Theme.working { run.underlineStyle = .single }
         }
         out += run
     }

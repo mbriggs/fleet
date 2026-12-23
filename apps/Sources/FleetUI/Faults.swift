@@ -9,7 +9,7 @@ struct FaultBanner: View {
     var body: some View {
         let missed = state.missed(store)
         let words = missed.count == 1 ? ["\(missed[0].agentId.map { "A message from " + $0 } ?? "A message") didn’t reach you: \(cleanLine(missed[0].body).replacingOccurrences(of: "**", with: ""))"] : missed.isEmpty ? [] : ["\(missed.count) messages didn’t reach you"]
-        Button { state.overlay = .faults } label: { Banner(text: (store.snapshot.faults.map(\.text) + words).joined(separator: ". "), leads: true) }
+        Button { state.overlay = .faults } label: { Banner(text: (store.snapshot.faults.map(\.text) + words).joined(separator: ". ")) }
             .buttonStyle(.plain).tip(.faults, "What went wrong").accessibilityHint("Shows what went wrong")
     }
 }
@@ -70,7 +70,7 @@ struct FaultPanel: View {
                 if let agent = update.agentId { Glyph(agent, size: 14, color: Theme.text); Text(verbatim: agent).font(.fleet(13.5, 640)) }
                 Text([dayName(update.createdAt), clock(update.createdAt)].filter { !$0.isEmpty }.joined(separator: " ")).font(.fleet(12.5)).foregroundStyle(Theme.muted)
             }
-            Notes(text: update.body, lazy: false, leads: true).fixedSize(horizontal: false, vertical: true)
+            Notes(text: update.body, lazy: false).fixedSize(horizontal: false, vertical: true)
             if let why = update.undelivered, !why.isEmpty { Text(verbatim: "Why: " + why).font(.fleet(13)).foregroundStyle(Theme.failed).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if let run = update.sessionId, !run.isEmpty {
                 Button("Open run") {

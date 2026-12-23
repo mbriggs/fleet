@@ -46,7 +46,7 @@ struct RunTrace: View {
                     Text(by ?? run.agentId).font(.fleet(13.5, 640))
                     Text(clock(at)).font(.fleet(12)).foregroundStyle(Theme.muted)
                 }
-                Notes(text: text, lazy: false, leads: true).fixedSize(horizontal: false, vertical: true)
+                Notes(text: text, lazy: false).fixedSize(horizontal: false, vertical: true)
             }
         case .tools(let id, let tools):
             let isOpen = open.contains(id) != state.showsSteps

@@ -171,8 +171,8 @@ struct DefinitionView: View {
 
     private var instructions: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle("Instructions") { WriteButton(store: store, state: state, file: .agent(agent), hasKey: state.routine == nil) }
-            Instructions(store: store, state: state, file: .agent(agent))
+            SectionTitle("Instructions")
+            FileFrame(name: "agent.md") { WriteButton(store: store, state: state, file: .agent(agent), hasKey: state.routine == nil) } content: { Instructions(store: store, state: state, file: .agent(agent)) }
         }
     }
 

@@ -338,7 +338,7 @@ private struct ReviewRow: View {
     private func words(_ asks: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if hasTitle { Text(thread.opsVerdict ?? thread.opsNote ?? "").font(.fleet(asks ? 15 : 13.5, 640)).padding(.bottom, -5) }
-            Notes(text: thread.review?.reason ?? "", lazy: false, size: asks ? 14.5 : 13.5)
+            Notes(text: thread.review?.reason ?? "", lazy: false, size: asks ? 15 : 13.5)
             if let evidence = thread.review?.evidence, !evidence.isEmpty { aside("What it’s based on", evidence) }
             if let revisit = thread.review?.revisit, !revisit.isEmpty { aside("Looks again when", revisit) }
             if let review = thread.review, store.pending[Item.thread(thread).id] == nil, !store.selectionGone {
@@ -372,7 +372,7 @@ private struct OriginRow: View {
                 Text([dayName(origin.createdAt), clock(origin.createdAt)].filter { !$0.isEmpty }.joined(separator: ", ")).font(.fleet(12)).foregroundStyle(Theme.muted)
             }
             if showsAll || !isLong { Notes(text: origin.prompt, lazy: false).fixedSize(horizontal: false, vertical: true) } else {
-                Text(message(cleanLine(origin.prompt), size: 14.5, links: nil)).font(.fleet(14.5)).lineSpacing(4.6).lineLimit(3).frame(maxWidth: Notes.measure, alignment: .leading)
+                Text(message(cleanLine(origin.prompt), size: 15, links: nil, isProse: true)).font(.system(size: 15)).lineSpacing(4.5).lineLimit(3).frame(maxWidth: Notes.measure, alignment: .leading)
             }
             HStack(spacing: 16) {
                 if isLong { Button(showsAll ? "Show less" : "Show the whole prompt") { showsAll.toggle() } }
@@ -426,7 +426,7 @@ private struct PostRow: View {
                 }
                 if post.kind == "system" {
                     Notes(text: post.body, lazy: false, ink: Theme.muted, size: 13.5)
-                } else { Notes(text: post.body, lazy: false, leads: !isYours) }
+                } else { Notes(text: post.body, lazy: false) }
             }
         }
         .padding(isYours ? 12 : 0).frame(maxWidth: isYours ? .infinity : nil, alignment: .leading).background(isYours ? Theme.field.opacity(0.7) : .clear, in: .rect(cornerRadius: 6))
@@ -592,13 +592,13 @@ struct RunView: View {
     @ViewBuilder private var outcome: some View {
         if let trouble = run.trouble {
             VStack(alignment: .leading, spacing: 6) {
-                Notes(text: trouble, lazy: false, size: 15.5, leads: true)
+                Notes(text: trouble, lazy: false, size: 16)
                 if run.canRetry { Text("Retry picks up from where it stopped.").font(.fleet(13.5)).foregroundStyle(Theme.muted) }
             }
             .fixedSize(horizontal: false, vertical: true).padding(.vertical, 14).padding(.horizontal, 16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(run.wasCutShort ? Theme.selected : Theme.failed.opacity(0.13), in: .rect(cornerRadius: 6))
+            .background(run.wasCutShort ? Theme.field : Theme.failed.opacity(0.13), in: .rect(cornerRadius: 6))
         }
-        if let summary = run.summary, !summary.isEmpty { Notes(text: summary, lazy: false, size: 15.5, leads: true) }
+        if let summary = run.summary, !summary.isEmpty { Notes(text: summary, lazy: false, size: 16) }
         // The agent's own verdict, unless the summary already says it.
         if let detail = run.outcomeDetail, !detail.isEmpty, detail != run.summary {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
