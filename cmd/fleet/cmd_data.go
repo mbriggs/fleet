@@ -272,11 +272,11 @@ func newMemoryWriteCmd(client *ipc.Client) *cobra.Command {
 			default:
 				return errors.New("pass --stdin or --file <path> to write a memory file")
 			}
-			var resp map[string]fleet.RelMemoryPath
+			var discard json.RawMessage
 			if err := client.Put(cmdCtx(cmd), "/api/memory/file", api.WriteMemoryRequest{
 				Path:    rel,
 				Content: content,
-			}, &resp); err != nil {
+			}, &discard); err != nil {
 				return err
 			}
 			fmt.Printf("Wrote %s\n", rel)

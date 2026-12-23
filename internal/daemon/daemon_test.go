@@ -260,7 +260,7 @@ func TestDaemonScriptApprovalAndAskParkAutoResume(t *testing.T) {
 		"echo 'FLEET_APPROVAL_REQUEST={\"request_id\":\"req-9\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"echo safe\"}}'\n" +
 		"read resp\n" +
 		"echo \"FLEET_SUMMARY=got:$resp\"\n"
-	if _, err := d.UpdateAgentSource(op, "approver", md); err != nil {
+	if _, err := d.UpdateAgentSource(op, "approver", md, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -316,7 +316,7 @@ func TestDaemonScriptApprovalAndAskParkAutoResume(t *testing.T) {
 		"  sleep 0.25\n" +
 		"  echo \"FLEET_SUMMARY=parked-first\"\n" +
 		"fi\n"
-	if _, err := d.UpdateAgentSource(op, "parker", parkMD); err != nil {
+	if _, err := d.UpdateAgentSource(op, "parker", parkMD, nil); err != nil {
 		t.Fatal(err)
 	}
 	pSess, err := d.TriggerAgent(ctx, op, "parker", fleet.TriggerManual, nil)
@@ -366,7 +366,7 @@ func TestDaemonConcurrentSessionCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	md := "---\nname: sleeper\ndescription: cap test\nharness: script\nworkspace: readonly\ndelivery: report\noverlap: allow\n---\nsleep 5\n"
-	if _, err := d.UpdateAgentSource(op, "sleeper", md); err != nil {
+	if _, err := d.UpdateAgentSource(op, "sleeper", md, nil); err != nil {
 		t.Fatal(err)
 	}
 

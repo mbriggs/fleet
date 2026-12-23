@@ -67,6 +67,15 @@ func (d *Daemon) runSchedulerIteration(bootTime time.Time, lastWatchdog, lastPru
 	}
 }
 
+// deliverDueAt sends what's waiting to go out. One failing doesn't hold back the other.
+func (d *Daemon) deliverDueAt(ctx context.Context, now time.Time) error {
+	err := errors.Join(d.FlushOutboxAt(ctx, now), d.DeliverSummaryAt(ctx, now))
+	if err != nil {
+		slog.Warn("outbound delivery failed", "error", err)
+	}
+	return err
+}
+
 func (d *Daemon) tickOnce(ctx context.Context, bootTime, now time.Time) error {
 	var firstErr error
 	recordErr := func(err error) {
@@ -75,10 +84,7 @@ func (d *Daemon) tickOnce(ctx context.Context, bootTime, now time.Time) error {
 		}
 	}
 
-	if err := d.FlushOutboxAt(ctx, now); err != nil {
-		slog.Warn("outbox flush failed", "error", err)
-		recordErr(err)
-	}
+	recordErr(d.deliverDueAt(ctx, now))
 	d.drainOrphanedPendingMessages(ctx)
 
 	if err := d.fireDueOneShots(ctx, now); err != nil {

@@ -67,6 +67,14 @@ func (h handlers) apiGetAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	skipsSince, err := parseSkipsSince(r)
+	if err == nil && skipsSince != nil {
+		detail.Sessions, err = h.d.ListSessionsSince(r.Context(), callerFromRequest(r), &id, len(detail.Sessions), skipsSince)
+	}
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	sessions := make([]api.SessionSummaryDTO, len(detail.Sessions))
 	for i, s := range detail.Sessions {
 		sessions[i] = api.ToSessionSummaryDTO(s)
@@ -307,7 +315,7 @@ func (h handlers) apiGetAgentSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.AgentSourceResponse{Path: p, Content: content})
+	writeJSON(w, http.StatusOK, api.ToAgentSource(p, content))
 }
 
 func (h handlers) apiPutAgentSource(w http.ResponseWriter, r *http.Request) {
@@ -321,12 +329,31 @@ func (h handlers) apiPutAgentSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	updated, err := h.d.UpdateAgentSource(callerFromRequest(r), id, req.Content)
+	updated, err := h.d.UpdateAgentSource(callerFromRequest(r), id, req.Content, req.ExpectedRevision)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]fleet.AgentID{"name": updated.Meta.Name})
+	writeJSON(w, http.StatusOK, map[string]any{"name": updated.Meta.Name, "revision": fleet.RevisionOf(req.Content)})
+}
+
+func (h handlers) apiPatchAgent(w http.ResponseWriter, r *http.Request) {
+	id, err := fleet.ParseAgentID(r.PathValue("name"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var edit fleet.DefinitionEdit
+	if err := decodeJSON(r, &edit); err != nil {
+		writeError(w, err)
+		return
+	}
+	p, content, err := h.d.EditAgent(callerFromRequest(r), id, edit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.ToAgentSource(p, content))
 }
 
 func (h handlers) apiListRoutines(w http.ResponseWriter, r *http.Request) {
@@ -422,7 +449,7 @@ func (h handlers) apiGetRoutineSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.RoutineSourceResponse{Path: p, Content: content})
+	writeJSON(w, http.StatusOK, api.ToRoutineSource(p, content))
 }
 
 func (h handlers) apiPutRoutineSource(w http.ResponseWriter, r *http.Request) {
@@ -441,12 +468,36 @@ func (h handlers) apiPutRoutineSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	updated, err := h.d.UpdateRoutineSource(callerFromRequest(r), agentID, routineID, req.Content)
+	updated, err := h.d.UpdateRoutineSource(callerFromRequest(r), agentID, routineID, req.Content, req.ExpectedRevision)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agent_id": agentID, "name": updated.Meta.Name})
+	writeJSON(w, http.StatusOK, map[string]any{"agent_id": agentID, "name": updated.Meta.Name, "revision": fleet.RevisionOf(req.Content)})
+}
+
+func (h handlers) apiPatchRoutine(w http.ResponseWriter, r *http.Request) {
+	agentID, err := fleet.ParseAgentID(r.PathValue("name"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	routineID, err := fleet.ParseRoutineID(r.PathValue("routine"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var edit fleet.DefinitionEdit
+	if err := decodeJSON(r, &edit); err != nil {
+		writeError(w, err)
+		return
+	}
+	p, content, err := h.d.EditRoutine(callerFromRequest(r), agentID, routineID, edit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.ToRoutineSource(p, content))
 }
 
 func (h handlers) apiTriggerRoutine(w http.ResponseWriter, r *http.Request) {

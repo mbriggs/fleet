@@ -61,6 +61,12 @@ func (d *Database) RecordMetric(
 }
 
 func (d *Database) ListMetrics(ctx context.Context, agentID *fleet.AgentID, metricName *string, limit int) ([]fleet.MetricPoint, error) {
+	return d.ListLatestMetrics(ctx, agentID, metricName, limit, 0)
+}
+
+// ListLatestMetrics returns at most perName points of each measurement, or any number if it's 0, so one
+// that's recorded often can't crowd out the others.
+func (d *Database) ListLatestMetrics(ctx context.Context, agentID *fleet.AgentID, metricName *string, limit, perName int) ([]fleet.MetricPoint, error) {
 	lim := clampLimit(limit, 200, 2000)
 	var aidArg, nameArg any
 	if agentID != nil {
@@ -71,11 +77,15 @@ func (d *Database) ListMetrics(ctx context.Context, agentID *fleet.AgentID, metr
 	}
 	rows, err := d.db.QueryContext(ctx, `
 		SELECT id, agent_id, session_id, name, value, unit, tags_json, recorded_at
-		FROM metrics
-		WHERE (? IS NULL OR agent_id = ?) AND (? IS NULL OR name = ?)
+		FROM (
+			SELECT *, ROW_NUMBER() OVER (PARTITION BY agent_id, name ORDER BY recorded_at DESC, rowid DESC) AS nth
+			FROM metrics
+			WHERE (? IS NULL OR agent_id = ?) AND (? IS NULL OR name = ?)
+		)
+		WHERE ? = 0 OR nth <= ?
 		ORDER BY recorded_at DESC
 		LIMIT ?
-	`, aidArg, aidArg, nameArg, nameArg, lim)
+	`, aidArg, aidArg, nameArg, nameArg, perName, perName, lim)
 	if err != nil {
 		return nil, sqlErr(err)
 	}

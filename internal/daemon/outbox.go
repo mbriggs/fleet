@@ -54,9 +54,16 @@ func (d *Daemon) sendNotificationInternal(
 	source fleet.NotificationSource,
 	body string,
 ) (fleet.NotificationID, error) {
-	id := fleet.NewNotificationID()
-	now := time.Now().UTC()
-	initStatus, nextAt := d.initialOutboxState(now)
+	notif, err := d.db.CreateNotification(ctx, d.newNotification(sessionID, agentID, source, body))
+	if err != nil {
+		return "", err
+	}
+	d.announceNotification(ctx, notif)
+	return notif.ID, nil
+}
+
+func (d *Daemon) newNotification(sessionID *fleet.SessionID, agentID *fleet.AgentID, source fleet.NotificationSource, body string) store.NewNotification {
+	initStatus, nextAt := d.initialOutboxState(time.Now().UTC())
 	var initErr *string
 	if initStatus == fleet.DeliveryFailed {
 		msg := telegramUnavailMessage
@@ -65,8 +72,8 @@ func (d *Daemon) sendNotificationInternal(
 		d.ReportTelegramDeliveryFailure(msg)
 	}
 
-	notif, err := d.db.CreateNotification(ctx, store.NewNotification{
-		ID:             id,
+	return store.NewNotification{
+		ID:             fleet.NewNotificationID(),
 		SessionID:      sessionID,
 		AgentID:        agentID,
 		Source:         source,
@@ -74,26 +81,25 @@ func (d *Daemon) sendNotificationInternal(
 		NextDeliveryAt: nextAt,
 		DeliveryError:  initErr,
 		Body:           body,
-	})
-	if err != nil {
-		return "", err
 	}
+}
 
+// announceNotification sends a saved notification wherever it can go now. The outbox retries what fails.
+func (d *Daemon) announceNotification(ctx context.Context, notif fleet.NotificationRecord) {
 	if d.channel() != nil {
-		notif = d.attemptNotificationDelivery(ctx, notif, now)
+		notif = d.attemptNotificationDelivery(ctx, notif, time.Now().UTC())
 	}
 
-	forceMacOS := shouldForceMacOSFallback(source, notif.DeliveryStatus)
+	forceMacOS := shouldForceMacOSFallback(notif.Source, notif.DeliveryStatus)
 	if d.Config().MacOSNotifications || forceMacOS {
 		title := "fleet"
-		if agentID != nil {
-			title = fmt.Sprintf("fleet · %s", *agentID)
+		if notif.AgentID != nil {
+			title = fmt.Sprintf("fleet · %s", *notif.AgentID)
 		}
-		SendMacOSNotification(ctx, title, body)
+		SendMacOSNotification(ctx, title, notif.Body)
 	}
 
 	d.emit(fleet.DomainEvent{Type: fleet.DomainNotificationCreated, Notification: &notif})
-	return id, nil
 }
 
 // The immediate sender and scheduler can observe the same pending row.
@@ -283,6 +289,9 @@ func (d *Daemon) FlushOutboxAt(ctx context.Context, now time.Time) error {
 	nowTS := fleet.NewTimestamp(now.UTC())
 	if err := d.db.ClearStaleQuestionDeliveries(ctx); err != nil {
 		slog.Warn("clearing stale question deliveries failed", "error", err)
+	}
+	if err := d.db.ClearOutdatedSummaryDeliveries(ctx, fleet.NewTimestamp(now.UTC().Add(-summaryStale))); err != nil {
+		slog.Warn("clearing outdated summary deliveries failed", "error", err)
 	}
 
 	var firstErr error

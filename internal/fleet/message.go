@@ -55,11 +55,12 @@ const (
 	NotifySourceAgent    NotificationSource = "agent"
 	NotifySourceDaemon   NotificationSource = "daemon"
 	NotifySourceWatchdog NotificationSource = "watchdog"
+	NotifySourceSummary  NotificationSource = "summary"
 )
 
 func ParseNotificationSource(raw string) (NotificationSource, error) {
 	switch NotificationSource(strings.ToLower(strings.TrimSpace(raw))) {
-	case NotifySourceAgent, NotifySourceDaemon, NotifySourceWatchdog:
+	case NotifySourceAgent, NotifySourceDaemon, NotifySourceWatchdog, NotifySourceSummary:
 		return NotificationSource(strings.ToLower(strings.TrimSpace(raw))), nil
 	default:
 		return "", InvalidInput(fmt.Sprintf("unknown notification source '%s'", raw))

@@ -321,3 +321,56 @@ func TestThreadReusesDirtyLaneAcrossReplies(t *testing.T) {
 		t.Fatalf("expected turn 2 to see turn 1 file state, got summary %q", got)
 	}
 }
+
+// A routine's report opens most threads, and the thread has to say what the routine was told to do. A
+// question the operator answered belongs in the conversation, but not in every thread its run reported on.
+func TestThreadDetailSaysWhatStartedItAndWhatWasAnswered(t *testing.T) {
+	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	ctx, op := t.Context(), fleet.OperatorCaller()
+	routine := fleet.RoutineID("patrol")
+	snap := fleet.ExecutionSnapshot{RoutineID: &routine, Harness: fleet.HarnessScript, WorkspacePolicy: fleet.WorkspaceReadonly, Delivery: fleet.DeliveryReport, Permissions: fleet.PermissionReadOnly, Notify: fleet.NotifyQuiet, Guardrails: fleet.DefaultGuardrails()}
+	insert := func(prompt string, thread *fleet.ThreadID) fleet.SessionRecord {
+		t.Helper()
+		s, err := d.db.InsertSession(ctx, store.NewSession{ID: fleet.NewSessionID(), AgentID: "gs", Trigger: fleet.TriggerSchedule, Snapshot: snap, Workdir: "/tmp", WorkspaceMode: fleet.ResolvedReadonly, Prompt: prompt, LogPath: "/tmp/log", ThreadID: thread})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	ask := func(s fleet.SessionRecord, body string) {
+		t.Helper()
+		q, err := d.db.CreateQuestion(ctx, store.NewQuestion{ID: fleet.NewQuestionID(), SessionID: &s.ID, AgentID: &s.AgentID, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.db.AnswerQuestion(ctx, q.ID, "Yes"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patrol := insert("Check the disk.", nil)
+	thr, _, err := d.db.CreateThread(ctx, store.NewThread{AgentID: "gs", Title: "Disk is full", Disposition: fleet.ThreadOpen, InitialPost: &store.NewThreadPost{AuthorKind: fleet.AuthorMonitor, AuthorID: "gs:patrol", SessionID: &patrol.ID, Kind: fleet.PostUpdate, Body: "3 GB left"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask(patrol, "Something else?")
+	ask(insert("Clean up.", &thr.ID), "Delete the old logs?")
+
+	got, err := d.GetThreadDetail(ctx, op, thr.ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Origin == nil || got.Origin.Prompt != "Check the disk." {
+		t.Errorf("got origin %+v, want the patrol run", got.Origin)
+	}
+	if len(got.Settled) != 1 || got.Settled[0].Body != "Delete the old logs?" || got.Settled[0].Answer == nil {
+		t.Errorf("got settled %+v, want only the thread's own question", got.Settled)
+	}
+
+	asked, _, err := d.db.CreateThread(ctx, store.NewThread{AgentID: "gs", Title: "Asked", Disposition: fleet.ThreadOpen, InitialPost: &store.NewThreadPost{AuthorKind: fleet.AuthorOperator, AuthorID: "operator", Kind: fleet.PostMessage, Body: "Please check"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.GetThreadDetail(ctx, op, asked.ID.String()); err != nil || got.Origin != nil {
+		t.Errorf("got %+v, %v, want no origin when the first post already asks", got.Origin, err)
+	}
+}

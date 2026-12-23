@@ -93,16 +93,61 @@ func (d *Daemon) GetAgentSource(caller fleet.Caller, id fleet.AgentID) (path, co
 	return d.agents.PathFor(id), content, nil
 }
 
-func (d *Daemon) UpdateAgentSource(caller fleet.Caller, id fleet.AgentID, content string) (fleet.AgentDef, error) {
+func (d *Daemon) UpdateAgentSource(caller fleet.Caller, id fleet.AgentID, content string, expected *fleet.Revision) (fleet.AgentDef, error) {
 	if err := caller.RequireOperator(); err != nil {
 		return fleet.AgentDef{}, err
 	}
-	updated, err := d.agents.SaveSource(id, content)
+	updated, err := d.agents.SaveSource(id, content, expected)
 	if err != nil {
 		return fleet.AgentDef{}, err
 	}
 	d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeAgents})
 	return updated, nil
+}
+
+// editAttempts is how often an edit starts over when the file changes between reading and saving it.
+const editAttempts = 3
+
+// EditAgent changes only the settings and instructions that the edit names.
+func (d *Daemon) EditAgent(caller fleet.Caller, id fleet.AgentID, edit fleet.DefinitionEdit) (path, content string, err error) {
+	return editDefinition(edit, fleet.ApplyDefinitionEdit[fleet.AgentMeta],
+		func() (string, string, error) { return d.GetAgentSource(caller, id) },
+		func(content string, expected *fleet.Revision) error {
+			_, err := d.UpdateAgentSource(caller, id, content, expected)
+			return err
+		})
+}
+
+// EditRoutine changes only the settings and instructions that the edit names.
+func (d *Daemon) EditRoutine(caller fleet.Caller, agentID fleet.AgentID, routineID fleet.RoutineID, edit fleet.DefinitionEdit) (path, content string, err error) {
+	return editDefinition(edit, fleet.ApplyDefinitionEdit[fleet.RoutineMeta],
+		func() (string, string, error) { return d.GetRoutineSource(caller, agentID, routineID) },
+		func(content string, expected *fleet.Revision) error {
+			_, err := d.UpdateRoutineSource(caller, agentID, routineID, content, expected)
+			return err
+		})
+}
+
+func editDefinition(edit fleet.DefinitionEdit, apply func(string, fleet.DefinitionEdit) (string, error), read func() (string, string, error), save func(string, *fleet.Revision) error) (path, content string, err error) {
+	for range editAttempts {
+		path, content, err = read()
+		if err != nil {
+			return "", "", err
+		}
+		var edited string
+		// This is what refuses instructions that changed since they were opened.
+		if edited, err = apply(content, edit); err != nil {
+			return "", "", err
+		}
+		expected := fleet.RevisionOf(content)
+		if err = save(edited, &expected); err == nil {
+			return path, edited, nil
+		}
+		if _, now, again := read(); again != nil || fleet.RevisionOf(now) == expected {
+			break
+		}
+	}
+	return "", "", err
 }
 
 func (d *Daemon) DeleteAgent(ctx context.Context, caller fleet.Caller, id fleet.AgentID) error {
@@ -165,6 +210,10 @@ func (d *Daemon) SetPaused(ctx context.Context, caller fleet.Caller, agentID fle
 	return state, nil
 }
 
+// calibrationSessions is how many recent runs a suggestion comes from. Showing one and applying one
+// have to agree on it.
+const calibrationSessions = 25
+
 func (d *Daemon) CalibrateAgent(ctx context.Context, caller fleet.Caller, id fleet.AgentID, mode CalibrationMode) (fleet.CalibrationSuggestion, error) {
 	if err := caller.RequireOperator(); err != nil {
 		return fleet.CalibrationSuggestion{}, err
@@ -173,7 +222,7 @@ func (d *Daemon) CalibrateAgent(ctx context.Context, caller fleet.Caller, id fle
 	if err != nil {
 		return fleet.CalibrationSuggestion{}, err
 	}
-	sessions, err := d.db.ListSessions(ctx, &id, 25)
+	sessions, err := d.db.ListSessions(ctx, &id, calibrationSessions)
 	if err != nil {
 		return fleet.CalibrationSuggestion{}, err
 	}
@@ -182,8 +231,7 @@ func (d *Daemon) CalibrateAgent(ctx context.Context, caller fleet.Caller, id fle
 		return fleet.CalibrationSuggestion{}, err
 	}
 	if mode == CalibrationApply {
-		agent.Meta.Guardrails = suggestion.Suggested
-		if _, err := d.agents.Save(agent); err != nil {
+		if _, err := d.agents.SaveGuardrails(id, suggestion.Suggested); err != nil {
 			return fleet.CalibrationSuggestion{}, err
 		}
 		d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeAgents})
@@ -247,7 +295,7 @@ func (d *Daemon) GetRoutineSource(caller fleet.Caller, agentID fleet.AgentID, ro
 	return d.agents.RoutinePathFor(agentID, routineID), content, nil
 }
 
-func (d *Daemon) UpdateRoutineSource(caller fleet.Caller, agentID fleet.AgentID, routineID fleet.RoutineID, content string) (fleet.RoutineDef, error) {
+func (d *Daemon) UpdateRoutineSource(caller fleet.Caller, agentID fleet.AgentID, routineID fleet.RoutineID, content string, expected *fleet.Revision) (fleet.RoutineDef, error) {
 	if err := caller.AuthorizeAgentScope(agentID); err != nil {
 		return fleet.RoutineDef{}, err
 	}
@@ -267,7 +315,7 @@ func (d *Daemon) UpdateRoutineSource(caller fleet.Caller, agentID fleet.AgentID,
 	if err := fleet.ValidateRoutineMutation(caller, parent.Meta, parsed, existing); err != nil {
 		return fleet.RoutineDef{}, err
 	}
-	updated, err := d.agents.SaveRoutineSource(agentID, routineID, content)
+	updated, err := d.agents.SaveRoutineSource(agentID, routineID, content, expected)
 	if err != nil {
 		return fleet.RoutineDef{}, err
 	}

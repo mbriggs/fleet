@@ -468,14 +468,14 @@ func TestScheduledModelPrompt(t *testing.T) {
 	if _, err := d.CreateAgent(caller, CreateAgentInput{Name: "ops", Template: fleet.TemplateOps, Harness: &h}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.UpdateAgentSource(caller, "ops", "---\nname: ops\ndescription: test\nharness: codex\nworkspace: readonly\ndelivery: report\n---\nStanding rule"); err != nil {
+	if _, err := d.UpdateAgentSource(caller, "ops", "---\nname: ops\ndescription: test\nharness: codex\nworkspace: readonly\ndelivery: report\n---\nStanding rule", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.CreateRoutine(caller, "ops", CreateRoutineInput{Name: "patrol", Template: fleet.RoutineTemplatePatrol}); err != nil {
 		t.Fatal(err)
 	}
 	// The collector exits before any external harness can start.
-	if _, err := d.UpdateRoutineSource(caller, "ops", "patrol", "---\nname: patrol\ndescription: test\ndelivery: report\npre_check: 'exit 1'\n---\nScheduled action"); err != nil {
+	if _, err := d.UpdateRoutineSource(caller, "ops", "patrol", "---\nname: patrol\ndescription: test\ndelivery: report\npre_check: 'exit 1'\n---\nScheduled action", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, custom := range []bool{false, true} {

@@ -39,14 +39,18 @@ export const state = {
   armedConfirm: new Map(), // key -> timeout id
   memFiles: {},
   memSaved: {},
+  // What each file held when editing began, so a save can't overwrite someone else's.
+  memRevision: {},
   memEditing: new Set(),
   defEditing: false,
   defSaved: '',
+  defRevision: undefined,
   defCurrent: '',
   defPath: '',
   routineAdding: false,
   routineEditing: null, // routine name being edited inline
   routineSaved: '',
+  routineRevision: undefined,
   routineCurrent: '',
   routinePath: '',
   pendingDiscard: null, // { message, onDiscard }

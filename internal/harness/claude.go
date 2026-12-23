@@ -20,7 +20,7 @@ const (
 // The daemon still checks each call against the session's capabilities.
 var claudeReadOnlyFleetCommands = []string{
 	"ask", "doctor", "logs", "memory", "message", "metric", "notifications", "notify", "ops",
-	"questions", "report", "routine list", "schedule", "send", "sessions", "status", "thread", "work",
+	"questions", "report", "routine list", "schedule", "send", "sessions", "status", "summary", "thread", "work",
 }
 
 type claudeImpl struct{}

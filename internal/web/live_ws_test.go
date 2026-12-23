@@ -35,7 +35,7 @@ func TestWebLiveWebSocketMessageAndConversation(t *testing.T) {
 		t.Fatalf("CreateAgent: %v", err)
 	}
 	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\n---\necho \"FLEET_SUMMARY=ws reply\"\n"
-	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, opsMD); err != nil {
+	if _, err := d.UpdateAgentSource(fleet.OperatorCaller(), aid, opsMD, nil); err != nil {
 		t.Fatalf("UpdateAgentSource: %v", err)
 	}
 

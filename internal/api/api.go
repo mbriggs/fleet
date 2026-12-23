@@ -29,6 +29,8 @@ type HealthResponse struct {
 	Scheduler           fleet.SchedulerHealth     `json:"scheduler"`
 	OpsWatchdog         *fleet.OpsWatchdogState   `json:"ops_watchdog"`
 	OpsChecks           []fleet.OpsCheck          `json:"ops_checks"`
+	// MacOSNotifications says that Fleet itself shows alerts on this Mac, so an app needn't.
+	MacOSNotifications bool `json:"macos_notifications"`
 }
 
 type AuthNonceResponse struct {
@@ -176,14 +178,47 @@ type RawLogResponse struct {
 	Truncated bool   `json:"truncated"`
 }
 
+// DefinitionDTO is a definition file taken apart, so a client can edit it without reading YAML.
+type DefinitionDTO[Meta fleet.AgentMeta | fleet.RoutineMeta] struct {
+	Settings             Meta           `json:"settings"`
+	Instructions         string         `json:"instructions"`
+	InstructionsRevision fleet.Revision `json:"instructions_revision"`
+}
+
+func toDefinitionDTO[Meta fleet.AgentMeta | fleet.RoutineMeta](settings Meta, instructions string) *DefinitionDTO[Meta] {
+	return &DefinitionDTO[Meta]{Settings: settings, Instructions: instructions, InstructionsRevision: fleet.RevisionOf(instructions)}
+}
+
+func ToAgentSource(path, content string) AgentSourceResponse {
+	out := AgentSourceResponse{Path: path, Content: content, Revision: fleet.RevisionOf(content)}
+	if def, err := fleet.ParseAgentMarkdown(content, path); err == nil {
+		out.Definition = toDefinitionDTO(def.Meta, def.Instructions)
+	}
+	return out
+}
+
+func ToRoutineSource(path, content string) RoutineSourceResponse {
+	out := RoutineSourceResponse{Path: path, Content: content, Revision: fleet.RevisionOf(content)}
+	if def, err := fleet.ParseRoutineMarkdown(content, path); err == nil {
+		out.Definition = toDefinitionDTO(def.Meta, def.Instructions)
+	}
+	return out
+}
+
 type AgentSourceResponse struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Path     string         `json:"path"`
+	Content  string         `json:"content"`
+	Revision fleet.Revision `json:"revision"`
+	// Absent when the file can't be read as a definition.
+	Definition *DefinitionDTO[fleet.AgentMeta] `json:"definition,omitempty"`
 }
 
 type RoutineSourceResponse struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Path     string         `json:"path"`
+	Content  string         `json:"content"`
+	Revision fleet.Revision `json:"revision"`
+	// Absent when the file can't be read as a definition.
+	Definition *DefinitionDTO[fleet.RoutineMeta] `json:"definition,omitempty"`
 }
 
 // --- Request & mutation response bodies ---
@@ -198,6 +233,8 @@ type CreateRoutineRequest struct {
 
 type UpdateRoutineSourceRequest struct {
 	Content string `json:"content"`
+	// Refuses the save when the file no longer has this revision. Empty means it must not exist.
+	ExpectedRevision *fleet.Revision `json:"expected_revision,omitempty"`
 }
 
 type CreateAgentRequest struct {
@@ -213,6 +250,8 @@ type CreateAgentRequest struct {
 
 type UpdateAgentSourceRequest struct {
 	Content string `json:"content"`
+	// Refuses the save when the file no longer has this revision. Empty means it must not exist.
+	ExpectedRevision *fleet.Revision `json:"expected_revision,omitempty"`
 }
 
 type TriggerAgentRequest struct {
@@ -277,6 +316,10 @@ type AddArtifactRequest struct {
 	Thread   *string `json:"thread,omitempty"`
 }
 
+type WriteSummaryRequest struct {
+	Body string `json:"body"`
+}
+
 type AddScheduleRequest struct {
 	AgentID        fleet.AgentID    `json:"agent_id"`
 	RoutineID      *fleet.RoutineID `json:"routine_id,omitempty"`
@@ -290,13 +333,16 @@ type CancelScheduleResponse struct {
 }
 
 type MemoryFileResponse struct {
-	Path    fleet.RelMemoryPath `json:"path"`
-	Content string              `json:"content"`
+	Path     fleet.RelMemoryPath `json:"path"`
+	Content  string              `json:"content"`
+	Revision fleet.Revision      `json:"revision"`
 }
 
 type WriteMemoryRequest struct {
 	Path    fleet.RelMemoryPath `json:"path"`
 	Content string              `json:"content"`
+	// Refuses the save when the file no longer has this revision. Empty means it must not exist.
+	ExpectedRevision *fleet.Revision `json:"expected_revision,omitempty"`
 }
 
 type AppendMemoryRequest struct {
@@ -521,6 +567,18 @@ type ThreadDetailDTO struct {
 	Sessions         []SessionSummaryDTO    `json:"sessions"`
 	Artifacts        []fleet.ArtifactRecord `json:"artifacts"`
 	PendingQuestions []QuestionDTO          `json:"pending_questions"`
+	Settled          []QuestionDTO          `json:"settled_questions"`
+	Origin           *ThreadOriginDTO       `json:"origin"`
+}
+
+// ThreadOriginDTO is the run that opened a thread, and what it was told to do.
+type ThreadOriginDTO struct {
+	SessionID fleet.SessionID   `json:"session_id"`
+	AgentID   fleet.AgentID     `json:"agent_id"`
+	RoutineID *fleet.RoutineID  `json:"routine_id"`
+	Trigger   fleet.TriggerKind `json:"trigger"`
+	Prompt    string            `json:"prompt"`
+	CreatedAt fleet.Timestamp   `json:"created_at"`
 }
 
 type StartThreadRequest struct {
@@ -566,6 +624,14 @@ func ToThreadDetailDTO(d daemon.ThreadDetail) ThreadDetailDTO {
 	for i, q := range d.PendingQuestions {
 		questions[i] = ToQuestionDTO(q)
 	}
+	settled := make([]QuestionDTO, len(d.Settled))
+	for i, q := range d.Settled {
+		settled[i] = ToQuestionDTO(q)
+	}
+	var origin *ThreadOriginDTO
+	if o := d.Origin; o != nil {
+		origin = &ThreadOriginDTO{SessionID: o.ID, AgentID: o.AgentID, RoutineID: o.RoutineID, Trigger: o.Trigger, Prompt: o.Prompt, CreatedAt: o.CreatedAt}
+	}
 	posts := d.Posts
 	if posts == nil {
 		posts = []fleet.ThreadPost{}
@@ -580,5 +646,7 @@ func ToThreadDetailDTO(d daemon.ThreadDetail) ThreadDetailDTO {
 		Sessions:         sessions,
 		Artifacts:        arts,
 		PendingQuestions: questions,
+		Settled:          settled,
+		Origin:           origin,
 	}
 }

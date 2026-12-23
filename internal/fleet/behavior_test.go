@@ -421,6 +421,11 @@ func TestAgentValidationRoutineTemplatesAndSessionEvents(t *testing.T) {
 		if err := def.Meta.Validate(); err != nil {
 			t.Fatalf("template %s produced invalid routine: %v", tpl, err)
 		}
+		// Asking for no schedule must not fall back to the template's.
+		blank := " "
+		if manual := BuildTemplateRoutine(rid, tpl, &blank, nil, "/tmp/routines"); manual.Meta.Schedule != nil {
+			t.Fatalf("template %s scheduled a manual routine at %q", tpl, *manual.Meta.Schedule)
+		}
 	}
 
 	// All TriggerKind human labels.

@@ -64,7 +64,7 @@ else
   govulncheck ./...
 fi
 biome lint --error-on-warnings
-shellcheck bin/crap bin/dev bin/pr-wait bin/verify bin/worktree.lane .claude/hooks/*.sh
+shellcheck bin/crap bin/dev bin/mac-app bin/pr-wait bin/verify bin/worktree.lane .claude/hooks/*.sh
 
 mkdir -p "$top/target"
 go test -race -count=1 -covermode=atomic -coverpkg=./... -coverprofile="$top/target/coverage.out" ./...
@@ -75,6 +75,14 @@ if [ ! -d "$top/tests/e2e/node_modules" ] || [ "$top/tests/e2e/package-lock.json
   (cd "$top/tests/e2e" && npm ci --prefer-offline --no-audit --no-fund)
 fi
 (cd "$top/tests/e2e" && FLEET_BIN="$top/target/fleet" npx playwright test)
+
+# The Mac app needs full Xcode, which not every machine that builds Fleet has.
+if [ "$(uname)" = Darwin ] && xcodebuild -version >/dev/null 2>&1; then
+  swift test --package-path "$top/apps"
+  "$top/bin/mac-app"
+else
+  echo "bin/verify: skipping the Mac app (Xcode isn't installed)" >&2
+fi
 
 stamp_dir="$primary/tmp/verify/$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$stamp_dir"

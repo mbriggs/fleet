@@ -63,6 +63,7 @@ func (f *checkFixture) thread(title string) fleet.ThreadRecord {
 	if err != nil {
 		f.Fatal(err)
 	}
+	time.Sleep(2 * time.Millisecond) // timestamps are in milliseconds, and a review only counts threads that came before it
 	return thr
 }
 

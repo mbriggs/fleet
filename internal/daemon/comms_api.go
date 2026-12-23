@@ -246,7 +246,7 @@ func (d *Daemon) ReadMemory(caller fleet.Caller, rel fleet.RelMemoryPath) (strin
 	return d.memory.Read(rel)
 }
 
-func (d *Daemon) WriteMemory(ctx context.Context, caller fleet.Caller, rel fleet.RelMemoryPath, content string) error {
+func (d *Daemon) WriteMemory(ctx context.Context, caller fleet.Caller, rel fleet.RelMemoryPath, content string, expected *fleet.Revision) error {
 	if err := caller.AuthorizeMemoryOp(rel, fleet.MemoryWriteReplace, time.Now().UTC()); err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func (d *Daemon) WriteMemory(ctx context.Context, caller fleet.Caller, rel fleet
 			return err
 		}
 	}
-	if err := d.memory.Write(ctx, rel, content); err != nil {
+	if err := d.memory.Write(ctx, rel, content, expected); err != nil {
 		return err
 	}
 	if auth, ok := caller.AgentAuth(); ok {
@@ -345,7 +345,7 @@ func (d *Daemon) RecordMetric(ctx context.Context, caller fleet.Caller, agentOve
 	return pt, nil
 }
 
-func (d *Daemon) ListMetrics(ctx context.Context, caller fleet.Caller, agentID *fleet.AgentID, metricName *string, limit int) ([]fleet.MetricPoint, error) {
+func (d *Daemon) ListMetrics(ctx context.Context, caller fleet.Caller, agentID *fleet.AgentID, metricName *string, limit, perName int) ([]fleet.MetricPoint, error) {
 	if err := caller.Validate(); err != nil {
 		return nil, err
 	}
@@ -354,7 +354,7 @@ func (d *Daemon) ListMetrics(ctx context.Context, caller fleet.Caller, agentID *
 		a := auth.AgentID
 		effectiveAgent = &a
 	}
-	return d.db.ListMetrics(ctx, effectiveAgent, metricName, limit)
+	return d.db.ListLatestMetrics(ctx, effectiveAgent, metricName, limit, perName)
 }
 
 func (d *Daemon) AddArtifact(ctx context.Context, caller fleet.Caller, kind, label, location string, threadRef *string) (fleet.ArtifactRecord, error) {
@@ -550,7 +550,7 @@ func (d *Daemon) FindQuestionByExternalID(ctx context.Context, caller fleet.Call
 
 func shouldForceMacOSFallback(source fleet.NotificationSource, deliveryStatus fleet.DeliveryStatus) bool {
 	return deliveryStatus == fleet.DeliveryFailed &&
-		(source == fleet.NotifySourceDaemon || source == fleet.NotifySourceWatchdog)
+		(source == fleet.NotifySourceDaemon || source == fleet.NotifySourceWatchdog || source == fleet.NotifySourceSummary)
 }
 
 func formatAnswerResumePrompt(question, answer string) string {

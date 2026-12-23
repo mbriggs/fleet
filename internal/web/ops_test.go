@@ -54,6 +54,38 @@ func TestAgentOpsActionReceiptsAndReviewRestrictions(t *testing.T) {
 	}
 }
 
+// The path an Ops run takes with fleet summary write, and what the operator's app reads back.
+func TestOpsWritesSummaryAndOperatorReadsIt(t *testing.T) {
+	d := bootTestDaemon(t)
+	auth := fleet.SessionAuth{SessionID: fleet.NewSessionID(), AgentID: "ops", Capabilities: []fleet.AgentCapability{fleet.CapDispatchAgents}}
+	call := func(h http.Handler, caller fleet.Caller, method, url, body string, want int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, url, strings.NewReader(body)).WithContext(withCaller(t.Context(), caller)))
+		if w.Code != want {
+			t.Fatalf("%s %s: %d %s", method, url, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	agent, operator := agentAPIMux(d), operatorAPIMux(d)
+	if got := call(operator, fleet.OperatorCaller(), "GET", "/api/summary", "", 200); strings.TrimSpace(got) != "null" {
+		t.Fatalf("got %s before one was written", got)
+	}
+	call(agent, fleet.AgentCaller(auth), "POST", "/api/summary", `{"body":"Two fixes shipped."}`, 200)
+	s, err := d.LatestSummary(t.Context(), fleet.OperatorCaller())
+	if err != nil || s == nil {
+		t.Fatal(s, err)
+	}
+	call(agent, fleet.AgentCaller(auth), "POST", "/api/summary/"+s.Day+"/seen", "{}", 404)
+	call(operator, fleet.OperatorCaller(), "POST", "/api/summary/"+s.Day+"/seen", "{}", 200)
+	got := call(operator, fleet.OperatorCaller(), "GET", "/api/summary", "", 200)
+	if !strings.Contains(got, "Two fixes shipped.") || strings.Contains(got, `"seen_at":null`) {
+		t.Fatalf("got %s, want it read", got)
+	}
+	auth.ReviewOnly = true
+	call(agent, fleet.AgentCaller(auth), "POST", "/api/summary", `{"body":"From a review"}`, 403)
+}
+
 func TestOpsRequestTargetsAndRationale(t *testing.T) {
 	for _, tc := range []struct{ pattern, body, reason, target string }{
 		{"POST /api/report", `{"kind":"outcome","state":"partial","detail":"Missing coverage"}`, "Missing coverage", "partial"},
@@ -68,6 +100,26 @@ func TestOpsRequestTargetsAndRationale(t *testing.T) {
 		a, err := opsRequest(r, tc.pattern, fleet.SessionAuth{})
 		if err != nil || a.Reason != tc.reason || !strings.Contains(a.Target, tc.target) || strings.Contains(a.Target, "private prompt") {
 			t.Fatal(tc, a, err)
+		}
+	}
+}
+
+func TestAgentPageLeavesOutOldSkips(t *testing.T) {
+	d := bootTestDaemon(t)
+	h, op := fleet.HarnessScript, fleet.OperatorCaller()
+	if _, err := d.CreateAgent(op, daemon.CreateAgentInput{Name: "ops", Template: fleet.TemplateOps, Harness: &h}); err != nil {
+		t.Fatal(err)
+	}
+	mux := operatorAPIMux(d)
+	for url, want := range map[string]int{
+		"/api/agents/ops": 200, "/api/agents/ops?skips_since=2026-12-22T00:00:00Z": 200, "/api/agents/ops?skips_since=yesterday": 422,
+		"/api/agents/nobody": 404, "/api/agents/No%20Such": 422, "/api/sessions?skips_since=2026-12-22T00:00:00Z": 200, "/api/sessions?skips_since=yesterday": 422,
+		"/api/spend": 200, "/api/spend?days=7": 200, "/api/spend?days=week": 422, "/api/spend?days=367": 422,
+	} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, url, nil).WithContext(withCaller(t.Context(), op)))
+		if w.Code != want {
+			t.Errorf("%s: %d %s, want %d", url, w.Code, w.Body.String(), want)
 		}
 	}
 }

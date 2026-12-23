@@ -30,14 +30,14 @@ func TestStoreMemoryWriteRoutineSourceArtifactsAndTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseRelMemoryPath: %v", err)
 	}
-	if err := mem.Write(ctx, rel, "# Notes\nHello\n"); err != nil {
+	if err := mem.Write(ctx, rel, "# Notes\nHello\n", nil); err != nil {
 		t.Fatalf("MemoryStore.Write: %v", err)
 	}
 	got, err := mem.Read(rel)
 	if err != nil || !strings.Contains(got, "Hello") {
 		t.Fatalf("MemoryStore.Read = %q, %v", got, err)
 	}
-	if err := mem.Write(ctx, rel, strings.Repeat("x", MaxMemoryFileBytes+1)); err == nil {
+	if err := mem.Write(ctx, rel, strings.Repeat("x", MaxMemoryFileBytes+1), nil); err == nil {
 		t.Fatal("expected error for oversized memory write")
 	}
 
@@ -46,17 +46,17 @@ func TestStoreMemoryWriteRoutineSourceArtifactsAndTokens(t *testing.T) {
 	agents := NewAgentStore(agentsDir)
 	aid, _ := fleet.ParseAgentID("ops")
 	rid, _ := fleet.ParseRoutineID("patrol")
-	if _, err := agents.SaveRoutineSource(aid, rid, "---\nname: patrol\n---\nhi\n"); err == nil {
+	if _, err := agents.SaveRoutineSource(aid, rid, "---\nname: patrol\n---\nhi\n", nil); err == nil {
 		t.Fatal("expected error saving routine for missing agent")
 	}
 	agentDef := fleet.BuildTemplateAgent(aid, fleet.TemplateOps, fleet.HarnessScript, nil, nil, agentsDir)
 	if _, err := agents.Create(agentDef); err != nil {
 		t.Fatalf("Create agent: %v", err)
 	}
-	if _, err := agents.SaveRoutineSource(aid, rid, "---\nname: other\n---\nhi\n"); err == nil {
+	if _, err := agents.SaveRoutineSource(aid, rid, "---\nname: other\n---\nhi\n", nil); err == nil {
 		t.Fatal("expected error on mismatched routine frontmatter name")
 	}
-	if _, err := agents.SaveRoutineSource(aid, rid, "---\nname: patrol\ndescription: Check\n---\nRun check\n"); err != nil {
+	if _, err := agents.SaveRoutineSource(aid, rid, "---\nname: patrol\ndescription: Check\n---\nRun check\n", nil); err != nil {
 		t.Fatalf("SaveRoutineSource valid: %v", err)
 	}
 
@@ -375,7 +375,7 @@ func TestMemoryLoadSharedContextPreservesRecentEntries(t *testing.T) {
 		bigLT.WriteString("- 2026-10-01 00:00 UTC — historical padding line for shared memory truncation test\n")
 	}
 	bigLT.WriteString("- 2026-12-13 21:00 UTC — LATEST_SHARED_FACT\n")
-	if err := ms.Write(ctx, fleet.LongTermMemoryPath(), bigLT.String()); err != nil {
+	if err := ms.Write(ctx, fleet.LongTermMemoryPath(), bigLT.String(), nil); err != nil {
 		t.Fatalf("Write big MEMORY.md: %v", err)
 	}
 	todayRel, err := fleet.DailyMemoryPath(time.Now().UTC().Format("2006-01-02"))
@@ -383,7 +383,7 @@ func TestMemoryLoadSharedContextPreservesRecentEntries(t *testing.T) {
 		t.Fatalf("DailyMemoryPath: %v", err)
 	}
 	bigDaily := strings.Repeat("- 2026-12-13 01:00 UTC — early daily padding entry\n", 90) + "- 2026-12-13 23:59 UTC — LATEST_DAILY_FACT\n"
-	if err := ms.Write(ctx, todayRel, bigDaily); err != nil {
+	if err := ms.Write(ctx, todayRel, bigDaily, nil); err != nil {
 		t.Fatalf("Write big daily: %v", err)
 	}
 	sharedCtx, err := ms.LoadSharedContext()

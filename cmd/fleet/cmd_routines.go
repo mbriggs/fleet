@@ -180,7 +180,7 @@ func newRoutineInitCmd(client *ipc.Client) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&tpl, "template", "default", "Routine template (default, patrol, thread-review, issue-triage, perf-monitor, infra-monitor, retro)")
+	cmd.Flags().StringVar(&tpl, "template", "default", "Routine template (default, patrol, thread-review, daily-summary, issue-triage, perf-monitor, infra-monitor, retro)")
 	cmd.Flags().StringVar(&schedule, "schedule", "", "5-field cron schedule")
 	cmd.Flags().StringVar(&desc, "description", "", "Routine description")
 	cmd.Flags().StringVar(&instructions, "instructions", "", "Routine instructions body")
