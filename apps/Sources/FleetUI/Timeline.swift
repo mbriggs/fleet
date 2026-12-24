@@ -43,8 +43,8 @@ final class Timeline {
     /// For what would otherwise be rebuilt at every step of a drag.
     private(set) var isPast = false
     /// How much of it shows, which is between two spans during a pinch.
-    private(set) var seconds = Span.sixHours.seconds
-    private var chosen = Span.sixHours
+    private(set) var seconds = Span.day.seconds
+    private var chosen = Span.day
     /// The first run that's loaded.
     @ObservationIgnored var first: () -> Date? = { nil }
     /// Counts everything but dragging, so a drag that's still gliding on can tell it's no longer wanted.

@@ -1,10 +1,23 @@
 #!/bin/sh
 # Build the Mac app into target/Fleet.app. It isn't installed or opened.
-# Signing is ad hoc unless FLEET_SIGN_IDENTITY names a certificate.
+#
+# "bin/mac-app install" also puts it in /Applications and opens it. If Fleet is open, it waits for you to quit it.
+# The app it replaces is kept as target/Fleet-previous.app. "make install" is what installs the fleet command and
+# its daemon, so run that first if they've changed.
+#
+# Signing is ad hoc unless FLEET_SIGN_IDENTITY names a certificate. FLEET_APPLICATIONS names another folder.
 set -eu
 
 top=$(cd "$(dirname "$0")/.." && pwd -P)
 app=$top/target/Fleet.app
+
+case ${1-} in
+  '' | install) ;;
+  *)
+    echo "usage: bin/mac-app [install]" >&2
+    exit 2
+    ;;
+esac
 
 swift build --package-path "$top/apps" -c release --product FleetMac
 built=$(swift build --package-path "$top/apps" -c release --show-bin-path)
@@ -17,3 +30,34 @@ cp -RL "$built/Fleet_FleetUI.bundle" "$app/Contents/Resources/"
 cp "$top/apps/Fleet.icns" "$app/Contents/Resources/"
 codesign --force --sign "${FLEET_SIGN_IDENTITY:--}" --identifier com.fleet.mac "$app"
 echo "built $app"
+[ "${1-}" = install ] || exit 0
+
+folder=${FLEET_APPLICATIONS:-/Applications}
+installed=$folder/Fleet.app
+previous=$top/target/Fleet-previous.app
+# Copied before the wait, so a build in the meantime can't change what gets installed.
+new=$folder/.Fleet-new.app
+trap 'rm -rf "$new"' EXIT
+trap 'exit 1' INT TERM
+rm -rf "$new"
+cp -R "$app" "$new"
+codesign --verify --strict "$new"
+
+is_open() { pgrep -f "^$installed/Contents/MacOS/Fleet" >/dev/null; }
+if is_open; then
+  echo "Quit Fleet (⌘Q) to go on. Closing its window isn't enough."
+  while is_open; do sleep 1; done
+fi
+
+if [ -e "$installed" ]; then
+  rm -rf "$previous"
+  mv "$installed" "$previous"
+fi
+if ! mv "$new" "$installed"; then
+  [ ! -e "$previous" ] || mv "$previous" "$installed"
+  echo "bin/mac-app: couldn't install it, so the old one is back" >&2
+  exit 1
+fi
+echo "installed $installed"
+# A worktree's settings would point it at another Fleet.
+env -u FLEET_HOME -u FLEET_PORT open "$installed"
