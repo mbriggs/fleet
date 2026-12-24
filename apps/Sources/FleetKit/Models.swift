@@ -197,6 +197,7 @@ public struct ThreadSummary: Decodable, Identifiable, Equatable, Sendable {
         switch review.action {
         case "escalate": return "Ops escalated"
         case "recommend-dismiss": return "Ops suggests dismissing"
+        case "recommend-verify": return "Ops suggests verifying"
         default: return nil
         }
     }
@@ -211,10 +212,10 @@ public struct ThreadSummary: Decodable, Identifiable, Equatable, Sendable {
         }
     }
 
-    /// Matches when the web dashboard offers to accept a dismissal.
-    public var canAcceptDismissal: Bool {
-        guard let review, !isClosed else { return false }
-        return review.action == "recommend-dismiss" && !review.unconfirmed && !working && !needsYou
+    /// How this closes if you accept what Ops suggests. Matches when the web dashboard offers it.
+    public var suggestedClose: String? {
+        guard let review, !isClosed, !review.unconfirmed, !working, !needsYou else { return nil }
+        return ["recommend-dismiss": "dismissed", "recommend-verify": "verified"][review.action]
     }
 
     public var isClosed: Bool { disposition == "verified" || disposition == "dismissed" }

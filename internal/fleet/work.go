@@ -123,8 +123,11 @@ func (s ReportState) AsOutcome() SessionOutcome {
 	return ""
 }
 
+// MaxReportDetail is in bytes.
+const MaxReportDetail = 512
+
 func validateDetail(detail string) error {
-	if strings.TrimSpace(detail) == "" || len(detail) > 512 || strings.IndexFunc(detail, unicode.IsControl) >= 0 {
+	if strings.TrimSpace(detail) == "" || len(detail) > MaxReportDetail || strings.IndexFunc(detail, unicode.IsControl) >= 0 {
 		return InvalidInput("provide a single line of evidence or next action (1–512 bytes)")
 	}
 	return nil

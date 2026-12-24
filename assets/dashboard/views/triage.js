@@ -1,8 +1,12 @@
 import { enc, plural, state } from '../state.js';
 
+export function recommendsClosing(a) {
+  return a?.action === 'recommend-dismiss' || a?.action === 'recommend-verify';
+}
+
 export function needsOpsDecision(t) {
   const a = t.review;
-  return a && (a.action === 'escalate' || a.action === 'recommend-dismiss' || a.result === 'unconfirmed' || a.result.startsWith('failed'));
+  return a && (a.action === 'escalate' || recommendsClosing(a) || a.result === 'unconfirmed' || a.result.startsWith('failed'));
 }
 
 export function decisionCounts() {

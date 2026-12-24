@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/mbriggs/fleet/internal/fleet"
 )
@@ -219,13 +220,22 @@ func (d *Database) AppendThreadPost(ctx context.Context, req NewThreadPost) (fle
 			return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
 		}
 	}
-	now := fleet.Now()
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, sqlErr(err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	updated, post, err := appendThreadPostTx(ctx, tx, req, fleet.Now())
+	if err != nil {
+		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return fleet.ThreadRecord{}, fleet.ThreadPost{}, sqlErr(err)
+	}
+	return updated, post, nil
+}
 
+func appendThreadPostTx(ctx context.Context, tx *sql.Tx, req NewThreadPost, now fleet.Timestamp) (fleet.ThreadRecord, fleet.ThreadPost, error) {
 	cur, found, err := fetchThreadQuery(ctx, tx, "SELECT "+threadColumns+" FROM threads WHERE id = ?", string(req.ThreadID))
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
@@ -241,7 +251,17 @@ func (d *Database) AppendThreadPost(ctx context.Context, req NewThreadPost) (fle
 	if req.Disposition != nil {
 		nextDisp = *req.Disposition
 	}
-	updated, post, err := commitThreadUpdateTx(ctx, tx, cur, nextDisp, req, now)
+	return commitThreadUpdateTx(ctx, tx, cur, nextDisp, req, now)
+}
+
+// UpsertKeyedThread atomically creates or updates a keyed (agent_id, key) thread and appends a post.
+func (d *Database) UpsertKeyedThread(ctx context.Context, req UpsertKeyedThreadPost) (fleet.ThreadRecord, fleet.ThreadPost, error) {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fleet.ThreadRecord{}, fleet.ThreadPost{}, sqlErr(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	updated, post, err := upsertKeyedThreadTx(ctx, tx, req, fleet.Now())
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
 	}
@@ -251,8 +271,7 @@ func (d *Database) AppendThreadPost(ctx context.Context, req NewThreadPost) (fle
 	return updated, post, nil
 }
 
-// UpsertKeyedThread atomically creates or updates a keyed (agent_id, key) thread and appends a post.
-func (d *Database) UpsertKeyedThread(ctx context.Context, req UpsertKeyedThreadPost) (fleet.ThreadRecord, fleet.ThreadPost, error) {
+func upsertKeyedThreadTx(ctx context.Context, tx *sql.Tx, req UpsertKeyedThreadPost, now fleet.Timestamp) (fleet.ThreadRecord, fleet.ThreadPost, error) {
 	if _, err := fleet.ParseAgentID(string(req.AgentID)); err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
 	}
@@ -263,14 +282,6 @@ func (d *Database) UpsertKeyedThread(ctx context.Context, req UpsertKeyedThreadP
 	if _, err := fleet.ParseThreadDisposition(string(req.Disposition)); err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
 	}
-	now := fleet.Now()
-
-	tx, err := d.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fleet.ThreadRecord{}, fleet.ThreadPost{}, sqlErr(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
 	cur, found, err := fetchThreadQuery(ctx, tx, "SELECT "+threadColumns+" FROM threads WHERE agent_id = ? AND key = ?", string(req.AgentID), cleanKey)
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
@@ -286,24 +297,14 @@ func (d *Database) UpsertKeyedThread(ctx context.Context, req UpsertKeyedThreadP
 		Payload:     req.Payload,
 	}
 
-	var updated fleet.ThreadRecord
-	var post fleet.ThreadPost
 	if !found {
-		updated, post, err = createKeyedThreadTx(ctx, tx, req, cleanKey, postReq, now)
-	} else {
-		postReq.ThreadID = cur.ID
-		if cleanTitle := strings.TrimSpace(req.Title); cleanTitle != "" {
-			cur.Title = fleet.DeriveThreadTitle(cleanTitle, cleanKey, req.Body)
-		}
-		updated, post, err = commitThreadUpdateTx(ctx, tx, cur, req.Disposition, postReq, now)
+		return createKeyedThreadTx(ctx, tx, req, cleanKey, postReq, now)
 	}
-	if err != nil {
-		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
+	postReq.ThreadID = cur.ID
+	if cleanTitle := strings.TrimSpace(req.Title); cleanTitle != "" {
+		cur.Title = fleet.DeriveThreadTitle(cleanTitle, cleanKey, req.Body)
 	}
-	if err := tx.Commit(); err != nil {
-		return fleet.ThreadRecord{}, fleet.ThreadPost{}, sqlErr(err)
-	}
-	return updated, post, nil
+	return commitThreadUpdateTx(ctx, tx, cur, req.Disposition, postReq, now)
 }
 
 func createKeyedThreadTx(
@@ -396,7 +397,8 @@ func nextClosedAt(prev *fleet.Timestamp, disp fleet.ThreadDisposition, now fleet
 	return &v
 }
 
-// ResolveThread records a terminal operator decision (verified or dismissed) with optimistic concurrency.
+// ResolveThread closes a thread as verified or dismissed, together with the work it tracks, for the operator.
+// It conflicts if the thread has moved past the expected revision.
 func (d *Database) ResolveThread(
 	ctx context.Context,
 	threadID fleet.ThreadID,
@@ -407,6 +409,31 @@ func (d *Database) ResolveThread(
 	if !disposition.IsTerminal() {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, fleet.InvalidInput("thread resolution requires verified or dismissed")
 	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fleet.ThreadRecord{}, fleet.ThreadPost{}, sqlErr(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	updated, post, err := closeThreadTx(ctx, tx, threadID, disposition, reason, authorID, expectedRevision, fleet.Now())
+	if err != nil {
+		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return fleet.ThreadRecord{}, fleet.ThreadPost{}, sqlErr(err)
+	}
+	return updated, post, nil
+}
+
+// reportDetail fits a reason of any length on the single line a report has room for.
+func reportDetail(reason string) string {
+	line := strings.Join(strings.FieldsFunc(reason, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+	if len(line) > fleet.MaxReportDetail {
+		line = strings.ToValidUTF8(line[:fleet.MaxReportDetail], "")
+	}
+	return line
+}
+
+func closeThreadTx(ctx context.Context, tx *sql.Tx, threadID fleet.ThreadID, disposition fleet.ThreadDisposition, reason, authorID string, expectedRevision int64, now fleet.Timestamp) (fleet.ThreadRecord, fleet.ThreadPost, error) {
 	cleanReason, err := fleet.ValidateThreadBody(reason)
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
@@ -414,16 +441,27 @@ func (d *Database) ResolveThread(
 	if strings.TrimSpace(authorID) == "" {
 		authorID = "operator"
 	}
-	dispCopy := disposition
-	return d.AppendThreadPost(ctx, NewThreadPost{
+	updated, post, err := appendThreadPostTx(ctx, tx, NewThreadPost{
 		ThreadID:         threadID,
 		AuthorKind:       fleet.AuthorOperator,
 		AuthorID:         authorID,
 		Kind:             fleet.PostResolution,
-		Disposition:      &dispCopy,
+		Disposition:      &disposition,
 		Body:             cleanReason,
 		ExpectedRevision: expectedRevision,
-	})
+	}, now)
+	if err != nil || updated.Key == nil {
+		return updated, post, err
+	}
+	state := fleet.StateVerified
+	if disposition == fleet.ThreadDismissed {
+		state = fleet.StateDismissed
+	}
+	// A thread can be closed without open work of its own. A report's detail is a single line.
+	_, err = tx.ExecContext(ctx, `INSERT INTO reports(agent_id,kind,key,state,detail,created_at)
+ SELECT agent_id,kind,key,?,?,? FROM work_items WHERE agent_id=? AND kind='work' AND key=?`,
+		state, reportDetail(cleanReason), now, string(updated.AgentID), *updated.Key)
+	return updated, post, sqlErr(err)
 }
 
 // SetThreadLane updates the reusable worktree lane hint stored on a thread.
@@ -463,13 +501,13 @@ func (d *Database) ListThreads(ctx context.Context, filter ThreadFilter) ([]flee
 		SELECT
 			t.id, t.agent_id, t.key, t.title, t.disposition, t.revision,
 			t.source_thread_id, t.lane_branch, t.lane_workdir, t.created_at, t.updated_at, t.closed_at,
-			EXISTS(SELECT 1 FROM sessions s WHERE s.thread_id = t.id AND s.status IN (%s)) AS working,
+			EXISTS(SELECT 1 FROM sessions s WHERE s.thread_id = t.id AND %[1]s) AS working,
 			(SELECT COUNT(*) FROM questions q JOIN sessions s ON s.id = q.session_id
 			  WHERE s.thread_id = t.id AND q.status = 'pending' AND q.approval_json IS NULL) AS pending_questions,
 			(SELECT COUNT(*) FROM questions q JOIN sessions s ON s.id = q.session_id
 			  WHERE s.thread_id = t.id AND q.status = 'pending' AND q.approval_json IS NOT NULL) AS pending_approvals,
 			COALESCE((SELECT CASE WHEN s.status IN ('failed', 'timed_out', 'interrupted') THEN 1 ELSE 0 END
-			  FROM sessions s WHERE s.thread_id = t.id ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1), 0) AS last_failed,
+			  FROM sessions s WHERE s.thread_id = t.id ORDER BY %[1]s DESC, coalesce(s.finished_at, s.started_at, s.created_at) DESC, s.rowid DESC LIMIT 1), 0) AS last_failed,
 			(SELECT COUNT(*) FROM thread_posts p WHERE p.thread_id = t.id) AS post_count,
 			(SELECT p.body FROM thread_posts p WHERE p.thread_id = t.id ORDER BY p.id DESC LIMIT 1) AS latest_post_body,
 			(SELECT p.created_at FROM thread_posts p WHERE p.thread_id = t.id ORDER BY p.id DESC LIMIT 1) AS latest_post_at,
@@ -478,7 +516,7 @@ func (d *Database) ListThreads(ctx context.Context, filter ThreadFilter) ([]flee
             (SELECT json_set(a.payload,'$.id',a.id,'$.result',coalesce((SELECT result FROM ops_results WHERE decision=a.id),'unconfirmed')) FROM ops_actions a WHERE a.thread_id=t.id AND a.revision=t.revision AND a.is_review=1
              AND NOT EXISTS (SELECT 1 FROM ops_actions c WHERE c.parent=a.id AND c.action='correct'))
 		FROM threads t
-	`, fleet.ExecutingStatusesSQL)
+	`, runMoves)
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}

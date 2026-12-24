@@ -28,7 +28,7 @@ func newReviewCmd(client *ipc.Client) *cobra.Command {
 	}}
 	f := cmd.Flags()
 	f.Int64Var(&r.Revision, "revision", 0, "Revision reviewed (required)")
-	f.StringVar(&r.Action, "verdict", "", "escalate, recommend-dismiss, dispatch or watching")
+	f.StringVar(&r.Action, "verdict", "", "escalate, recommend-dismiss, recommend-verify, dispatch or watching")
 	f.StringVar(&r.Evidence, "evidence", "", "Supporting observation or reference")
 	f.StringVar(&r.Expected, "expected", "", "Expected outcome")
 	f.StringVar(&r.Revisit, "revisit", "", "Condition for reconsideration (watching)")

@@ -194,10 +194,11 @@ final class Keyboard {
             state.resolving = nil
             state.focusing = .reply
         case .verify, .dismiss:
-            if shortcut == .dismiss, let thread, thread.canAcceptDismissal, let review = thread.review, let closable, store.pending[closable.id] == nil {
+            let disposition = shortcut == .verify ? "verified" : "dismissed"
+            if let thread, thread.suggestedClose == disposition, let review = thread.review, let closable, store.pending[closable.id] == nil {
                 // The one button on screen, which can be undone like any answer.
-                store.decide(Decision(item: closable, action: .acceptDismissal(review: review.id)))
-            } else if let closable { state.resolve(shortcut == .verify ? "verified" : "dismissed", closable) }
+                store.decide(Decision(item: closable, action: .accept(review: review.id, disposition: disposition)))
+            } else if let closable { state.resolve(disposition, closable) }
         case .pullRequest: if let pullRequest { NSWorkspace.shared.open(pullRequest) }
         case .stop: if let run = state.current() { state.ask(true, run) }
         case .again:

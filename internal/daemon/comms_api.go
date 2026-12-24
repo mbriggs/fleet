@@ -575,7 +575,9 @@ func (d *Daemon) Report(ctx context.Context, caller fleet.Caller, r fleet.Report
 	if err := d.db.Report(ctx, auth.SessionID, r); err != nil {
 		return err
 	}
-	d.syncWorkReportToThread(ctx, auth.SessionID, auth.AgentID, r)
+	if r.Kind == fleet.ReportWork {
+		d.emitThreadChanged()
+	}
 	d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeAgents})
 	return nil
 }
@@ -586,13 +588,6 @@ func (d *Daemon) ResolveWork(ctx context.Context, caller fleet.Caller, agent fle
 	}
 	if err := d.db.ResolveWork(ctx, agent, r, revision); err != nil {
 		return err
-	}
-	if r.Kind == fleet.ReportWork {
-		if disp, ok := fleet.ThreadDispositionFromReport(r.State); ok && disp.IsTerminal() {
-			if thr, found, err := d.db.GetThreadByKey(ctx, agent, r.Key); err == nil && found {
-				_, _, _ = d.db.ResolveThread(ctx, thr.ID, disp, r.Detail, "operator", 0)
-			}
-		}
 	}
 	d.emitThreadChanged()
 	return nil

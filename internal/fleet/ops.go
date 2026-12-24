@@ -11,6 +11,29 @@ type OpsReview struct {
 	Question string `json:"question,omitempty"`
 }
 
+// IsReview is false for what Ops does elsewhere and for what you decide about its reviews.
+func (r OpsReview) IsReview() bool {
+	switch r.Action {
+	case "dispatch", "watching", "escalate":
+		return true
+	default:
+		_, ok := r.Recommends()
+		return ok
+	}
+}
+
+// Recommends returns how a thread closes if you accept this, for a recommendation.
+func (r OpsReview) Recommends() (ThreadDisposition, bool) {
+	switch r.Action {
+	case "recommend-dismiss":
+		return ThreadDismissed, true
+	case "recommend-verify":
+		return ThreadVerified, true
+	default:
+		return "", false
+	}
+}
+
 type OpsDecision struct {
 	OpsReview
 	ID             int64      `json:"id"`

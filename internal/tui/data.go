@@ -108,15 +108,33 @@ func opsVerdict(t fleet.ThreadSummary) string {
 		return "Ops escalated"
 	case r.Action == "recommend-dismiss":
 		return "Ops suggests dismissing"
+	case r.Action == "recommend-verify":
+		return "Ops suggests verifying"
 	default:
 		return ""
 	}
 }
 
-// canAccept matches when the web dashboard offers to accept a dismissal.
+// canAccept matches when the web dashboard offers to accept a recommendation.
 func canAccept(t fleet.ThreadSummary) bool {
-	return opsVerdict(t) != "" && t.Review.Action == "recommend-dismiss" && t.Review.Result != "unconfirmed" &&
+	if t.Review == nil {
+		return false
+	}
+	_, ok := t.Review.Recommends()
+	return ok && t.Review.Result != "unconfirmed" &&
 		!strings.HasPrefix(t.Review.Result, "failed") && !t.Working && !t.NeedsYou
+}
+
+// acceptVerb is what accepting the recommendation does to the thread. The recommendation can go away between
+// the two keys.
+func acceptVerb(t fleet.ThreadSummary) string {
+	if t.Review == nil {
+		return "close"
+	}
+	if to, _ := t.Review.Recommends(); to == fleet.ThreadVerified {
+		return "verify"
+	}
+	return "dismiss"
 }
 
 // buildItems puts the longest-waiting question first, then threads that need the operator,

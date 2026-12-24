@@ -461,7 +461,7 @@ func (m *Model) pressActionKey(name string) tea.Cmd {
 	return nil
 }
 
-// pressThreadKey takes two keys to accept a dismissal, like answering a question.
+// pressThreadKey takes two keys to accept a recommendation, like answering a question.
 func (m *Model) pressThreadKey(name string, t fleet.ThreadSummary) tea.Cmd {
 	accept := m.accept
 	m.accept = 0
@@ -474,7 +474,8 @@ func (m *Model) pressThreadKey(name string, t fleet.ThreadSummary) tea.Cmd {
 			m.say("Ops changed its suggestion, so nothing was sent.", true)
 			return nil
 		}
-		return m.send("/api/ops/"+strconv.FormatInt(accept, 10)+"/accept", nil, sentMsg{notice: "Thread dismissed.", closes: true})
+		to, _ := t.Review.Recommends()
+		return m.send("/api/ops/"+strconv.FormatInt(accept, 10)+"/accept", nil, sentMsg{notice: "Thread " + string(to) + ".", closes: true})
 	case name == "enter" || name == "r":
 		return m.openComposer(composeReply)
 	case name == "v":
