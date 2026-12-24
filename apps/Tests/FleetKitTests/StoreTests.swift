@@ -60,6 +60,7 @@ private actor Daemon: FleetAPI {
             """ }.joined(separator: ",") + "]"
         case _ where path.hasPrefix("/api/sessions?"): sessions
         case "/api/summary": summary
+        case "/api/ops/policy": closing
         case "/api/agents": "[" + agents.map { name in #"{"name":"\#(name)","paused":false,"circuit_tripped":false,"running":\#(busy ? 1 : 0),"waiting":0,"routines":[{"name":"nightly","description":"","schedule":"30 2 * * *","paused":false,"circuit_tripped":false}]}"# }.joined(separator: ",") + "]"
         case "/api/notifications": updates.map { "[" + $0.joined(separator: ",") + "]" } ?? "null"
         case "/api/health": #"{"tripped_circuits":0,"ops_watchdog":null,"ops_checks":[]}"#
@@ -77,7 +78,7 @@ private actor Daemon: FleetAPI {
         if let refusal { throw refusal }
         var parts: [String] = []
         for (name, path) in [("questions", "/api/questions?pending=true"), ("threads", "/api/threads?"), ("agents", "/api/agents"), ("sessions", "/api/sessions?"),
-                             ("health", "/api/health"), ("summary", "/api/summary"), ("updates", "/api/notifications")] { parts.append("\"\(name)\":\(body(path))") }
+                             ("health", "/api/health"), ("summary", "/api/summary"), ("closing", "/api/ops/policy"), ("updates", "/api/notifications")] { parts.append("\"\(name)\":\(body(path))") }
         let json = "{\"sessions_partial\":false," + parts.joined(separator: ",") + "}"
         if json == tag { return nil }
         sent += 1
@@ -97,6 +98,19 @@ private actor Daemon: FleetAPI {
     var summary = "null"
     func summarize() { summary = #"{"day":"2026-12-22","agent_id":"ops","session_id":"s","body":"Quiet.","created_at":"2026-12-22T07:00:00.000Z","updated_at":"2026-12-22T07:00:00.000Z","seen_at":null}"# }
 
+    /// What Ops closed. An undo turns closing off, as Fleet does.
+    var closing = "null"
+    var revision = 4
+    func revise(_ to: Int) { revision = to; letOpsClose("off", stoppedBy: 12) }
+    func letOpsClose(_ level: String = "dismiss", stoppedBy: Int = 0) {
+        closing = #"{"level":"\#(level)","revision":\#(revision),"stopped_by":\#(stoppedBy),"closed_today":1,"daily_limit":10,"human_only":[],"recent":["#
+            + #"{"id":12,"at":"2026-12-22T09:00:00.000Z","actor":"ops","action":"dismiss","reason":"Cleared","evidence":"Depth 0","target":"Queue","agent":"api","thread":"thr_1","result":"dismissed"\#(stoppedBy == 12 ? #","corrected":true"# : "")}]}"#
+    }
+    func closeLater(_ id: Int64) {
+        closing = closing.replacing(#""recent":["#, with: #""recent":[{"id":\#(id),"at":"2026-12-22T10:00:00.000Z","actor":"ops","action":"dismiss","reason":"Cleared","target":"Disk","agent":"api","thread":"thr_2","result":"dismissed"},"#)
+    }
+    var bodies: [[String: JSON]] = []
+
     var busy = false
     func work(_ busy: Bool) { self.busy = busy }
 
@@ -111,6 +125,9 @@ private actor Daemon: FleetAPI {
 
     func send(_ method: String, _ path: String, _ body: [String: JSON]) async throws -> Data {
         posts.append(path)
+        bodies.append(body)
+        if path == "/api/ops/12/correct" { letOpsClose("off", stoppedBy: 12) }
+        if path == "/api/ops/policy", case .string(let level) = body["level"] { letOpsClose(level) }
         if method == "PATCH" {
             try? await Task.sleep(for: latency)
             guard let note else { throw FleetError.refused(status: 404, message: "not found") }
@@ -182,15 +199,21 @@ struct StoreTests {
     @Test func readingTheSummaryOfflineCountsOnceConnected() async throws {
         let (store, daemon, _) = await open()
         await daemon.summarize()
+        await daemon.letOpsClose()
         await store.refresh()
+        let listed = try #require(store.closing?.recent?.first?.id)
         await daemon.stop(true)
         await store.refresh()
         await store.read(try #require(store.summary))
         #expect(await daemon.posts.isEmpty)
+        // Ops closes another while you're away, which you haven't seen.
+        await daemon.closeLater(listed + 1)
         await daemon.stop(false)
         await store.refresh()
         for _ in 0..<200 where await daemon.posts.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         #expect(await daemon.posts.first == "/api/summary/2026-12-22/seen")
+        #expect(store.closing?.recent?.first?.id == listed + 1)
+        #expect(await daemon.bodies.first == ["closed": .int(listed)])
     }
 
     @Test func startingAThreadSendsOnce() async throws {
@@ -1387,6 +1410,29 @@ struct RuleTests {
         await store.read(store.summary!)
         for _ in 0..<5 { await store.refresh(); try? await Task.sleep(for: .milliseconds(20)) }
         #expect(await daemon.posts.count == 1)
+    }
+
+    @MainActor @Test func undoingAClosureTurnsClosingOffUntilYouAllowItAgain() async throws {
+        let daemon = Daemon([]), store = Store(api: daemon, undoDelay: .zero)
+        await daemon.letOpsClose()
+        await store.refresh()
+        let closed = try #require(store.closing?.recent?.first)
+        #expect(closed.target == "Queue" && closed.canUndo)
+        #expect(await store.undoClosing(closed.id))
+        #expect(store.closing?.level == "off" && store.closing?.stoppedBy == 12)
+        // It's still listed, but there's nothing left to undo.
+        #expect(store.closing?.recent?.map(\.canUndo) == [false])
+        let seen = try #require(store.closing)
+        // Another undo comes in between the notice and the click, which mustn't count as having seen it.
+        await daemon.revise(9)
+        await store.refresh()
+        #expect(store.closing?.revision == 9)
+        #expect(await store.letOpsClose(true, seen: seen))
+        #expect(store.closing?.level == "dismiss" && store.closing?.stoppedBy == 0)
+        // Fleet can tell whether closing was turned off since this was seen.
+        let sent = await daemon.bodies.last
+        #expect(sent?["revision"] == JSON.int(4))
+        #expect(store.problems.isEmpty)
     }
 
     @Test func aNotificationReadsWithoutItsMarkdown() {

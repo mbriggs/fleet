@@ -7,7 +7,7 @@ public enum Shortcut: String, CaseIterable, Identifiable, Sendable {
     case nextAgent = "Next agent", previousAgent = "Previous agent", earlierRun = "Earlier run", laterRun = "Later run"
     case answer = "Choose an answer", undo = "Undo an answer before it’s sent", ownAnswer = "Write your own answer"
     case reply = "Reply", verify = "Mark verified", dismiss = "Dismiss", pullRequest = "Open pull request"
-    case ops = "Ops", threadOps = "What Ops did on this thread", correct = "Correct Ops", alert = "First alert", onlyAgent = "Filter threads to this agent", closed = "Show or hide closed threads", tracks = "Show or hide routine tracks"
+    case ops = "Ops", threadOps = "What Ops did on this thread", correct = "Correct Ops", undoClosing = "Undo a thread Ops closed", alert = "First alert", onlyAgent = "Filter threads to this agent", closed = "Show or hide closed threads", tracks = "Show or hide routine tracks"
     case stop = "Stop the run", again = "Retry the run or start the routine", hold = "Pause or resume schedules", log = "Show the raw log", steps = "Show or hide every step"
     case newAgent = "New agent", newRoutine = "New routine", runLater = "Run once, later", delete = "Delete the routine or agent", holdRoutine = "Pause or resume the routine", limits = "Use suggested limits"
     case edit = "Edit", save = "Save", replace = "Save mine over a file that changed", useTheirs = "Drop mine for a file that changed", find = "Find in notes"
@@ -36,7 +36,7 @@ public enum Shortcut: String, CaseIterable, Identifiable, Sendable {
         case .limits: "g"
         case .definition, .memory, .faults: "i"
         case .save, .replace, .spend: "s"
-        case .useTheirs: "u"
+        case .useTheirs, .undoClosing: "u"
         case .steps: "k"
         case .find: "f"
         case .nextItem: "]"
@@ -67,7 +67,7 @@ public enum Shortcut: String, CaseIterable, Identifiable, Sendable {
     public var modifiers: EventModifiers {
         switch self {
         case .nextAgent, .previousAgent, .earlierRun, .laterRun, .ownAnswer, .hold, .memory, .timeline, .help, .newRoutine, .runLater, .closed, .replace, .useTheirs, .earlier, .later, .latest: [.command, .option]
-        case .verify, .dismiss, .pullRequest, .again, .log, .newAgent, .holdRoutine, .limits, .threadOps, .correct, .alert, .onlyAgent, .tracks, .steps, .faults, .spend: [.command, .shift]
+        case .verify, .dismiss, .pullRequest, .again, .log, .newAgent, .holdRoutine, .limits, .threadOps, .correct, .undoClosing, .alert, .onlyAgent, .tracks, .steps, .faults, .spend: [.command, .shift]
         case .goBack, .goForward, .taller, .shorter, .fit: [.command, .control]
         default: .command
         }
@@ -87,7 +87,7 @@ public enum Shortcut: String, CaseIterable, Identifiable, Sendable {
 
     static let groups: [(String, [Shortcut])] = [
         ("Questions", [.answer, .undo, .ownAnswer, .oldest, .alert]),
-        ("Threads", [.newThread, .reply, .verify, .dismiss, .pullRequest, .correct, .threadOps]),
+        ("Threads", [.newThread, .reply, .verify, .dismiss, .pullRequest, .correct, .undoClosing, .threadOps]),
         ("Agents and runs", [.stop, .again, .log, .steps, .hold, .nextAgent, .previousAgent, .earlierRun, .laterRun]),
         ("Notes and agents", [.find, .edit, .save, .replace, .useTheirs, .newRoutine, .runLater, .holdRoutine, .newAgent, .limits, .delete]),
         ("View", [.search, .goBack, .goForward, .nextItem, .previousItem, .threads, .summary, .spend, .ops, .definition, .memory, .faults, .drawer, .onlyAgent, .closed, .timeline, .tracks, .wider, .narrower, .taller, .shorter, .fit, .earlier, .later, .latest, .refresh, .help]),

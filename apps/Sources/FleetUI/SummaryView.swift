@@ -22,6 +22,7 @@ struct SummaryView: View {
             VStack(alignment: .leading, spacing: 0) {
                 hero(page)
                 if let notice = store.problems["summary"] { NoticeRow(notice: notice).padding(.horizontal, Measure.edge).padding(.top, 20) }
+                ClosingStopped(store: store).padding(.top, 14).padding(.bottom, 12)
                 if let page {
                     ForEach(page.sections.filter { $0.kind == .needsYou }) { needs($0) }
                     let watching = page.sections.filter { $0.kind == .watching }, others = page.sections.filter { $0.kind != .needsYou && $0.kind != .watching }
@@ -79,7 +80,13 @@ struct SummaryView: View {
 
     private var next: String? { routine?.nextRunAt.map { "The first one comes " + (Calendar.current.isDate($0, inSameDayAs: now) ? "today" : "on " + $0.formatted(.dateTime.weekday(.wide))) + " at " + clock($0) } }
 
-    private var messages: some View { UpdateList(store: store, state: state, updates: updates, now: now, namesAgent: true) }
+    /// What Fleet itself knows about the day.
+    private var messages: some View {
+        VStack(alignment: .leading, spacing: 34) {
+            ClosedByOps(store: store, state: state)
+            UpdateList(store: store, state: state, updates: updates, now: now, namesAgent: true)
+        }
+    }
 
     // MARK: How the day went
 
@@ -163,8 +170,8 @@ struct SummaryView: View {
                 .frame(maxWidth: 940, alignment: .leading)
             }
         }
-        .foregroundStyle(Theme.text).padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 10)
-        .frame(maxWidth: .infinity, alignment: .leading).background(left.isEmpty ? Theme.field : Theme.waiting, in: .rect(cornerRadius: 10)).padding(.horizontal, Measure.edge - 8)
+        .foregroundStyle(Theme.text).padding(.horizontal, 24).padding(.top, 16).padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .leading).background(left.isEmpty ? Theme.field : Theme.waiting, in: .rect(cornerRadius: 10)).padding(.horizontal, Measure.edge - 12)
     }
 
     /// The whole item leads to what it's about, if that's still waiting.

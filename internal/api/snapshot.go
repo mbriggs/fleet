@@ -20,6 +20,8 @@ type SnapshotResponse struct {
 	SessionsPartial bool                `json:"sessions_partial"`
 	Work            []fleet.WorkItem    `json:"work"`
 	Summary         *fleet.DailySummary `json:"summary"`
+	// Closing is what Ops may close by itself, and what it closed lately.
+	Closing fleet.OpsPolicy `json:"closing"`
 	// Updates are what agents and Fleet told the operator in the last day, newest first.
 	Updates []NotificationDTO `json:"updates"`
 }

@@ -177,6 +177,20 @@ func midnight() fleet.Timestamp {
 	return fleet.NewTimestamp(time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()))
 }
 
+func (d *Daemon) opsPolicy(ctx context.Context) (fleet.OpsPolicy, error) {
+	p, err := d.db.OpsPolicy(ctx, midnight())
+	if err != nil {
+		return p, err
+	}
+	p.Recent, err = d.closedLately(ctx, time.Now())
+	return p, err
+}
+
+// closedLately goes back to yesterday, or as far as it takes to include every closure you haven't been told about.
+func (d *Daemon) closedLately(ctx context.Context, now time.Time) ([]fleet.OpsDecision, error) {
+	return d.db.ClosedLately(ctx, fleet.NewTimestamp(time.Date(now.Year(), now.Month(), now.Day()-1, 0, 0, 0, 0, now.Location())))
+}
+
 func (d *Daemon) closeForOps(ctx context.Context, a *fleet.OpsDecision) error {
 	if a.DuplicateOf != "" {
 		other, err := d.db.ResolveThreadRef(ctx, a.DuplicateOf)
@@ -196,7 +210,7 @@ func (d *Daemon) OpsPolicy(ctx context.Context, caller fleet.Caller) (fleet.OpsP
 	if err := caller.RequireOperator(); err != nil {
 		return fleet.OpsPolicy{}, err
 	}
-	return d.db.OpsPolicy(ctx, midnight())
+	return d.opsPolicy(ctx)
 }
 
 func (d *Daemon) OpsDecision(ctx context.Context, caller fleet.Caller, id int64) (fleet.OpsDecision, error) {
@@ -219,7 +233,7 @@ func (d *Daemon) SetOpsLevel(ctx context.Context, caller fleet.Caller, level fle
 		return fleet.OpsPolicy{}, err
 	}
 	d.emitThreadChanged()
-	return d.db.OpsPolicy(ctx, midnight())
+	return d.opsPolicy(ctx)
 }
 
 // SetHumanOnly keeps an agent's threads, or a single one, for you to close, or stops doing so.
@@ -239,7 +253,7 @@ func (d *Daemon) SetHumanOnly(ctx context.Context, caller fleet.Caller, req flee
 		return fleet.OpsPolicy{}, err
 	}
 	d.emitThreadChanged()
-	return d.db.OpsPolicy(ctx, midnight())
+	return d.opsPolicy(ctx)
 }
 
 func (d *Daemon) humanOnly(ctx context.Context, req fleet.HumanOnlyChange) (fleet.OpsHumanOnly, error) {

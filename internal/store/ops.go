@@ -200,7 +200,11 @@ func (d *Database) OpsHistory(ctx context.Context, f fleet.OpsFilter) ([]fleet.O
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
 	args = append(args, clampLimit(f.Limit, 100, 500))
-	rows, err := d.db.QueryContext(ctx, q+" ORDER BY a.id DESC LIMIT ?", args...)
+	return d.decisions(ctx, q+" ORDER BY a.id DESC LIMIT ?", args...)
+}
+
+func (d *Database) decisions(ctx context.Context, query string, args ...any) ([]fleet.OpsDecision, error) {
+	rows, err := d.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, sqlErr(err)
 	}

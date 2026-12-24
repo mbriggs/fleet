@@ -145,6 +145,7 @@ final class Keyboard {
             online && (routine != nil || (state.page == .definition ? agent?.startsAlone == true : run?.canRetry == true))
         case .newRoutine, .runLater: online && agent != nil
         case .correct: online && state.page == .work && state.openRun == nil && closable != nil && (thread?.opsVerdict ?? thread?.opsNote) != nil && store.pending[state.selected ?? ""] == nil
+        case .undoClosing: online && state.closedByOps.map { !store.working.contains(Store.correcting($0.id)) } ?? false
         case .alert: !store.snapshot.alerts.isEmpty
         case .onlyAgent: state.lane != nil
         case .tracks: state.page == .work && state.showsTimeline
@@ -217,6 +218,7 @@ final class Keyboard {
         case .faults: state.overlay = .faults
         case .threadOps: state.toggleOps(thread: state.page == .ops ? state.opsThread : thread?.id)
         case .correct: if let thread { state.overlay = .correct(thread) }
+        case .undoClosing: if let entry = state.closedByOps { Task { _ = await store.undoClosing(entry.id) } }
         case .alert: if let alert = store.snapshot.alerts.first { state.open(alert) }
         case .onlyAgent: state.toggleFilter()
         case .closed: state.showsList = true; state.showsClosed.toggle()
@@ -290,7 +292,7 @@ struct FleetCommands: Commands {
             MenuItems(keyboard, [[.threads, .summary, .spend, .ops], [.definition, .memory, .faults], [.drawer, .closed, .onlyAgent], [.timeline, .tracks, .wider, .narrower], [.taller, .shorter, .fit], [.earlier, .later, .latest], [.refresh], []])
         }
         CommandMenu("Go") { MenuItems(keyboard, [[.goBack, .goForward], [.search, .find], [.oldest, .alert, .nextItem, .previousItem], [.nextAgent, .previousAgent], [.earlierRun, .laterRun]]) }
-        CommandMenu("Thread") { MenuItems(keyboard, [[.reply, .ownAnswer], [.verify, .dismiss], [.pullRequest], [.correct, .threadOps]]) }
+        CommandMenu("Thread") { MenuItems(keyboard, [[.reply, .ownAnswer], [.verify, .dismiss], [.pullRequest], [.correct, .undoClosing, .threadOps]]) }
         CommandMenu("Agent") { MenuItems(keyboard, [[.stop, .again], [.log, .steps], [.hold, .holdRoutine], [.limits], [.delete]]) }
         CommandGroup(replacing: .help) { MenuItems(keyboard, [[.help]]) }
     }

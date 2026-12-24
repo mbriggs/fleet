@@ -183,6 +183,12 @@ private struct ThreadFooter: View {
             if case .thread = item {
                 if let pending = store.pending[item.id] {
                     PendingRow(store: store, id: item.id, pending: pending).padding(.horizontal, 14).background(Theme.yellow)
+                } else if let entry = state.closedByOps {
+                    HStack(spacing: 12) {
+                        Text("Ops closed this thread.").font(.fleet(13.5, 600)).foregroundStyle(Theme.text)
+                        UndoClosing(store: store, entry: entry, hasKey: true)
+                    }
+                    if let problem = store.problems[Store.correcting(entry.id)] { NoticeRow(notice: problem) }
                 } else if state.selectionGone {
                     Text(state.detail?.thread.isClosed == true ? "This thread is closed. Replying opens it again." : "This thread was closed.").font(.fleet(13.5, 600)).foregroundStyle(Theme.text)
                 }
@@ -347,6 +353,7 @@ private struct ReviewRow: View {
             if hasTitle { Text(thread.opsVerdict ?? thread.opsNote ?? "").font(.fleet(asks ? 15 : 13.5, 640)).padding(.bottom, -5) }
             Notes(text: thread.review?.reason ?? "", lazy: false, size: asks ? 15 : 13.5)
             if let evidence = thread.review?.evidence, !evidence.isEmpty { aside("What it’s based on", evidence) }
+            if let held = thread.review?.held, !held.isEmpty { aside("Left for you", held.prefix(1).uppercased() + held.dropFirst()) }
             if let revisit = thread.review?.revisit, !revisit.isEmpty { aside("Looks again when", revisit) }
             if let review = thread.review, store.pending[Item.thread(thread).id] == nil, !state.selectionGone {
                 HStack(spacing: 18) {

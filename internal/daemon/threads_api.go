@@ -43,6 +43,8 @@ type ThreadDetail struct {
 	Settled []fleet.QuestionRecord `json:"settled"`
 	// Origin is the run that opened it, when nobody asked for it in a post.
 	Origin *fleet.SessionRecord `json:"origin"`
+	// ClosedByOps is how Ops closed it, for the operator, who can undo that.
+	ClosedByOps *fleet.OpsDecision `json:"closed_by_ops,omitempty"`
 }
 
 // StartThread creates a single-owner thread with an opening post and starts its first execution turn.
@@ -307,7 +309,14 @@ func (d *Daemon) GetThreadDetail(ctx context.Context, caller fleet.Caller, ref s
 	if err != nil {
 		return ThreadDetail{}, err
 	}
+	var closed *fleet.OpsDecision
+	if !caller.IsAgent() {
+		if closed, err = d.db.ClosedByOps(ctx, rec.ID); err != nil {
+			return ThreadDetail{}, err
+		}
+	}
 	return ThreadDetail{
+		ClosedByOps:      closed,
 		Origin:           threadOrigin(caller, rec, posts, sessions),
 		Settled:          settled,
 		Thread:           summary,

@@ -34,8 +34,13 @@ func (h handlers) apiWriteSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handlers) apiSummarySeen(w http.ResponseWriter, r *http.Request) {
+	var req api.SummarySeenRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
 	day := r.PathValue("day")
-	if err := h.d.MarkSummarySeen(r.Context(), callerFromRequest(r), day); err != nil {
+	if err := h.d.MarkSummarySeen(r.Context(), callerFromRequest(r), day, req.Closed); err != nil {
 		writeError(w, err)
 		return
 	}

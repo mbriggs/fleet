@@ -136,6 +136,7 @@ private let bin = ProcessInfo.processInfo.environment["FLEET_BIN"]
         #expect(try await store.updates().contains { $0.body == "The disk is fine" && $0.agentId == "worker" })
         #expect(try await run("ops", store).summary == "Asked for a check")
         #expect(try await store.opsHistory(OpsFilter()).contains { $0.action == "run" && $0.reason == "The disk may be full" })
+        #expect(store.closing?.level == "off" && store.closing?.recent == [])
         // These agents spend nothing, so this only shows that the page loads.
         _ = try await store.spend(days: 7)
         await store.loadPast()

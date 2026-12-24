@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -28,6 +29,8 @@ type OpsPolicy struct {
 	ClosedToday int            `json:"closed_today"`
 	DailyLimit  int            `json:"daily_limit"`
 	HumanOnly   []OpsHumanOnly `json:"human_only"`
+	// Recent are the threads Ops closed lately, newest first.
+	Recent []OpsDecision `json:"recent"`
 }
 
 // OpsHumanOnly names an agent or a single thread that only you close.
@@ -99,4 +102,70 @@ func (r OpsReview) ValidateDismissal() error {
 // Unknowns are the risks it hasn't ruled out.
 func (r OpsReview) Unknowns() []string {
 	return slices.DeleteFunc(slices.Clone(OpsRisks), func(risk string) bool { return slices.Contains(r.RuledOut, risk) })
+}
+
+// ClosedByOps lists the threads Ops closed, and how to undo each. It's empty if there are none.
+func ClosedByOps(closed []OpsDecision) string {
+	if len(closed) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Closed by Ops\n")
+	for _, a := range closed {
+		fmt.Fprintf(&b, "\n- %s (%s): %s", strings.Join(strings.Fields(a.Target), " "), a.Agent, sentence(a.Reason))
+		if a.Evidence != "" {
+			fmt.Fprintf(&b, " Evidence: %s", sentence(a.Evidence))
+		}
+		if a.Corrected {
+			b.WriteString(" You undid this.")
+		} else {
+			fmt.Fprintf(&b, " To undo: fleet ops undo %d", a.ID)
+		}
+	}
+	return b.String()
+}
+
+// LastClosed is the latest of the closures listed, or 0.
+func LastClosed(closed []OpsDecision) int64 {
+	var last int64
+	for _, a := range closed {
+		last = max(last, a.ID)
+	}
+	return last
+}
+
+var (
+	address     = regexp.MustCompile("https?://\\S*[^\\s`*\\[\\]().,;]")
+	inAddress   = strings.NewReplacer("`", "%60", "*", "%2A", "[", "%5B", "]", "%5D")
+	unformatted = strings.NewReplacer("`", "'", "*", "\u2217", "](", "] (")
+)
+
+// literal is text that reads the same in Markdown, with its addresses still leading to the same place.
+func literal(s string) string {
+	return unformatted.Replace(address.ReplaceAllStringFunc(s, inAddress.Replace))
+}
+
+// WithClosed adds that list to a summary written in Markdown. What agents wrote loses its formatting there, so it
+// can't pass for Fleet's. The summary loses the marks around blocks of code: readers differ on where one ends, and
+// one left open would take in the list.
+func WithClosed(summary string, closed []OpsDecision) string {
+	list := ClosedByOps(closed)
+	if list == "" {
+		return summary
+	}
+	var b strings.Builder
+	for line := range strings.Lines(summary) {
+		if t := strings.TrimSpace(line); !strings.HasPrefix(t, "```") && !strings.HasPrefix(t, "~~~") {
+			b.WriteString(line)
+		}
+	}
+	return strings.TrimSpace(b.String()) + "\n\n" + literal(list)
+}
+
+func sentence(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if s != "" && !strings.ContainsAny(s[len(s)-1:], ".!?") {
+		s += "."
+	}
+	return s
 }

@@ -95,6 +95,9 @@ func (h handlers) snapshot(ctx context.Context, caller fleet.Caller, now time.Ti
 	if out.Summary, err = h.d.LatestSummary(ctx, caller); err != nil {
 		return out, err
 	}
+	if out.Closing, err = h.d.OpsPolicy(ctx, caller); err != nil {
+		return out, err
+	}
 
 	updates, err := h.d.ListNotifications(ctx, caller, nil, &yesterday, api.SnapshotUpdates)
 	if err != nil {
