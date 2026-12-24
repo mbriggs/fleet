@@ -42,6 +42,20 @@ public enum Item: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Everything the main screen shows, as Fleet sends it.
+struct Overview: Decodable, Sendable {
+    var health: Health
+    var questions: [Question]?
+    var threads: [ThreadSummary]?
+    var agents: [Agent]?
+    var sessions: [Session]?
+    /// Whether there are older runs than those listed.
+    var sessionsPartial: Bool
+    var work: [Trouble.Work]?
+    var summary: DailySummary?
+    var undelivered: [Update]?
+}
+
 /// Everything the main screen shows, loaded together.
 public struct Snapshot: Equatable, Sendable {
     public var questions: [Question]
@@ -102,6 +116,9 @@ public struct Snapshot: Equatable, Sendable {
     public func session(_ id: String, of agent: String) -> Session? {
         runs[agent]?.first { $0.id == id } ?? skips[agent]?.first { $0.id == id }
     }
+
+    /// Whether that agent is the one that looks after the others.
+    public func isOps(_ agent: String?) -> Bool { agents.contains { $0.isOps && $0.name == agent } }
 
     /// Prefers the thread's title, which says what the run was for.
     public func title(of run: Session) -> String {

@@ -67,10 +67,10 @@ struct QuietField: View {
 
     var body: some View {
         TextField(text: $text) { EmptyView() }
-            .textFieldStyle(.plain).font(mono ? .system(size: size - 0.5, design: .monospaced) : .fleet(size, size > 13 ? 400 : 500)).foregroundStyle(bad ? Theme.failed : Theme.text).focused($focused)
+            .textFieldStyle(.plain).font(mono ? .code(size - 0.5) : .fleet(size, size > 13 ? 400 : 500)).foregroundStyle(bad ? Theme.failed : Theme.text).focused($focused)
             .opacity(mono && !focused && !text.isEmpty ? 0 : 1)
             // A path's end says the most, so that's what stays when it doesn't fit.
-            .overlay(alignment: .leading) { if mono, !focused { Text(verbatim: text).font(.system(size: size - 0.5, design: .monospaced)).foregroundStyle(bad ? Theme.failed : Theme.text).lineLimit(1).truncationMode(.head).allowsHitTesting(false).accessibilityHidden(true) } }
+            .overlay(alignment: .leading) { if mono, !focused { Text(verbatim: text).font(.code(size - 0.5)).foregroundStyle(bad ? Theme.failed : Theme.text).lineLimit(1).truncationMode(.head).allowsHitTesting(false).accessibilityHidden(true) } }
             .onKeyPress(.escape) { focused = false; return .handled }
             .onSubmit { focused = false }
             .onChange(of: focused) { if !focused { left() } }

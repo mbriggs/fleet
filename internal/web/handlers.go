@@ -288,6 +288,8 @@ func (h handlers) apiLiveWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	shutdownDone := h.d.ShutdownContext().Done()
+	// Agents stream every line they print, which is a lot to send to an app that shows none of it.
+	quiet := parseBoolQuery(r, "quiet")
 
 	for {
 		select {
@@ -297,6 +299,9 @@ func (h handlers) apiLiveWS(w http.ResponseWriter, r *http.Request) {
 			_ = conn.Close(websocket.StatusGoingAway, "daemon shutting down")
 			return
 		case ev := <-evCh:
+			if quiet && (ev.Type == fleet.DomainSessionOutput || ev.Type == fleet.DomainMetricRecorded) {
+				continue
+			}
 			data, err := api.MarshalLiveEvent(ev)
 			if err != nil {
 				continue

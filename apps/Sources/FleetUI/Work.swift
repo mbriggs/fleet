@@ -6,8 +6,14 @@ struct NewThread: View {
     var store: Store
     @Bindable var state: WindowState
     @FocusState private var focused: Bool
+    #if os(macOS)
+    private static let inset = 9.0, tall = 150.0
+    #else
+    // It has an inset of its own there, and the button below has to stay clear of the keyboard.
+    private static let inset = 1.0, tall = 100.0
+    #endif
 
-    private var agent: Agent? { store.snapshot.agents.first { $0.name == state.newAgent } ?? store.snapshot.agents.first { $0.name == store.lane } ?? store.snapshot.agents.first }
+    private var agent: Agent? { store.snapshot.agents.first { $0.name == state.newAgent } ?? store.snapshot.agents.first { $0.name == state.lane } ?? store.snapshot.agents.first }
 
     var body: some View {
         @Bindable var store = store
@@ -36,7 +42,7 @@ struct NewThread: View {
                     }
                     TextEditor(text: $store.drafts[default: Store.newThread])
                         .font(.fleet(14)).foregroundStyle(Theme.text).scrollContentBackground(.hidden).focused($focused)
-                        .padding(.horizontal, 7).padding(.vertical, 9).frame(height: 150)
+                        .padding(.horizontal, 7).padding(.vertical, Self.inset).frame(height: Self.tall)
                         .overlay(alignment: .topLeading) {
                             if text.isEmpty {
                                 Text("What should \(agent.name) do?").font(.fleet(14)).foregroundStyle(Theme.muted).padding(.leading, 12).padding(.top, 9)
@@ -88,19 +94,23 @@ struct NewThread: View {
         return "Works \(place)\(end)."
     }
 
-    private func start() {
+    private func start() { if let agent { Task { await state.start(agent) } } }
+}
+
+extension WindowState {
+    /// Starts a thread from the New thread form and opens it, unless you've gone elsewhere or begun another by then.
+    func start(_ agent: Agent) async {
         let text = store.drafts[default: Store.newThread]
-        guard let agent, !text.allSatisfy(\.isWhitespace) else { return }
-        let mine = state.composition
-        let title = state.newTitle.trimmingCharacters(in: .whitespacesAndNewlines), ongoing = agent.repoPath == nil && state.ongoing
-        Task {
-            guard await store.startThread(agent.name, text.trimmingCharacters(in: .whitespacesAndNewlines), title: title, ongoing: ongoing) else { return }
-            guard state.composition == mine, store.drafts[Store.newThread] == nil else { return }
-            state.newAgent = nil
-            state.newTitle = ""
-            if state.overlay == .newThread { state.overlay = nil }
-            state.showActivity()
-        }
+        guard !text.allSatisfy(\.isWhitespace) else { return }
+        let mine = composition, from = turns
+        let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines), ongoing = agent.repoPath == nil && ongoing
+        guard let start = await store.startThread(agent.name, text.trimmingCharacters(in: .whitespacesAndNewlines), title: title, ongoing: ongoing) else { return }
+        guard composition == mine, store.drafts[Store.newThread] == nil else { return }
+        newAgent = nil
+        newTitle = ""
+        if overlay == .newThread { overlay = nil }
+        guard turns == from else { return }
+        if let thread = start.thread { show(started: thread) } else { showActivity() }
     }
 }
 

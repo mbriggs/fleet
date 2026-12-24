@@ -7,7 +7,7 @@ struct FaultBanner: View {
     var state: WindowState
 
     var body: some View {
-        let missed = state.missed(store)
+        let missed = state.missed()
         let words = missed.count == 1 ? ["\(missed[0].agentId.map { "A message from " + $0 } ?? "A message") didn’t reach you: \(cleanLine(missed[0].body).replacingOccurrences(of: "**", with: ""))"] : missed.isEmpty ? [] : ["\(missed.count) messages didn’t reach you"]
         Button { state.overlay = .faults } label: { Banner(text: (store.snapshot.faults.map(\.text) + words).joined(separator: ". ")) }
             .buttonStyle(.plain).tip(.faults, "What went wrong").accessibilityHint("Shows what went wrong")
@@ -21,7 +21,7 @@ struct FaultPanel: View {
     @State private var problem: String?
 
     var body: some View {
-        let faults = store.snapshot.faults, missed = state.missed(store)
+        let faults = store.snapshot.faults, missed = state.missed()
         Overlay(title: faults.isEmpty ? "Messages that didn’t reach you" : "What went wrong", width: 600, close: { state.overlay = nil }) {
             VStack(alignment: .leading, spacing: 18) {
                 Capped(limit: 440) {
@@ -39,7 +39,7 @@ struct FaultPanel: View {
                     .scrollBounceBehavior(.basedOnSize)
                 }
                 if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) }
-                if !missed.isEmpty { SubmitButton(state: state, verb: "Got it", ready: true) { state.dismissMissed(store); if store.snapshot.faults.isEmpty { state.overlay = nil } } }
+                if !missed.isEmpty { SubmitButton(state: state, verb: "Got it", ready: true) { state.dismissMissed(); if store.snapshot.faults.isEmpty { state.overlay = nil } } }
             }
             .foregroundStyle(Theme.text).padding(20)
         }
@@ -51,13 +51,22 @@ struct FaultPanel: View {
             switch fault.kind {
             case .ops:
                 Text("Nothing is looking after your agents until Ops runs again.").font(.fleet(13.5)).foregroundStyle(Theme.muted)
-                Button("Open Ops") { state.overlay = nil; if state.page != .ops { state.toggleOps(store) } }.tip(.ops)
+                Button("Open Ops") {
+                    state.overlay = nil
+                    #if os(macOS)
+                    if state.page != .ops { state.toggleOps() }
+                    #else
+                    // It can be open behind the list.
+                    state.start(at: .ops)
+                    #endif
+                }
+                .tip(.ops)
             case .telegram: Text("Fleet can’t reach Telegram. Until it can, messages and questions show only here.").font(.fleet(13.5)).foregroundStyle(Theme.muted)
             case .schedules:
                 Text("Each stopped itself after failing several times in a row. Resume it once you’ve fixed the cause.").font(.fleet(13.5)).foregroundStyle(Theme.muted)
                 ForEach(store.snapshot.agents) { agent in
-                    if agent.circuitTripped { Button("Open \(agent.name)") { state.overlay = nil; store.select(lane: agent.name); state.openDefinition(of: agent.name, store) } }
-                    ForEach((agent.routines ?? []).filter(\.circuitTripped), id: \.name) { routine in Button("Open \(routine.name), of \(agent.name)") { state.overlay = nil; state.open(routine: routine.name, of: agent.name, store) } }
+                    if agent.circuitTripped { Button("Open \(agent.name)") { state.overlay = nil; state.openDefinition(of: agent.name) } }
+                    ForEach((agent.routines ?? []).filter(\.circuitTripped), id: \.name) { routine in Button("Open \(routine.name), of \(agent.name)") { state.overlay = nil; state.open(routine: routine.name, of: agent.name) } }
                 }
             }
         }
@@ -73,15 +82,7 @@ struct FaultPanel: View {
             Notes(text: update.body, lazy: false).fixedSize(horizontal: false, vertical: true)
             if let why = update.undelivered, !why.isEmpty { Text(verbatim: "Why: " + why).font(.fleet(13)).foregroundStyle(Theme.failed).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if let run = update.sessionId, !run.isEmpty {
-                Button("Open run") {
-                    Task {
-                        do {
-                            let run = try await store.session(run)
-                            state.overlay = nil
-                            state.open(run, from: store)
-                        } catch { problem = (error as? FleetError)?.text ?? "Couldn’t open the run." }
-                    }
-                }
+                Button("Open run") { state.follow(run: run) { problem = $0 } }
                 .buttonStyle(FleetButton(look: .plain, ink: Theme.muted))
             }
         }

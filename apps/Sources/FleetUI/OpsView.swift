@@ -16,6 +16,7 @@ struct OpsView: View {
     @State private var picksDay = false
     @State private var isWide = true
     @State private var isWidest = false
+    @Environment(\.isNarrow) private var isNarrow
     /// The latest entries that pass the filter, whatever the day. The timeline shows these.
     @State private var latest: [OpsEntry] = []
     @State private var latestFor: OpsFilter?
@@ -37,11 +38,11 @@ struct OpsView: View {
             if filter.thread != nil { header } else {
                 VStack(alignment: .leading, spacing: 20) {
                     hero
-                if state.showsTimeline, let ops { OpsStrip(store: store, state: state, ops: ops, entries: latest, isPartial: latest.count == Store.opsLimit, now: now, picked: $picked) { reveal($0) } }
+                if showsStrip, let ops { OpsStrip(store: store, state: state, ops: ops, entries: latest, isPartial: latest.count == Store.opsLimit, now: now, picked: $picked) { reveal($0) } }
                 }
-                .padding(.bottom, state.showsTimeline ? 10 : 22)
+                .padding(.bottom, showsStrip ? 10 : 22)
                 // It's deep green by day too, so what's on it takes the colors of the night.
-                .environment(\.colorScheme, .dark).background(Theme.hero).zIndex(1)
+                .environment(\.colorScheme, .dark).crowned(Theme.hero).zIndex(1)
                 waiting
             }
             HStack(alignment: .top, spacing: Measure.gutter) {
@@ -68,6 +69,9 @@ struct OpsView: View {
         }
         .task(id: Follow(filter: undated, reloads: reloads, loads: state.page == .ops ? store.loads : nil)) { await follow() }
     }
+
+    /// A folded phone is too narrow to tell an hour's marks apart.
+    private var showsStrip: Bool { state.showsTimeline && !isNarrow }
 
     /// The time and the mark, down the side of the history.
     static let gutter = 76.0
@@ -156,28 +160,28 @@ struct OpsView: View {
 
     private var header: some View {
         let about = filter.thread.flatMap { id in store.snapshot.threads.first { $0.id == id } ?? store.past?.first { $0.id == id } }
-        return PageHeader(agent: ops?.name ?? "ops", title: "Ops on " + (about.map { cleanLine($0.title) } ?? "this thread"), isOps: true, open: ops.map { ops in { state.openDefinition(of: ops.name, store) } }, hasKey: store.lane == ops?.name) {
+        return PageHeader(agent: ops?.name ?? "ops", title: "Ops on " + (about.map { cleanLine($0.title) } ?? "this thread"), isOps: true, open: ops.map { ops in { state.openDefinition(of: ops.name) } }, hasKey: state.lane == ops?.name) {
             Text("What it decided and did here").font(.fleet(13)).foregroundStyle(Theme.muted).padding(.top, 2)
         } actions: {
-            Button("Show everything") { state.toggleOps(store) }.tip(.ops, "What Ops did on every thread")
-        } corner: { CloseButton(name: "Ops", escapes: state.confirming == nil && state.correcting == nil) { state.back(store) } }
+            Button("Show everything") { state.toggleOps() }.tip(.ops, "What Ops did on every thread")
+        } corner: { CloseButton(name: "Ops", escapes: state.confirming == nil && state.correcting == nil) { state.back() } }
     }
 
     /// The state of things in a sentence, made like the tops of the summary and spend.
     private var hero: some View {
-        HStack(alignment: .top, spacing: 20) {
-            Button { if let ops { state.openDefinition(of: ops.name, store) } } label: { Glyph(ops?.name ?? "ops", size: 56, color: Theme.barOps).contentShape(.rect) }
+        Hero(spacing: 6, hasActions: ops != nil) {
+            Button { if let ops { state.openDefinition(of: ops.name) } } label: { Glyph(ops?.name ?? "ops", size: Measure.crest, color: Theme.barOps).contentShape(.rect) }
                 .buttonStyle(.plain).disabled(ops == nil).help("Open \(ops?.name ?? "Ops")").accessibilityLabel("Open Ops").padding(.top, 5)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(headline).font(.fleet(31, 700, width: 88)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+        } words: {
+            Group {
+                Text(headline).font(.fleet(Measure.headline, 700, width: 88)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                 Text(verbatim: checks).font(.fleet(14)).foregroundStyle(Theme.heroMuted)
             }
-            Spacer(minLength: 12)
-            HStack(spacing: 6) {
-                if let ops { Button("Settings") { state.openDefinition(of: ops.name, store) }.buttonStyle(FleetButton(look: .outline, ink: Theme.paper)).help("How Ops runs, its limits and its routines") }
-                CloseButton(name: "Ops", escapes: state.confirming == nil && state.correcting == nil, ink: Theme.paper) { state.back(store) }
+        } corner: {
+            Group {
+                if let ops { Button("Settings") { state.openDefinition(of: ops.name) }.buttonStyle(FleetButton(look: .outline, ink: Theme.paper)).help("How Ops runs, its limits and its routines") }
+                CloseButton(name: "Ops", escapes: state.confirming == nil && state.correcting == nil, ink: Theme.paper) { state.back() }
             }
-            .fixedSize()
         }
         .foregroundStyle(Theme.paper).padding(.leading, Measure.edge).padding(.trailing, 20).padding(.top, 22)
     }
@@ -212,7 +216,7 @@ struct OpsView: View {
                 Text(verbatim: "\(first.opsVerdict!): \(cleanLine(first.title))").font(.fleet(14, 620)).lineLimit(2)
                 Text(verbatim: first.agentId + (asks.count > 1 ? ", with \(asks.count - 1) more after it" : "")).font(.fleet(12.5))
             } action: {
-                Button { state.showActivity(); store.select(.thread(first)) } label: { Onward("Review").contentShape(.rect) }.buttonStyle(.plain).help("Open this thread")
+                Button { state.show(.thread(first)) } label: { Onward("Review").contentShape(.rect) }.buttonStyle(.plain).help("Open this thread")
             }
         }
     }
@@ -253,7 +257,7 @@ struct OpsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     SectionTitle("Keeping an eye on")
                     ForEach(watched) { thread in
-                        Button { state.showActivity(); store.select(.thread(thread)) } label: {
+                        Button { state.show(.thread(thread)) } label: {
                             HStack(alignment: .top, spacing: 10) {
                                 Glyph(thread.agentId, size: 16, color: Theme.agent(thread.agentId, isOps: thread.agentId == ops?.name)).padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 2) {
@@ -443,9 +447,9 @@ private struct OpsRow: View {
             if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) }
             HStack(spacing: 18) {
                 if !details.isEmpty { Button(showsWhy ? "Hide details" : "Details") { showsWhy.toggle() }.help("What it’s based on, and when Ops looks again") }
-                if hasThread, let thread = entry.thread, !thread.isEmpty { Button("Open thread") { go { let thread = try await store.thread(thread); return { store.select(.thread(thread)); state.showActivity() } } } }
+                if hasThread, let thread = entry.thread, !thread.isEmpty { Button("Open thread") { state.follow(thread: thread) { problem = $0 } } }
                 if let run = entry.followUp ?? entry.session, !run.isEmpty {
-                    Button(entry.followUp == nil ? "Open run" : "Open follow-up") { go { let run = try await store.session(run); return { store.select(lane: run.agentId); state.open(run, from: store) } } }
+                    Button(entry.followUp == nil ? "Open run" : "Open follow-up") { state.follow(run: run) { problem = $0 } }
                 }
                 if entry.canCorrect, state.correcting != entry.id { Button("Correct…") { state.correcting = entry.id }.help("Tell Ops what it got wrong") }
                 // Corrections name the entry they're about.
@@ -473,16 +477,6 @@ private struct OpsRow: View {
     private var details: [(String, String)] {
         [("What it’s based on", entry.evidence), ("What it expects", entry.expected), ("Looks again", entry.revisit), ("Asked", entry.question),
          ("Remembered", entry.preference.map { $0.isEmpty ? "" : $0 + remembered }), ("Follow-up", entry.followUpStatus)].compactMap { name, text in text.flatMap { $0.isEmpty ? nil : (name, $0) } }
-    }
-
-    /// Leaves this page once what it leads to has loaded, unless you've gone elsewhere by then.
-    private func go(_ load: @escaping () async throws -> () -> Void) {
-        // A later link wins over this one.
-        state.turns += 1
-        let turn = state.turns
-        Task {
-            do { let leave = try await load(); if state.turns == turn, state.overlay == nil { leave() } } catch { problem = (error as? FleetError)?.text ?? "Couldn’t open it." }
-        }
     }
 }
 
@@ -573,16 +567,7 @@ struct AlertPanel: View {
                 if !alert.detail.isEmpty { Text(message(alert.detail)).font(.fleet(14)).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
                 if let at = alert.at { Text(age(at, now: .now) + " ago").font(.fleet(12.5)).foregroundStyle(Theme.muted) }
                 if let run = alert.session, !run.isEmpty {
-                    Button("Open run") {
-                        Task {
-                            do {
-                                let run = try await store.session(run)
-                                store.select(lane: run.agentId)
-                                state.open(run)
-                                state.overlay = nil
-                            } catch { problem = (error as? FleetError)?.text ?? "Couldn’t open the run." }
-                        }
-                    }
+                    Button("Open run") { state.follow(run: run) { problem = $0 } }
                     .buttonStyle(FleetButton(look: .plain, ink: Theme.text))
                 }
                 if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) }

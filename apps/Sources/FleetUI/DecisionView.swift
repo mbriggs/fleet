@@ -53,7 +53,7 @@ struct AnswerControls: View {
         } label: {
             HStack(spacing: 10) {
                 Text(verbatim: clean(option)).frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
-                if index < 9 { Text("⌘\(index + 1)").font(.time(11)).opacity(0.75).accessibilityHidden(true) }
+                if index < 9 { Keys("⌘\(index + 1)") }
             }
         }
         .buttonStyle(FleetButton(look: index == 0 ? .solid : .outline, ink: Theme.ink, ground: Theme.paper, stretch: stacked))
@@ -90,7 +90,7 @@ struct PendingRow: View {
             Spacer(minLength: 0)
             if !pending.sending {
                 Button { store.undo(id) } label: {
-                    HStack(spacing: 10) { Text("Undo"); Text("⌘Z").font(.time(11)).opacity(0.75).accessibilityHidden(true) }
+                    HStack(spacing: 10) { Text("Undo"); Keys("⌘Z") }
                 }
                 .buttonStyle(FleetButton(look: .solid, ink: Theme.ink, ground: Theme.paper))
                 // Also here, because the menu bar panel can be open while Fleet's own menus aren't.
@@ -133,6 +133,12 @@ struct Composer: View {
     var onFocus: () -> Void = {}
     var submit: () -> Void
     @FocusState private var focused: Bool
+    #if os(macOS)
+    private static let beside = 8.0
+    #else
+    // It's as tall as a finger there, which already fills the row.
+    private static let beside = -4.0
+    #endif
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -154,7 +160,7 @@ struct Composer: View {
             if !blank {
                 Button("Send", action: send)
                     .buttonStyle(FleetButton(look: .plain, ink: onPaper ? Theme.ink : Theme.text))
-                    .disabled(busy).padding(.vertical, 8).help("Send (↩)")
+                    .disabled(busy).padding(.vertical, Self.beside).help("Send (↩)")
             }
         }
         .padding(.horizontal, 12)
@@ -208,6 +214,8 @@ struct QuestionSheet: View {
     var focus = Binding.constant(false)
     var onFocus: () -> Void = {}
     var limit = Double.infinity
+    /// One answer to a line, as wide as the sheet.
+    var stacked = false
 
     var body: some View {
         Capped(limit: limit) { ScrollView { sheet }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.visible) }
@@ -217,17 +225,19 @@ struct QuestionSheet: View {
 
     private var sheet: some View {
         HStack(alignment: .top, spacing: 16) {
+            #if os(macOS)
             Diamond().fill(Theme.ink).frame(width: 14, height: 14).frame(width: Measure.mark, height: 25).accessibilityHidden(true)
+            #endif
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 5) {
                     QuestionText(question: question, size: 19).frame(maxWidth: 760, alignment: .leading)
                     Text("Asked \(age(question.createdAt, now: now)) ago" + place).font(.fleet(12.5))
                 }
-                if store.selectionGone {
+                if !store.snapshot.questions.contains(where: { $0.id == question.id }) {
                     Text("This was answered or closed somewhere else.").font(.fleet(14, 600))
                     if let notice = store.notices[Item.question(question).id] { NoticeRow(notice: notice, ink: Theme.ink) }
                 } else {
-                    AnswerControls(store: store, question: question, shortcuts: shortcuts, focus: focus, onFocus: onFocus)
+                    AnswerControls(store: store, question: question, stacked: stacked, shortcuts: shortcuts, focus: focus, onFocus: onFocus)
                 }
             }
             Spacer(minLength: 0)

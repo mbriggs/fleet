@@ -10,9 +10,9 @@ struct ThreadHeader: View {
     @State private var isWide = true
 
     var body: some View {
-        let thread = store.detail?.thread, agent = item.agent ?? "Fleet", isOps = store.snapshot.agents.contains { $0.isOps && $0.name == agent }
-        let run = state.current(store)
-        PageHeader(agent: agent, title: title, size: 20, isOps: isOps, open: item.agent.map { agent in { state.openDefinition(of: agent, store) } }, hasKey: store.lane == agent) {
+        let thread = state.detail?.thread, agent = item.agent ?? "Fleet", isOps = store.snapshot.isOps(agent)
+        let run = state.current()
+        PageHeader(agent: agent, title: title, size: 20, isOps: isOps, open: item.agent.map { agent in { state.openDefinition(of: agent) } }, hasKey: state.lane == agent, hasActions: run?.isExecuting == true || link != nil || canClose) {
             HStack(spacing: 8) {
                 Text(verbatim: agent).foregroundStyle(Theme.muted)
                 standing(thread, run)
@@ -37,23 +37,23 @@ struct ThreadHeader: View {
     }
 
     private var title: String {
-        if let detail = store.detail { return cleanLine(detail.thread.title) }
+        if let detail = state.detail { return cleanLine(detail.thread.title) }
         if case .thread(let thread) = item { return cleanLine(thread.title) }
         return "A question from \(item.agent ?? "Fleet")"
     }
 
-    private var link: URL? { store.detail?.thread.prUrl.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil } }
+    private var link: URL? { state.detail?.thread.prUrl.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil } }
 
     /// The suggestion below has its own button, which the shortcut presses too.
     private var accepts: Bool { if case .thread(let thread) = item { thread.canAcceptDismissal } else { false } }
 
     private var canClose: Bool {
-        guard case .thread = item, store.detail != nil, store.pending[item.id] == nil, state.resolving?.item != item.id else { return false }
-        return !store.selectionGone
+        guard case .thread = item, state.detail != nil, store.pending[item.id] == nil, state.resolving?.item != item.id else { return false }
+        return !state.selectionGone
     }
 
     @ViewBuilder private func standing(_ thread: ThreadSummary?, _ run: Session?) -> some View {
-        if let question = state.asked(store) {
+        if let question = state.asked() {
             WaitingMark()
             Text("Waiting for you \(age(question.createdAt, now: now))")
         } else if let thread {
@@ -80,14 +80,14 @@ struct ThreadView: View {
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
-        if let item = store.shown {
+        if let item = state.shown {
             VStack(alignment: .leading, spacing: 0) {
                 stuck(item)
                 HStack(alignment: .top, spacing: Measure.gutter) {
                     VStack(alignment: .leading, spacing: 0) {
-                        if !isWide, store.detail != nil { ThreadAside(store: store, state: state, now: now, isRail: false).padding(.vertical, 12); Theme.rule.opacity(0.6).frame(height: 1) }
+                        if !isWide, state.detail != nil { ThreadAside(store: store, state: state, now: now, isRail: false).padding(.vertical, 12); Theme.rule.opacity(0.6).frame(height: 1) }
                         conversation(item)
-                        footer(item).padding(.vertical, 14).padding(.trailing, 12)
+                        ThreadFooter(store: store, state: state, item: item).padding(.vertical, 14).padding(.trailing, 12)
                     }
                     .frame(maxWidth: Measure.work(isWidest), alignment: .leading)
                     if isWide {
@@ -109,14 +109,14 @@ struct ThreadView: View {
 
     /// A thread that's stuck says why before anything else, unless Ops has already looked at it.
     @ViewBuilder private func stuck(_ item: Item) -> some View {
-        if case .thread = item, let question = state.asked(store) {
+        if case .thread = item, let question = state.asked() {
             Band(color: Theme.yellow, ink: Theme.ink) { Diamond().fill(Theme.ink).frame(width: 12, height: 12) } words: {
                 Text(verbatim: cleanLine(question.body)).font(.fleet(15, 610, width: 95)).lineLimit(2)
                 Text("Asked \(age(question.createdAt, now: now)) ago").font(.fleet(12.5))
             } action: {
-                Button("Answer") { state.pick(question, store) }.buttonStyle(FleetButton(look: .solid, ink: Theme.ink, ground: Theme.paper)).help("Go to this question")
+                Button("Answer") { state.pick(question) }.buttonStyle(FleetButton(look: .solid, ink: Theme.ink, ground: Theme.paper)).help("Go to this question")
             }
-        } else if case .thread(let thread) = item, !thread.isClosed, thread.opsVerdict == nil, let run = state.current(store), run.failed {
+        } else if case .thread(let thread) = item, !thread.isClosed, thread.opsVerdict == nil, let run = state.current(), run.failed {
             Band(color: Theme.failed.opacity(0.13)) { Rectangle().fill(Theme.failed).frame(width: 10, height: 10) } words: {
                 Text("Its last run \(run.result)").font(.fleet(14, 620))
                 if let error = run.error, !error.isEmpty { Text(verbatim: cleanLine(error)).font(.fleet(13)).lineLimit(2) }
@@ -134,17 +134,17 @@ struct ThreadView: View {
         // What Ops only noted is beside the conversation. What it wants from you comes first in it.
         let review: ThreadSummary? = if case .thread(let t) = item, t.opsVerdict != nil { t } else { nil }
         // Mounted once there's something to show, so it can open at the end.
-        if store.detail != nil || store.detailProblem != nil || review != nil {
-            let talk = store.detail?.talk ?? [], origin = store.detail?.origin
+        if state.detail != nil || state.detailProblem != nil || review != nil {
+            let talk = state.detail?.talk ?? [], origin = state.detail?.origin
             ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
                     if let review { ReviewRow(store: store, state: state, thread: review) }
-                    if !isWide, let thread = store.detail?.thread, thread.opsNote != nil { ReviewRow(store: store, state: state, thread: thread) }
-                    if let problem = store.detailProblem { NoticeRow(notice: Notice(problem)) }
+                    if !isWide, let thread = state.detail?.thread, thread.opsNote != nil { ReviewRow(store: store, state: state, thread: thread) }
+                    if let problem = state.detailProblem { NoticeRow(notice: Notice(problem)) }
                     if let origin { OriginRow(store: store, state: state, origin: origin).id(Self.start) }
-                    ForEach(talk) { post in PostRow(post: post, isOps: store.snapshot.agents.contains { $0.isOps && $0.name == post.authorId }) }
-                    if case .thread = item, state.asked(store) == nil, let run = state.current(store), run.isExecuting { WorkingRow(state: state, run: run, now: now) }
+                    ForEach(talk) { post in PostRow(post: post, isOps: store.snapshot.isOps(post.authorId)) }
+                    if case .thread = item, state.asked() == nil, let run = state.current(), run.isExecuting { WorkingRow(state: state, run: run, now: now) }
                 }
                 .padding(.top, 22).padding(.bottom, 6).padding(.trailing, 12).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -168,21 +168,28 @@ struct ThreadView: View {
             Color.clear
         }
     }
+}
 
-    @ViewBuilder private func footer(_ item: Item) -> some View {
+/// Where you write to a thread. It's apart from the conversation, which needn't be worked out again at every key.
+private struct ThreadFooter: View {
+    var store: Store
+    var state: WindowState
+    var item: Item
+
+    var body: some View {
         @Bindable var store = store
         let resolving = state.resolving?.item == item.id ? state.resolving?.disposition : nil
         VStack(alignment: .leading, spacing: 10) {
             if case .thread = item {
                 if let pending = store.pending[item.id] {
                     PendingRow(store: store, id: item.id, pending: pending).padding(.horizontal, 14).background(Theme.yellow)
-                } else if store.selectionGone {
-                    Text(store.detail?.thread.isClosed == true ? "This thread is closed. Replying opens it again." : "This thread was closed.").font(.fleet(13.5, 600)).foregroundStyle(Theme.text)
+                } else if state.selectionGone {
+                    Text(state.detail?.thread.isClosed == true ? "This thread is closed. Replying opens it again." : "This thread was closed.").font(.fleet(13.5, 600)).foregroundStyle(Theme.text)
                 }
                 if let notice = store.notices[item.id] { NoticeRow(notice: notice) }
             }
             if let notice = store.replyNotices[item.id] { NoticeRow(notice: notice) }
-            if let thread = store.detail?.thread, store.pending[item.id] == nil {
+            if let thread = state.detail?.thread, store.pending[item.id] == nil {
                 if let resolving {
                     Composer(prompt: resolving == "verified" ? "How do you know it's done?" : "Why dismiss this?", text: $store.drafts[default: item.id], focus: state.focus(.reply)) {
                         let reason = store.drafts[default: item.id].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -192,7 +199,7 @@ struct ThreadView: View {
                 } else if thread.pendingApprovals > 0 {
                     Text("Answer \(thread.agentId)’s question before replying here.").font(.fleet(13)).foregroundStyle(Theme.muted)
                 // The question above is where to write while it waits. A reply here would leave it unanswered.
-                } else if state.asked(store) == nil || store.replyDrafts[item.id]?.isEmpty == false {
+                } else if state.asked() == nil || store.replyDrafts[item.id]?.isEmpty == false {
                     Composer(prompt: "Reply to \(thread.agentId)", text: $store.replyDrafts[default: item.id], busy: store.replying.contains(item.id), focus: state.focus(.reply)) {
                         let text = store.replyDrafts[default: item.id]
                         Task { await store.reply(to: thread.id, item: item.id, text) }
@@ -214,7 +221,7 @@ private struct ThreadAside: View {
     var isRail = true
 
     var body: some View {
-        if let detail = store.detail {
+        if let detail = state.detail {
             let runs = (detail.sessions ?? []).sorted { $0.start > $1.start }, asking = Set(store.snapshot.questions.compactMap(\.sessionId))
             let files = (detail.artifacts ?? []).filter { $0.location != detail.thread.prUrl }
             if isRail {
@@ -261,13 +268,13 @@ private struct ThreadAside: View {
 
     @ViewBuilder private func links(_ thread: ThreadSummary) -> some View {
         Group {
-            Button("Notes") { state.visit(.memory, store) }.tip(.memory, "What \(thread.agentId) remembers")
-            if thread.review != nil || store.snapshot.agents.contains(where: \.isOps) { Button("What Ops did") { state.toggleOps(thread: thread.id, store) }.tip(.threadOps) }
+            Button("Notes") { state.visit(.memory) }.tip(.memory, "What \(thread.agentId) remembers")
+            if thread.review != nil || store.snapshot.agents.contains(where: \.isOps) { Button("What Ops did") { state.toggleOps(thread: thread.id) }.tip(.threadOps) }
         }
         .buttonStyle(FleetButton(look: .plain, ink: Theme.muted))
     }
 
-    private func isOps(_ run: Session) -> Bool { store.snapshot.agents.contains { $0.isOps && $0.name == run.agentId } }
+    private func isOps(_ run: Session) -> Bool { store.snapshot.isOps(run.agentId) }
     private func when(_ run: Session) -> String { (Calendar.current.isDateInToday(run.start) ? "" : run.start.formatted(.dateTime.day().month()) + ", ") + clock(run.start) }
 
     private func row(_ run: Session, _ longest: Double, _ isAsking: Bool) -> some View {
@@ -341,7 +348,7 @@ private struct ReviewRow: View {
             Notes(text: thread.review?.reason ?? "", lazy: false, size: asks ? 15 : 13.5)
             if let evidence = thread.review?.evidence, !evidence.isEmpty { aside("What it’s based on", evidence) }
             if let revisit = thread.review?.revisit, !revisit.isEmpty { aside("Looks again when", revisit) }
-            if let review = thread.review, store.pending[Item.thread(thread).id] == nil, !store.selectionGone {
+            if let review = thread.review, store.pending[Item.thread(thread).id] == nil, !state.selectionGone {
                 HStack(spacing: 18) {
                     if thread.canAcceptDismissal {
                         Button("Dismiss thread") { store.decide(Decision(item: .thread(thread), action: .acceptDismissal(review: review.id))) }.buttonStyle(FleetButton(look: .solid)).tip(.dismiss, "Close this thread, as Ops suggests")
@@ -372,11 +379,11 @@ private struct OriginRow: View {
                 Text([dayName(origin.createdAt), clock(origin.createdAt)].filter { !$0.isEmpty }.joined(separator: ", ")).font(.fleet(12)).foregroundStyle(Theme.muted)
             }
             if showsAll || !isLong { Notes(text: origin.prompt, lazy: false).fixedSize(horizontal: false, vertical: true) } else {
-                Text(message(cleanLine(origin.prompt), size: 15, links: nil, isProse: true)).font(.system(size: 15)).lineSpacing(4.5).lineLimit(3).frame(maxWidth: Notes.measure, alignment: .leading)
+                Text(message(cleanLine(origin.prompt), size: 15, links: nil, isProse: true)).font(.prose(15)).lineSpacing(4.5).lineLimit(3).frame(maxWidth: Notes.measure, alignment: .leading)
             }
             HStack(spacing: 16) {
                 if isLong { Button(showsAll ? "Show less" : "Show the whole prompt") { showsAll.toggle() } }
-                if let run = store.detail?.sessions?.first(where: { $0.id == origin.sessionId }) { Button("See that run") { state.open(run, from: store) } }
+                if let run = state.detail?.sessions?.first(where: { $0.id == origin.sessionId }) { Button("See that run") { state.open(run) } }
             }
             .buttonStyle(FleetButton(look: .plain, ink: Theme.muted))
         }
@@ -454,16 +461,16 @@ private struct Resting: View {
     var now: Date
 
     var body: some View {
-        let runs = (store.lane.flatMap { store.snapshot.runs[$0] } ?? []).suffix(12).reversed(), isOps = store.agent?.isOps == true
+        let runs = (state.lane.flatMap { store.snapshot.runs[$0] } ?? []).suffix(12).reversed(), isOps = state.agent?.isOps == true
         VStack(alignment: .leading, spacing: 0) {
-            PageHeader(agent: store.lane, title: store.lane.map { "\($0) has nothing open" } ?? "Nothing is waiting for you", size: 20, isOps: isOps, open: store.lane.map { agent in { state.openDefinition(of: agent, store) } }) {
-                if let lane = store.lane { Text(LaneState(store.snapshot, agent: lane, now: now).text).font(.fleet(13)).foregroundStyle(Theme.muted).padding(.top, 2) }
+            PageHeader(agent: state.lane, title: state.lane.map { "\($0) has nothing open" } ?? "Nothing is waiting for you", size: 20, isOps: isOps, open: state.lane.map { agent in { state.openDefinition(of: agent) } }, hasActions: false) {
+                if let lane = state.lane { Text(LaneState(store.snapshot, agent: lane, now: now).text).font(.fleet(13)).foregroundStyle(Theme.muted).padding(.top, 2) }
             } actions: { EmptyView() } corner: { EmptyView() }
             if let summary = store.summary, summary.seenAt == nil {
                 Band(color: Theme.ops.opacity(0.13)) { Image(systemName: "sun.horizon").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.ops) } words: {
                     Text("Ops wrote your daily summary").font(.fleet(14, 620))
                     Text(preview(summary.body)).font(.fleet(12.5)).lineLimit(1)
-                } action: { Button("Read it") { state.visit(.summary, store) }.buttonStyle(FleetButton(look: .outline)).tip(.summary, "Read the daily summary") }
+                } action: { Button("Read it") { state.visit(.summary) }.buttonStyle(FleetButton(look: .outline)).tip(.summary, "Read the daily summary") }
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
@@ -494,8 +501,9 @@ struct RunHeader: View {
     @State private var isWide = true
 
     var body: some View {
-        let key = "run:" + run.id, question = store.snapshot.questions.first { $0.sessionId == run.id }, isOps = store.snapshot.agents.contains { $0.isOps && $0.name == run.agentId }
-        PageHeader(agent: run.agentId, title: store.snapshot.title(of: run), size: 20, isOps: isOps, open: { state.openDefinition(of: run.agentId, store) }, hasKey: store.lane == run.agentId) {
+        let key = "run:" + run.id, question = store.snapshot.questions.first { $0.sessionId == run.id }, isOps = store.snapshot.isOps(run.agentId)
+        PageHeader(agent: run.agentId, title: store.snapshot.title(of: run), size: 20, isOps: isOps, open: { state.openDefinition(of: run.agentId) }, hasKey: state.lane == run.agentId,
+                   hasActions: run.isExecuting || run.canRetry || routine != nil || run.threadId?.isEmpty == false || question.map { state.selected != Item.question($0).id } == true) {
             HStack(spacing: 8) {
                 Text(verbatim: run.agentId).foregroundStyle(Theme.muted)
                 RunMark(run: run, isAsking: question != nil, isOps: isOps)
@@ -507,22 +515,22 @@ struct RunHeader: View {
         } actions: {
             Group {
                 // Unless it's right below.
-                if let question, store.selected != Item.question(question).id { Button("Answer") { state.pick(question, store) }.buttonStyle(FleetButton(look: .solid)).help("Go to its question") }
+                if let question, state.selected != Item.question(question).id { Button("Answer") { state.pick(question) }.buttonStyle(FleetButton(look: .solid)).help("Go to its question") }
                 if run.isExecuting { Button("Stop…") { state.confirming = .stop(run.id) }.tip(.stop, "Stop this run") }
                 if run.canRetry { Button("Retry…") { state.confirming = .retry(run.id) }.tip(.again, "Run it again") }
                 if isWide, let id = run.threadId, !id.isEmpty { Button("Open thread") { open(id, key) }.help("Open the thread this run belongs to") }
-                if isWide, let routine { Button("Open routine") { state.open(routine: routine, of: run.agentId, store) }.help("Its schedule, instructions and settings") }
+                if isWide, let routine { Button("Open routine") { state.open(routine: routine, of: run.agentId) }.help("Its schedule, instructions and settings") }
             }
             .disabled(store.offline != nil || store.working.contains(key))
         } corner: {
             if !isWide, routine != nil || run.threadId?.isEmpty == false {
                 MoreMenu(name: "this run") {
                     if let id = run.threadId, !id.isEmpty { Button("Open Thread") { open(id, key) } }
-                    if let routine { Button("Open Routine") { state.open(routine: routine, of: run.agentId, store) } }
+                    if let routine { Button("Open Routine") { state.open(routine: routine, of: run.agentId) } }
                 }
                 .disabled(store.offline != nil)
             }
-            CloseButton(name: "run", escapes: state.confirming == nil) { state.back(store) }
+            CloseButton(name: "run", escapes: state.confirming == nil) { state.back() }
         }
         .onGeometryChange(for: Bool.self) { $0.size.width >= Measure.wide } action: { isWide = $0 }
     }
@@ -535,16 +543,7 @@ struct RunHeader: View {
         return !run.isTerminal ? "since \(start)" : "\(start) to \(clock(run.end(now: now))), \(length(run, now: now))"
     }
 
-    private func open(_ id: String, _ key: String) {
-        Task {
-            do {
-                let thread = try await store.thread(id)
-                guard state.opened?.id == run.id else { return }
-                state.showActivity()
-                store.select(.thread(thread))
-            } catch { store.report((error as? FleetError)?.text ?? "Couldn’t open the thread.", key) }
-        }
-    }
+    private func open(_ id: String, _ key: String) { state.follow(thread: id) { store.report($0, key) } }
 }
 
 struct RunView: View {
@@ -624,7 +623,7 @@ struct RunView: View {
         if trace != nil, !shown.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 SectionTitle(shown[0].authorId == run.agentId ? "What it said" : "What it was asked")
-                ForEach(shown) { post in PostRow(post: post, isOps: store.snapshot.agents.contains { $0.isOps && $0.name == post.authorId }) }
+                ForEach(shown) { post in PostRow(post: post, isOps: store.snapshot.isOps(post.authorId)) }
             }
         }
     }
@@ -638,7 +637,7 @@ struct RunView: View {
 
     /// The runs around this one of the same routine, thread or agent, so you can tell whether it went as usual.
     @ViewBuilder private var siblings: some View {
-        let asking = Set(store.snapshot.questions.compactMap(\.sessionId)), isOps = store.snapshot.agents.contains { $0.isOps && $0.name == run.agentId }
+        let asking = Set(store.snapshot.questions.compactMap(\.sessionId)), isOps = store.snapshot.isOps(run.agentId)
         let (title, runs) = alike, routine = run.routineId.flatMap { $0.isEmpty ? nil : $0 }
         if runs.count > 1 || routine != nil {
             let at = runs.firstIndex { $0.id == run.id } ?? 0, from = max(min(at - 5, runs.count - 12), 0)
@@ -646,7 +645,7 @@ struct RunView: View {
                 SectionTitle(title).padding(.bottom, 4)
                 ForEach(runs[from..<min(from + 12, runs.count)]) { other in
                     let isAsking = asking.contains(other.id), isOpen = other.id == run.id
-                    Button { state.turn(to: other) } label: {
+                    Button { state.open(other) } label: {
                         HStack(spacing: 10) {
                             RunMark(run: other, isAsking: isAsking, isOps: isOps)
                             Text([dayName(other.start), clock(other.start)].filter { !$0.isEmpty }.joined(separator: " ")).fixedSize()
@@ -669,7 +668,7 @@ struct RunView: View {
         var runs = store.snapshot.runs[run.agentId] ?? []
         if !runs.contains(where: { $0.id == run.id }) { runs.append(run) }
         // The thread's own list goes back further.
-        if let detail = store.detail, detail.thread.id == run.threadId { runs += (detail.sessions ?? []).filter { old in !runs.contains { $0.id == old.id } } }
+        if let detail = state.detail, detail.thread.id == run.threadId { runs += (detail.sessions ?? []).filter { old in !runs.contains { $0.id == old.id } } }
         runs.sort { $0.start > $1.start }
         if let routine = run.routineId, !routine.isEmpty { return ("Runs of this routine", runs.filter { $0.routineId == routine }) }
         if let thread = run.threadId, !thread.isEmpty { 

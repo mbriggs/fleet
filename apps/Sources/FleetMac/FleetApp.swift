@@ -93,7 +93,7 @@ private struct Panel: View {
     var body: some View {
         MenuPanel(store: store) { item in
             // An open draft is kept, and its page says so.
-            if let item { state.overlay = nil; state.showActivity(); store.select(item) }
+            if let item { state.overlay = nil; state.show(item) }
             dismiss()
             delegate.showMain()
         } quit: {
@@ -133,7 +133,7 @@ private struct MenuLabel: View {
 @MainActor
 final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     let store = Store(api: Client { try Endpoint.local() })
-    let window = WindowState(defaults: .standard)
+    private(set) lazy var window = WindowState(store: store, defaults: .standard)
     private(set) lazy var keyboard = Keyboard(store: store, state: window)
     /// Set once the menu bar item exists, which can be after a notification launched the app.
     var openMain: (() -> Void)? { didSet { if wantsMain { showMain() } } }
@@ -193,7 +193,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             alert.addButton(withTitle: "Keep Fleet Open")
             alert.addButton(withTitle: "Quit Without Saving")
             guard ask(alert) == .alertSecondButtonReturn else {
-                window.show(first, store)
+                window.show(first)
                 showMain()
                 return .terminateCancel
             }
@@ -257,7 +257,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
 
     private func show(question id: String) {
         wanted = store.loaded ? nil : id
-        if let item = store.snapshot.items.first(where: { $0.id == "question:" + id }) { store.select(item) }
+        if let item = store.snapshot.items.first(where: { $0.id == "question:" + id }) { window.show(item) }
     }
 
     private func notify(_ new: [Question]) {
@@ -306,8 +306,8 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     private func show(incident id: String, _ open: [Incident]) {
         // One that's over by now has nothing to show.
         switch open.first(where: { $0.id == id })?.target {
-        case .thread(let thread): window.showActivity(); store.select(.thread(thread))
-        case .alert(let alert): store.select(lane: alert.agent); window.open(alert, store)
+        case .thread(let thread): window.show(.thread(thread))
+        case .alert(let alert): window.turn(to: alert.agent); window.open(alert)
         case nil: break
         }
     }

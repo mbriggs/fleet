@@ -20,7 +20,8 @@ struct RunTrace: View {
         }
         // The ones you opened or closed by hand follow the rest again.
         .onChange(of: state.showsSteps) { open = [] }
-        .task(id: run) {
+        .task(id: state.openRun == nil ? nil : run) {
+            guard state.openRun != nil else { return }
             // Agents don't announce each step, so a run that's still going is read again.
             repeat {
                 do {
@@ -72,7 +73,7 @@ struct RunTrace: View {
                 }
             }
         case .note(_, let text, let bad):
-            Text(verbatim: clean(text)).font(.system(size: 12, design: .monospaced)).lineSpacing(2).lineLimit(40)
+            Text(verbatim: clean(text)).font(.code(12)).lineSpacing(2).lineLimit(40)
                 .foregroundStyle(bad ? Theme.failed : Theme.text).textSelection(.enabled)
         }
     }
@@ -108,7 +109,7 @@ private struct ToolRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(verbatim: tool.name).font(.fleet(12, 560)).foregroundStyle(tool.failed ? Theme.failed : Theme.muted)
                         .lineLimit(1).frame(width: 74, alignment: .leading)
-                    Text(verbatim: tool.target).font(.system(size: 12, design: .monospaced)).lineLimit(open ? nil : 3).multilineTextAlignment(.leading)
+                    Text(verbatim: tool.target).font(.code(12)).lineLimit(open ? nil : 3).multilineTextAlignment(.leading)
                 }
                 .contentShape(.rect)
             }
@@ -146,7 +147,7 @@ private struct ToolRow: View {
                 Button("Copy") { copyText(text) }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).accessibilityLabel("Copy \(title)")
             }
             Capped(limit: 260) {
-                ScrollView { Text(verbatim: clean(text)).font(.system(size: 12, design: .monospaced)).lineSpacing(2).textSelection(.enabled).padding(10).frame(maxWidth: .infinity, alignment: .leading) }
+                ScrollView { Text(verbatim: clean(text)).font(.code(12)).lineSpacing(2).textSelection(.enabled).padding(10).frame(maxWidth: .infinity, alignment: .leading) }
             }
             .background(Theme.raised, in: .rect(cornerRadius: 4))
         }
@@ -191,7 +192,7 @@ struct LogView: View {
                                     .buttonStyle(FleetButton(look: .plain, ink: Theme.muted)) }
                             }
                         }
-                        .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Theme.text)
+                        .font(.code(11.5)).foregroundStyle(Theme.text)
                     }
                 }
                 .padding(16).frame(maxWidth: .infinity, alignment: .leading)

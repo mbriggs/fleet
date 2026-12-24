@@ -14,6 +14,15 @@ public struct Decision: Equatable, Sendable {
     /// Written by hand, so it goes back in the text field if it isn't sent.
     public var typed: Bool
 
+    /// What you typed, if you did.
+    var written: String? {
+        guard typed else { return nil }
+        return switch action {
+        case .answer(let text), .resolve(_, let text, _): text
+        case .acceptDismissal: nil
+        }
+    }
+
     public init(item: Item, action: Action, typed: Bool = false) {
         self.item = item
         self.action = action
@@ -66,12 +75,16 @@ public struct Notice: Equatable, Sendable {
     }
 }
 
-/// The one source of what every window and the menu bar show, and the only thing that sends.
+/// The one source of what every window and the menu bar show, and the only thing that sends. Where a window is
+/// belongs to that window.
 @MainActor @Observable
 public final class Store {
     public static let undoSeconds = 3.0
-    static let sessionLimit = 500
-    /// Older checks that found nothing to do aren't worth the room.
+    #if os(macOS)
+    static let device = "Your Mac"
+    #else
+    static let device = "Your phone"
+    #endif
     static func stamp(_ date: Date) -> String { date.formatted(.iso8601) }
 
     public private(set) var snapshot = Snapshot()
@@ -84,18 +97,14 @@ public final class Store {
     public private(set) var version: String?
     /// Counts loads. Pages that show more than the snapshot holds load again when it changes.
     public private(set) var loads = 0
+    /// Counts every answer from Fleet, for what it never announces and doesn't list, such as measurements.
+    public private(set) var checks = 0
     public private(set) var offline: String?
     public private(set) var notRunning = false
+    /// Signing in again is the only thing that helps.
+    public private(set) var signedOut = false
     /// Runs before this moment weren't loaded. Nil when everything was.
     public private(set) var loadedFrom: Date?
-
-    /// The selected item, or nil when an agent with nothing open is selected.
-    public private(set) var selected: String?
-    public private(set) var lane: String?
-    public private(set) var detail: ThreadDetail?
-    public private(set) var detailProblem: String?
-    /// The selected item as it was last listed, so it stays readable after it leaves the list.
-    public private(set) var shown: Item?
 
     /// Keyed by item, so a second click or another window can't send twice.
     public private(set) var pending: [String: Pending] = [:]
@@ -117,9 +126,17 @@ public final class Store {
     /// True when there are older threads than Fleet would list.
     public internal(set) var pastIsPartial = false
     public internal(set) var pastProblem: String?
-    @ObservationIgnored private var arriving: String?
     /// Counts sends that failed or couldn't be confirmed, so quitting can tell whether one did.
     @ObservationIgnored public internal(set) var failures = 0
+
+    public enum Change: Sendable {
+        /// Fleet was asked, and what's here is current. Threads can have changed even when nothing here did.
+        case loaded
+        /// You settled something, which was at this place in the list.
+        case finished(String, at: Int)
+    }
+    /// Tells the window, which decides whether that moves it.
+    @ObservationIgnored public var onChange: (Change) -> Void = { _ in }
 
     /// Called when the open questions change, with those that weren't there before. Questions already
     /// open at launch aren't new.
@@ -136,18 +153,17 @@ public final class Store {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let undoDelay: Duration
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var loading = false
+    /// Counts each start and stop. A phone can suspend the app in the middle of a load, and what comes of that
+    /// afterwards says nothing about now.
+    @ObservationIgnored private var era = 0
+    /// The era of the load that's under way.
+    @ObservationIgnored private var loading: Int?
     @ObservationIgnored private var stale = false
+    /// Says which snapshot is on screen, so Fleet needn't send it again.
+    @ObservationIgnored private var tag: String?
     @ObservationIgnored private var connection: Task<Void, Never>?
-    @ObservationIgnored private var detailTask: Task<Void, Never>?
     /// Sent items that a load already under way could still list.
     @ObservationIgnored private var closed: Set<String> = []
-    @ObservationIgnored private var threadOf: [String: String] = [:]
-    /// The thread is only loaded while something shows it.
-    /// True while a document about the selected agent is open. Selection then stays with that agent.
-    @ObservationIgnored public var holdsAgent = false
-    @ObservationIgnored public var showsDetail = false { didSet { if showsDetail != oldValue { loadDetail() } } }
-
     public init(api: any FleetAPI, undoDelay: Duration = .seconds(Store.undoSeconds), now: @escaping () -> Date = Date.init) {
         self.api = api
         self.undoDelay = undoDelay
@@ -160,11 +176,12 @@ public final class Store {
     /// for a slow reader, so a slow poll catches whatever they missed.
     public func start() {
         guard connection == nil else { return }
+        era += 1
         connection = Task { [weak self, api] in
             let poll = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(60), tolerance: .seconds(15))
-                    await self?.refresh()
+                    await self?.refresh(polling: true)
                 }
             }
             defer { poll.cancel() }
@@ -187,48 +204,84 @@ public final class Store {
     }
 
     public func stop() {
+        era += 1
         connection?.cancel()
         connection = nil
     }
 
+    /// Connects again with a new login, and keeps everything you'd typed.
+    public func signIn() {
+        (signedOut, offline) = (false, nil)
+        stop()
+        start()
+    }
+
     private func disconnected(_ error: any Error, _ otherwise: String) {
         let known = error as? FleetError
+        if known?.isSignedOut == true {
+            signedOut = true
+            #if os(iOS)
+            // Only a new login helps. A Mac reads its own again each time.
+            stop()
+            #endif
+        }
         // The live connection reports a stopped daemon less clearly than a request does.
         notRunning = known == .notRunning || (error as? URLError)?.code == .cannotConnectToHost
         offline = notRunning ? FleetError.notRunning.text : known?.text ?? otherwise
         cancelAll(because: "Fleet disconnected, so nothing was sent.")
     }
 
-    public func refresh() async {
-        if loading { stale = true; return }
-        loading = true
-        defer { loading = false }
+    /// `polling` asks only whether something was missed, so when nothing changed, nothing reloads.
+    public func refresh(polling: Bool = false) async {
+        // It couldn't finish a load, and whoever came next would leave theirs to it.
+        guard !Task.isCancelled else { return }
+        if loading == era {
+            if !polling { stale = true }
+            return
+        }
+        let mine = era
+        loading = mine
+        defer { if loading == mine { loading = nil } }
+        var polling = polling && offline == nil
         repeat {
             stale = false
             closed = []
             do {
-                async let questions: [Question]? = api.get("/api/questions?pending=true&limit=500")
-                async let threads: [ThreadSummary]? = api.get("/api/threads?limit=200")
-                async let agents: [Agent]? = api.get("/api/agents")
-                async let sessions: [Session]? = api.get("/api/sessions?limit=\(Store.sessionLimit)&skips_since=\(Store.stamp(Date.now - 24 * 3600))")
-                async let health: Health = api.get("/api/health")
-                async let work: [Trouble.Work]? = api.get("/api/work")
-                async let latest: DailySummary? = api.get("/api/summary")
-                let runs = try await sessions ?? []
-                let known = try await health
-                if version != known.version { version = known.version }
-                alertsItself = known.macosNotifications == true
-                // An older Fleet doesn't have one.
-                let written = try? await latest
-                if summary != written { summary = written }
-                if known.failedNotifications == 0 { if !undelivered.isEmpty { undelivered = [] } } else if let found = try? await missed(), undelivered != found { undelivered = found }
-                receive(Snapshot(try await questions ?? [], try await threads ?? [], try await agents ?? [], runs, known.faults, try await work ?? []),
-                        loadedFrom: runs.count < Store.sessionLimit ? nil : runs.map(\.createdAt).min())
+                let fresh: Tagged<Overview>? = try await api.get("/api/snapshot", unless: tag)
+                guard mine == era else { return }
+                if let fresh { take(fresh.value) }
+                // What was closed meanwhile was left out of this one, so the next has to be read whole.
+                if let fresh { tag = closed.isEmpty ? fresh.tag : nil }
+                if offline != nil { offline = nil }
+                checks += 1
+                if fresh != nil || !polling {
+                    loads += 1
+                    onChange(.loaded)
+                }
                 if let summary, summary.updatedAt == readVersion, summary.isUnread { Task { await confirmRead() } }
             } catch {
+                // Stopped on purpose, which says nothing about Fleet. The next start loads again.
+                guard mine == era else { return }
+                if Task.isCancelled {
+                    // Whoever asked for this has gone, but someone else may have left their load to it.
+                    if stale { Task { await refresh() } }
+                    return
+                }
                 disconnected(error, "Fleet sent something this app can't read.")
             }
+            polling = false
         } while stale
+    }
+
+    private func take(_ fresh: Overview) {
+        if version != fresh.health.version { version = fresh.health.version }
+        alertsItself = fresh.health.macosNotifications == true
+        if summary != fresh.summary { summary = fresh.summary }
+        let missed = fresh.undelivered ?? []
+        if undelivered != missed { undelivered = missed }
+        let runs = fresh.sessions ?? []
+        receive(Snapshot(fresh.questions ?? [], fresh.threads ?? [], fresh.agents ?? [], runs, fresh.health.faults, fresh.work ?? []),
+                loadedFrom: fresh.sessionsPartial ? runs.map(\.createdAt).min() : nil)
     }
 
     private func receive(_ fresh: Snapshot, loadedFrom: Date?) {
@@ -240,11 +293,9 @@ public final class Store {
         }
         let before = Set(snapshot.questions.map(\.id)), after = Set(fresh.questions.map(\.id))
         let first = !loaded
-        if offline != nil { offline = nil }
         if self.loadedFrom != loadedFrom { self.loadedFrom = loadedFrom }
         if snapshot != fresh { snapshot = fresh }
         loaded = true
-        loads += 1
 
         for (id, waiting) in pending where !waiting.sending {
             let listed = fresh.items.first { $0.id == id }
@@ -252,20 +303,11 @@ public final class Store {
                 cancel(id, because: "This changed before your answer was sent, so nothing was sent.")
             }
         }
-        if let arriving, let item = fresh.items.first(where: { $0.id == arriving }) {
-            self.arriving = nil
-            select(item)
-        } else if let item = fresh.items.first(where: { $0.id == selected }) {
-            if shown != item { shown = item }
-        } else if first || (selected == nil && lane == nil) {
-            select(fresh.items.first)
-        }
         if first || before != after {
             onQuestions(fresh.questions, first ? [] : fresh.questions.filter { !before.contains($0.id) })
         }
         let started = incidents.update(fresh)
         onIncidents(incidents.open, started)
-        loadDetail()
     }
 
     private static func stillValid(_ decision: Decision, _ item: Item) -> Bool {
@@ -273,88 +315,6 @@ public final class Store {
         case (.acceptDismissal(let review), .thread(let t)): t.canAcceptDismissal && t.review?.id == review
         case (.resolve(_, _, let revision), .thread(let t)): t.revision == revision
         default: true
-        }
-    }
-
-    // MARK: Selection
-
-    /// True when the selected item was closed somewhere else. It stays on screen, because moving to
-    /// a neighbor could send your next click to the wrong question.
-    public var selectionGone: Bool {
-        guard let selected else { return false }
-        return !snapshot.items.contains { $0.id == selected }
-    }
-
-    public func select(_ item: Item?) {
-        guard item?.id != selected || item == nil else { return }
-        selected = item?.id
-        shown = item
-        lane = item?.agent ?? lane
-        detail = nil
-        detailProblem = nil
-        loadDetail()
-    }
-
-    /// Selects an agent and its most pressing item.
-    public func select(lane agent: String) {
-        if let item = snapshot.items.first(where: { $0.agent == agent }) {
-            select(item)
-        } else {
-            select(nil)
-        }
-        lane = agent
-    }
-
-    /// After its agent was deleted.
-    func forgetLane() {
-        select(nil)
-        lane = nil
-        select(snapshot.items.first)
-        if lane == nil { lane = snapshot.lanes.first }
-    }
-
-    public func moveLane(_ by: Int) {
-        guard !snapshot.lanes.isEmpty else { return }
-        let at = lane.flatMap { snapshot.lanes.firstIndex(of: $0) }.map { $0 + by } ?? 0
-        select(lane: snapshot.lanes[min(max(at, 0), snapshot.lanes.count - 1)])
-    }
-
-    /// Moves through the items as they're listed.
-    public func moveItem(_ by: Int, in items: [Item]) {
-        guard !items.isEmpty else { return }
-        let at = items.firstIndex { $0.id == selected }.map { $0 + by } ?? 0
-        select(items[(at + items.count) % items.count])
-    }
-
-    private func loadDetail() {
-        detailTask?.cancel()
-        guard showsDetail, let shown, let selected else { return }
-        detailTask = Task {
-            do {
-                guard let thread = try await thread(for: shown) else { return }
-                let fresh: ThreadDetail = try await api.get("/api/threads/" + escape(thread))
-                guard !Task.isCancelled, self.selected == selected else { return }
-                if detail != fresh { detail = fresh }
-                detailProblem = nil
-            } catch {
-                guard !Task.isCancelled, self.selected == selected else { return }
-                detailProblem = (error as? FleetError)?.text ?? "Couldn't load the conversation."
-            }
-        }
-    }
-
-    /// Nil for a question asked outside any thread.
-    private func thread(for item: Item) async throws -> String? {
-        switch item {
-        case .thread(let t): return t.id
-        case .question(let q):
-            guard let session = q.sessionId else { return nil }
-            if let known = threadOf[session] ?? snapshot.runs[q.agentId ?? ""]?.first(where: { $0.id == session })?.threadId {
-                return known
-            }
-            let found: SessionDetail = try await api.get("/api/sessions/" + escape(session))
-            threadOf[session] = found.session.threadId
-            return found.session.threadId
         }
     }
 
@@ -375,7 +335,7 @@ public final class Store {
             guard let waiting = pending[id], waiting.generation == mine, !waiting.sending else { return }
             // The Mac slept through the delay, so you never had the chance to undo.
             guard now().timeIntervalSince(waiting.sendsAt) < 2 else {
-                cancel(id, because: "Your Mac went to sleep, so nothing was sent.")
+                cancel(id, because: "\(Store.device) went to sleep, so nothing was sent.")
                 return
             }
             await send(id)
@@ -399,6 +359,36 @@ public final class Store {
         for (id, waiting) in pending where !waiting.sending { cancel(id, because: reason) }
     }
 
+    /// What you wrote that Fleet hasn't confirmed, for an app that can be closed while it waits.
+    public struct Unfinished: Codable, Equatable, Sendable {
+        var drafts: [String: String] = [:], replies: [String: String] = [:]
+        var notices: [String: String] = [:], replyNotices: [String: String] = [:]
+        /// About the thread you were starting.
+        var problem: String?
+        public var isEmpty: Bool { self == Unfinished() }
+    }
+
+    public var unfinished: Unfinished {
+        var left = Unfinished(drafts: drafts.filter { !$0.value.isEmpty }, replies: replyDrafts.filter { !$0.value.isEmpty },
+                              notices: notices.filter(\.value.bad).mapValues(\.text), replyNotices: replyNotices.filter(\.value.bad).mapValues(\.text))
+        for (id, waiting) in pending {
+            if let text = waiting.decision.written, left.drafts[id] == nil { left.drafts[id] = text }
+            // It can still go after this is written down, so this can't say that it didn't.
+            left.notices[id] = Store.cutOff
+        }
+        for id in replying { left.replyNotices[id] = Store.cutOff }
+        left.problem = working.contains(Store.newThread) ? Store.cutOff : problems[Store.newThread].flatMap { $0.bad ? $0.text : nil }
+        return left
+    }
+
+    public func restore(_ left: Unfinished) {
+        drafts.merge(left.drafts) { now, _ in now }
+        replyDrafts.merge(left.replies) { now, _ in now }
+        notices.merge(left.notices.mapValues { Notice(text: $0, bad: true) }) { now, _ in now }
+        if let problem = left.problem, problems[Store.newThread] == nil { problems[Store.newThread] = Notice(text: problem, bad: true) }
+        replyNotices.merge(left.replyNotices.mapValues { Notice(text: $0, bad: true) }) { now, _ in now }
+    }
+
     private func cancel(_ id: String, because reason: String?) {
         guard let waiting = pending[id], !waiting.sending else { return }
         pending[id] = nil
@@ -407,12 +397,8 @@ public final class Store {
     }
 
     private func restore(_ decision: Decision) {
-        guard decision.typed else { return }
-        switch decision.action {
-        case .answer(let text), .resolve(_, let text, _):
-            if drafts[decision.item.id, default: ""].isEmpty { drafts[decision.item.id] = text }
-        case .acceptDismissal: break
-        }
+        guard let text = decision.written, drafts[decision.item.id, default: ""].isEmpty else { return }
+        drafts[decision.item.id] = text
     }
 
     /// Sends without the delay. They all count as sending by the time this returns.
@@ -481,15 +467,12 @@ public final class Store {
         pending[id] = nil
         notices[id] = nil
         closed.insert(id)
-        let place = snapshot.items.firstIndex { $0.id == id }
+        let place = snapshot.items.firstIndex { $0.id == id } ?? 0
         snapshot.items.removeAll { $0.id == id }
         snapshot.questions.removeAll { "question:" + $0.id == id }
         snapshot.threads.removeAll { "thread:" + $0.id == id }
         onQuestions(snapshot.questions, [])
-        guard selected == id else { return }
-        if holdsAgent { select(snapshot.items.first { $0.agent == lane }); return }
-        let items = snapshot.items
-        select(items.isEmpty ? nil : items[min(place ?? 0, items.count - 1)])
+        onChange(.finished(id, at: place))
     }
 
     /// Replies go at once, because an agent can be told something else afterwards.
@@ -548,29 +531,33 @@ public final class Store {
 
     public static let newThread = "new thread"
 
-    /// Starts an agent on something new, drops its draft, then selects the thread once it's listed.
+    /// What Fleet made of a new message. It may not be listed yet, and has no thread if Fleet didn't say.
+    public struct Start: Sendable { public var thread: String? }
+
+    /// Starts an agent on something new and drops its draft. Nil if that failed.
     /// `ongoing` adds to the one conversation of an agent that has no repository instead.
-    public func startThread(_ agent: String, _ text: String, title: String = "", ongoing: Bool = false) async -> Bool {
+    public func startThread(_ agent: String, _ text: String, title: String = "", ongoing: Bool = false) async -> Start? {
         struct Started: Decodable {
             struct Thread: Decodable { var id: String }
             struct Session: Decodable { var threadId: String? }
             var thread: Thread?; var session: Session?
         }
+        var start = Start()
         func finish(_ reply: Data) {
             if drafts[Store.newThread]?.trimmingCharacters(in: .whitespacesAndNewlines) == text { drafts[Store.newThread] = nil }
             let started: Started? = try? Client.decode(reply)
-            if let id = started?.thread?.id ?? started?.session?.threadId { arriving = "thread:" + id }
+            start.thread = started?.thread?.id ?? started?.session?.threadId
         }
         if ongoing {
             return await perform(Store.newThread, "/api/agents/\(escape(agent))/messages", ["text": .string(text)],
-                                 unsure: "Fleet may have saved the message, so check the conversation before sending it again.", done: finish)
+                                 unsure: "Fleet may have saved the message, so check the conversation before sending it again.", done: finish) ? start : nil
         }
         var body = ["body": JSON.string(text)]
         body["agent_id"] = .string(agent)
         if !title.isEmpty { body["title"] = .string(title) }
         // Fleet saves the thread before it starts the agent, so an error can follow a saved thread.
         return await perform(Store.newThread, "/api/threads", body,
-                             unsure: "Fleet may have saved the thread, so check the list before starting it again.", done: finish)
+                             unsure: "Fleet may have saved the thread, so check the list before starting it again.", done: finish) ? start : nil
     }
 
     public func stop(_ run: Session) async { _ = await perform("run:" + run.id, "/api/sessions/\(escape(run.id))/cancel") }
@@ -593,6 +580,7 @@ public final class Store {
 
     public static func key(_ routine: String?, of agent: String) -> String { "agent:\(agent):\(routine ?? "")" }
 
+    private static let cutOff = "\(device) closed Fleet before this was confirmed. It may have been sent, so check before sending again."
     private static let unconfirmed = "No reply from Fleet. It may have received this, so check before sending again."
 
     /// Separate from answers, since a question's thread has both fields on screen.

@@ -1,0 +1,71 @@
+#!/bin/sh
+# Run a throwaway Fleet for tests: bin/test-daemon DIR
+#
+# It keeps everything in DIR and picks a free port, which it writes to DIR/port. Run it again on the same DIR to
+# restart that Fleet. Its agents are shell scripts, and nothing on its PATH can start a real one. FLEET_BIN names
+# another build than target/fleet.
+set -eu
+
+top=$(cd "$(dirname "$0")/.." && pwd -P)
+fleet=${FLEET_BIN:-$top/target/fleet}
+[ -x "$fleet" ] || { echo "bin/test-daemon: no Fleet at $fleet; run make build" >&2 && exit 1; }
+mkdir -p "$1"
+home=$(cd "$1" && pwd -P)
+
+# Writes an agent. $1 is its name, $2 what it's for, $3 what else it may do, and the rest comes from standard input.
+agent() {
+  mkdir -p "$home/agents/$1"
+  {
+    printf -- '---\nname: %s\ndescription: %s\nharness: script\nworkspace: readonly\ndelivery: report\nnotify: quiet\n' "$1" "$2"
+    printf 'guardrails:\n  timeout_secs: 60\n  ask_park_grace_secs: 2\ncapabilities: [%s]\n---\n' "${3:-}"
+    cat
+  } >"$home/agents/$1/agent.md"
+}
+
+if [ ! -d "$home/agents" ]; then
+  agent asker 'Asks before it goes on' <<EOF
+echo "FLEET_SESSION_ID=sess-asker"
+if [ -n "\${FLEET_RESUME_SESSION_ID:-}" ]; then echo "FLEET_SUMMARY=Heard: \$(printf %s "\$FLEET_RESUME_PROMPT" | tr '\n' ' ')"; exit 0; fi
+"$fleet" ask "Include the migration or split it?" --option "Include it" --option "Split it" --wait-secs 0
+[ "\$?" -eq 75 ]
+EOF
+  agent worker 'Finishes at once' <<EOF
+echo "FLEET_SESSION_ID=sess-worker"
+echo 'FLEET_TOOL={"id":"t1","name":"Bash","input":{"command":"df -h","description":"Read disk use"}}'
+"$fleet" memory append "The disk is half full" --agent >/dev/null
+"$fleet" metric record disk 50 --unit percent >/dev/null
+"$fleet" notify "The disk is fine" >/dev/null
+echo "FLEET_SUMMARY=The disk is half full"
+EOF
+  agent ops 'Looks after the others' 'dispatch_agents, manage_schedules, write_shared_memory' <<EOF
+"$fleet" run worker --why "The disk may be full"
+echo "FLEET_SUMMARY=Asked for a check"
+EOF
+  mkdir -p "$home/agents/worker/routines"
+  cat >"$home/agents/worker/routines/nightly.md" <<'EOF'
+---
+name: nightly
+description: Looks at the disk
+schedule: "0 3 1 1 *"
+---
+echo "FLEET_SUMMARY=Checked the disk"
+EOF
+  agent broken 'Always fails' <<'EOF'
+echo "The build volume is full" >&2; exit 1
+EOF
+fi
+
+[ -s "$home/port" ] || python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])' >"$home/port.new"
+[ -s "$home/port" ] || mv "$home/port.new" "$home/port"
+port=$(cat "$home/port")
+# It ends with whatever started it, however that ended.
+parent=$PPID daemon=$$
+(
+  while kill -0 "$parent" 2>/dev/null && kill -0 "$daemon" 2>/dev/null; do sleep 1; done
+  kill "$daemon" 2>/dev/null
+) >/dev/null 2>&1 &
+# A clean environment, so that neither a lane's settings nor the real Fleet's can reach it.
+exec env -i HOME="$home" USER="$(id -un)" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp}" \
+  FLEET_HOME="$home" FLEET_PORT="$port" FLEET_AGENTS_DIR="$home/agents" FLEET_JOBS_DIR="$home/jobs" \
+  FLEET_SOCKET="$home/fleet.sock" FLEET_ADMIN_SOCKET="$home/admin.sock" FLEET_AGENT_SOCKET="$home/agent.sock" \
+  FLEET_DISABLE_MACOS_NOTIFICATIONS=1 "$fleet" daemon

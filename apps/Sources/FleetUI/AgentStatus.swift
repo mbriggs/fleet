@@ -17,7 +17,7 @@ struct Situation: View {
                 Text(verbatim: cleanLine(question.body)).font(.fleet(15, 610, width: 95)).lineLimit(2)
                 Text("Asked \(age(question.createdAt, now: now)) ago" + (more > 0 ? ", with \(more) more after it" : "")).font(.fleet(12.5))
             } action: {
-                Button("Answer") { state.showActivity(); state.pick(question, store) }.buttonStyle(FleetButton(look: .solid, ink: Theme.ink, ground: Theme.paper))
+                Button("Answer") { state.show(.question(question)) }.buttonStyle(FleetButton(look: .solid, ink: Theme.ink, ground: Theme.paper))
                     .help("Go to this question" + (store.snapshot.questions.first?.id == question.id ? " (\(Shortcut.oldest.keys))" : ""))
             }
         case .working(let run):
@@ -27,7 +27,7 @@ struct Situation: View {
                 Text("Working on \(run.routineId ?? store.snapshot.title(of: run))").font(.fleet(14, 620)).lineLimit(1)
                 Text("For \(length(run, now: now))").font(.fleet(12.5)).monospacedDigit()
             } action: {
-                Button("Watch") { state.open(run, from: store) }.buttonStyle(FleetButton(look: .outline))
+                Button("Watch") { state.open(run) }.buttonStyle(FleetButton(look: .outline))
             }
         case .stopped(let last):
             red("Stopped after failing", last) { resume }
@@ -38,7 +38,7 @@ struct Situation: View {
             }
         case .failed(let run):
             red("\(run.routineId ?? store.snapshot.title(of: run)) failed \(age(run.end(now: now), now: now)) ago", run) {
-                Button("See why") { state.open(run, from: store) }.buttonStyle(FleetButton(look: .outline))
+                Button("See why") { state.open(run) }.buttonStyle(FleetButton(look: .outline))
             }
         case .paused:
             Band(color: Theme.field) {
@@ -148,9 +148,9 @@ struct DayStrip: View {
 
     private func open(_ found: Found?) {
         switch found {
-        case .mark(.run(let id)): if let run = store.snapshot.session(id, of: agent.name) { state.open(run, from: store) }
-        case .mark(.question(let id)): if let question = store.snapshot.questions.first(where: { $0.id == id }) { state.showActivity(); state.pick(question, store) }
-        case .next(let routine, _): state.open(routine: routine.name, of: agent.name, store)
+        case .mark(.run(let id)): if let run = store.snapshot.session(id, of: agent.name) { state.open(run) }
+        case .mark(.question(let id)): if let question = store.snapshot.questions.first(where: { $0.id == id }) { state.show(.question(question)) }
+        case .next(let routine, _): state.open(routine: routine.name, of: agent.name)
         case nil: break
         }
     }

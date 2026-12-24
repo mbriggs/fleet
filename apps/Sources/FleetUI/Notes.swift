@@ -17,7 +17,7 @@ struct Notes: View {
         Group {
             if lazy { LazyVStack(alignment: .leading, spacing: 0) { rows(blocks) } } else { VStack(alignment: .leading, spacing: 0) { rows(blocks) } }
         }
-        .font(.system(size: size)).foregroundStyle(ink).textSelection(.enabled)
+        .font(.prose(size)).foregroundStyle(ink).textSelection(.enabled)
     }
 
     /// Only a wall of text gets breaks its author didn't put there.
@@ -88,7 +88,7 @@ struct ProseText: View {
 
     /// The same shape both times, so the copy breaks its lines where the words do.
     private func set(_ text: Text) -> some View {
-        text.font(.system(size: size, weight: weight)).lineSpacing(size * 0.3).multilineTextAlignment(alignment)
+        text.font(.prose(size, weight: weight)).lineSpacing(size * 0.3).multilineTextAlignment(alignment)
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
     }
 
@@ -135,7 +135,7 @@ private struct CodeBlock: View {
 
     var body: some View {
         ScrollView(.horizontal) {
-            Text(colored).font(.system(size: size, design: .monospaced)).lineSpacing(size * 0.3).fixedSize().padding(16)
+            Text(colored).font(.code(size)).lineSpacing(size * 0.3).fixedSize().padding(16)
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal).scrollIndicators(.automatic)
         .frame(maxWidth: .infinity, alignment: .leading).background(Theme.tint, in: .rect(cornerRadius: 6)).clipShape(.rect(cornerRadius: 6))
@@ -259,7 +259,7 @@ struct FileFrame<Actions: View, Content: View>: View {
     private var top: some View {
         HStack(spacing: 8) {
             Image(systemName: "doc.text").font(.system(size: 12)).foregroundStyle(Theme.muted).accessibilityHidden(true)
-            Text(verbatim: cleanLine(name)).font(.system(size: 12.5, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.working).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            Text(verbatim: cleanLine(name)).font(.code(12.5, weight: .semibold)).foregroundStyle(Theme.working).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             Spacer(minLength: 12)
             actions
         }

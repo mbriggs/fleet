@@ -7,6 +7,7 @@ struct DayCrowd: View {
     var state: WindowState
     var now: Date
     var isShown: Bool
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var width = 0.0
     @State private var pointer: CGPoint?
     @State private var landed = false
@@ -39,6 +40,8 @@ struct DayCrowd: View {
     /// Fills each hour from the ground up, oldest first. `box` counts from the ground.
     nonisolated static func place(_ runs: [Session], from: Date, now: Date = .now, asking: Set<String> = [], width: Double) -> Crowd {
         let column = width / Double(hours)
+        // A phone's columns are narrower than the smallest of the usual marks.
+        let sides = column < sides.last! + gap ? [28.0 / 3, 7] : sides
         let byHour = Dictionary(grouping: runs) { run in
             // One from before belongs where it ended, or to now if it hasn't.
             let at = run.start >= from ? run.start : run.end(now: now)
@@ -89,9 +92,12 @@ struct DayCrowd: View {
                 if let found { Rectangle().strokeBorder(Theme.paper, lineWidth: 1.5).frame(width: crowd.side + 8, height: crowd.side + 8).offset(x: found.box.minX - 4, y: height - found.box.maxY - 4) }
                 Color.clear.contentShape(.rect)
                     .onContinuousHover { if case .active(let at) = $0 { pointer = at } else { pointer = nil } }
-                    .onTapGesture { at in if let hit = crowd.cells.first(where: { flip($0.box, height).insetBy(dx: -2, dy: -2).contains(at) }) { state.open(hit.run, from: store) } else {
+                    .onTapGesture { at in if let hit = crowd.cells.first(where: { flip($0.box, height).insetBy(dx: -2, dy: -2).contains(at) }) { state.open(hit.run) } else {
                         let hour = Int(at.x / max(width, 1) * Double(Self.hours))
-                        if at.y < 18, crowd.more[hour] != nil { state.showTimeline(until: from + Double(hour + 1) * 3600, store) }
+                        // A phone has no timeline to show them on.
+                        #if os(macOS)
+                        if at.y < 18, crowd.more[hour] != nil { state.showTimeline(until: from + Double(hour + 1) * 3600) }
+                        #endif
                     } }
             }
             .frame(height: height)
@@ -115,13 +121,13 @@ struct DayCrowd: View {
     }
 
     private func hours(_ from: Date) -> some View {
-        let every = width > 640 ? 3 : 6
+        let every = width > 640 ? 3 : textSize > .xLarge ? 12 : 6
         return ZStack(alignment: .topLeading) {
             ForEach(0..<Self.hours, id: \.self) { index in
                 let at = from + Double(index) * 3600, hour = Calendar.current.component(.hour, from: at)
                 // The last label is now, so it needs the room before it.
                 if hour % every == 0, index < Self.hours - 2 {
-                    Text(hour == 0 ? at.formatted(.dateTime.weekday(.wide)) : clock(at)).font(hour == 0 ? .fleet(12, 640) : .time(11)).foregroundStyle(hour == 0 ? Theme.paper : Theme.heroMuted)
+                    Text(hour == 0 ? at.formatted(.dateTime.weekday(width > 640 ? .wide : .abbreviated)) : clock(at)).font(hour == 0 ? .fleet(12, 640) : .time(11)).foregroundStyle(hour == 0 ? Theme.paper : Theme.heroMuted)
                         .fixedSize().offset(x: Double(index) * width / Double(Self.hours))
                 }
             }

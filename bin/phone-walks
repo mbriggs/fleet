@@ -1,0 +1,70 @@
+#!/bin/sh
+# Go through the iPhone app in the simulator, folded and open, against a throwaway Fleet.
+# Name walks to do only those: bin/phone-walks testAnAnswerReachesItsAgent
+#
+# It uses a simulated iPhone Duo of its own, called "Fleet checks", and wipes its logins each time. It remembers which
+# one it made, so it never does that to another, whatever its name.
+set -eu
+
+top=$(cd "$(dirname "$0")/.." && pwd -P)
+log=$top/target/phone-walks.log
+kept=$(dirname "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)")/tmp/phone-walks
+mkdir -p "$top/target" "$kept"
+
+# There's one simulator, so other lanes wait for it.
+if [ "${PHONE_WALKS_LOCKED:-}" != 1 ]; then
+  PHONE_WALKS_LOCKED=1 exec lockf -k -t 1200 "$kept/lock" "$0" "$@"
+fi
+
+id=$(cat "$kept/simulator" 2>/dev/null || true)
+state=$(xcrun simctl list devices available | sed -n "s/.*(${id:-none}) (\\(.*\\)).*/\\1/p")
+case $state in
+  Shutdown) ;;
+  '')
+    id=$(xcrun simctl create 'Fleet checks' 'iPhone Duo')
+    printf '%s\n' "$id" >"$kept/simulator"
+    ;;
+  *)
+    echo "bin/phone-walks: its simulator is in use. If that isn't you, run: xcrun simctl shutdown $id" >&2
+    exit 1
+    ;;
+esac
+
+home=$(mktemp -d /tmp/fleet-walks-XXXXXX)
+"$top/bin/test-daemon" "$home" >"$home/log" 2>&1 &
+daemon=$!
+finish() {
+  kill "$daemon" 2>/dev/null || true
+  wait "$daemon" 2>/dev/null || true
+  xcrun simctl shutdown "$id" 2>/dev/null || true
+  rm -rf "$home"
+}
+trap finish EXIT
+trap 'exit 1' INT TERM
+
+xcrun simctl bootstatus "$id" -b >/dev/null
+# Start signed out, whatever the last walks left behind.
+xcrun simctl uninstall "$id" com.fleet.phone 2>/dev/null || true
+xcrun simctl keychain "$id" reset
+
+tries=0
+until [ -s "$home/web.token" ] && [ -s "$home/port" ] && curl -s -o /dev/null "http://127.0.0.1:$(cat "$home/port")/"; do
+  tries=$((tries + 1))
+  { [ "$tries" -lt 100 ] && kill -0 "$daemon" 2>/dev/null; } || { cat "$home/log" >&2 && exit 1; }
+  sleep 0.1
+done
+
+for walk in "$@"; do
+  set -- "$@" "-only-testing:PhoneWalks/PhoneWalks/$walk"
+  shift
+done
+# Xcode hands what starts with TEST_RUNNER_ on to the walks.
+if ! TEST_RUNNER_FLEET_URL="http://127.0.0.1:$(cat "$home/port")" TEST_RUNNER_FLEET_TOKEN="$(cat "$home/web.token")" \
+  xcodebuild -project "$top/apps/FleetPhone.xcodeproj" -scheme FleetPhone -destination "id=$id" -derivedDataPath "$top/target/phone" \
+  -collect-test-diagnostics never -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 ARCHS=arm64 "$@" test >"$log" 2>&1; then
+  grep -E 'error:|\) failed' "$log" | sort -u >&2 || tail -20 "$log" >&2
+  echo "bin/phone-walks: the rest is in $log" >&2
+  exit 1
+fi
+grep -qE "^Test Case .* passed" "$log" || { echo "bin/phone-walks: no such walk, so nothing was checked" >&2 && exit 1; }
+grep -E "^Test Case .* passed" "$log" | sed "s/^Test Case '-\\[PhoneWalks.PhoneWalks \\(.*\\)\\]'/\\1/"

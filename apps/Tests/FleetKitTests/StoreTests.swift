@@ -10,6 +10,7 @@ private actor Daemon: FleetAPI {
     var questions: [String: (body: String, answer: String?)]
     var posts: [String] = []
     var threads: [String] = []
+    var starter = "api"
     var sessions = "null"
     var listing = Duration.zero
 
@@ -17,6 +18,8 @@ private actor Daemon: FleetAPI {
     func run(_ sessions: String) { self.sessions = sessions }
     var failure: FleetError?
     var savesBeforeFailing = false
+    var refusal: FleetError?
+    func refuse(_ error: FleetError) { refusal = error }
 
     var latency = Duration.zero
 
@@ -31,6 +34,13 @@ private actor Daemon: FleetAPI {
     func get<T: Decodable & Sendable>(_ path: String) async throws -> T {
         try? await Task.sleep(for: listing)
         if stopped { throw FleetError.notRunning }
+        if let refusal { throw refusal }
+        if path.hasPrefix("/api/threads/") { reads += 1 }
+        if path.hasPrefix("/api/memory/file") || path.hasSuffix("/source"), note == nil { throw FleetError.refused(status: 404, message: "not found") }
+        return try Client.decode(Data(body(path).utf8))
+    }
+
+    private func body(_ path: String) -> String {
         let rows = questions.sorted { $0.key < $1.key }.enumerated().compactMap { index, row -> String? in
             if path.contains("pending=true"), row.value.answer != nil { return nil }
             let answer = row.value.answer.map { "\"\($0)\"" } ?? "null"
@@ -39,24 +49,44 @@ private actor Daemon: FleetAPI {
              "body":"\(row.value.body)","options":["Yes","No"],"answer":\(answer),"created_at":"2026-12-22T10:0\(index):00.000Z"}
             """
         }
-        if path.hasPrefix("/api/memory/file") || path.hasSuffix("/source"), note == nil { throw FleetError.refused(status: 404, message: "not found") }
-        let json = switch path {
+        return switch path {
         case _ where path.hasSuffix("/source"): source
         case _ where path.hasPrefix("/api/memory/file"): #"{"content":"\#(note!)","revision":"r-\#(note!)"}"#
         case _ where path.hasPrefix("/api/questions"): "[" + rows.joined(separator: ",") + "]"
         case _ where path.hasPrefix("/api/threads?"):
             "[" + threads.indices.map { """
-            {"id":"thr_\($0 + 1)","agent_id":"api","title":"New","disposition":"open","revision":1,"updated_at":"2026-12-22T10:00:00.000Z",
+            {"id":"thr_\($0 + 1)","agent_id":"\(starter)","title":"New","disposition":"open","revision":1,"updated_at":"2026-12-22T10:00:00.000Z",
              "working":true,"needs_you":false,"last_failed":false,"pending_approvals":0}
             """ }.joined(separator: ",") + "]"
         case _ where path.hasPrefix("/api/sessions?"): sessions
         case "/api/summary": summary
-        case "/api/agents": #"[{"name":"api","paused":false,"circuit_tripped":false,"running":\#(busy ? 1 : 0),"waiting":0,"routines":[{"name":"nightly","description":"","schedule":"30 2 * * *","paused":false,"circuit_tripped":false}]}]"#
-        case "/api/health": #"{"tripped_circuits":0,"failed_notifications":0,"telegram":{"state":"disabled"},"ops_watchdog":null,"ops_checks":[]}"#
+        case "/api/agents": "[" + agents.map { name in #"{"name":"\#(name)","paused":false,"circuit_tripped":false,"running":\#(busy ? 1 : 0),"waiting":0,"routines":[{"name":"nightly","description":"","schedule":"30 2 * * *","paused":false,"circuit_tripped":false}]}"# }.joined(separator: ",") + "]"
+        case "/api/health": #"{"tripped_circuits":0,"telegram":{"state":"disabled"},"ops_watchdog":null,"ops_checks":[]}"#
         default: "null"
         }
-        return try Client.decode(Data(json.utf8))
     }
+
+    /// How often everything was sent, which it isn't when nothing changed.
+    var sent = 0
+
+    func get<T: Decodable & Sendable>(_ path: String, unless tag: String?) async throws -> Tagged<T>? {
+        try? await Task.sleep(for: listing)
+        try Task.checkCancellation()
+        if stopped { throw FleetError.notRunning }
+        if let refusal { throw refusal }
+        var parts: [String] = []
+        for (name, path) in [("questions", "/api/questions?pending=true"), ("threads", "/api/threads?"), ("agents", "/api/agents"), ("sessions", "/api/sessions?"),
+                             ("health", "/api/health"), ("summary", "/api/summary")] { parts.append("\"\(name)\":\(body(path))") }
+        let json = "{\"sessions_partial\":false," + parts.joined(separator: ",") + "}"
+        if json == tag { return nil }
+        sent += 1
+        return Tagged(value: try Client.decode(Data(json.utf8)), tag: json)
+    }
+
+    var agents = ["api"]
+    func employ(_ agents: [String]) { self.agents = agents }
+    /// How often a thread was read.
+    var reads = 0
 
     var stopped = false
     func stop(_ stopped: Bool) { self.stopped = stopped }
@@ -135,13 +165,14 @@ struct StoreTests {
 
     @Test func sendsOnceAfterTheDelayThenMovesOn() async throws {
         let (store, daemon, _) = await open()
+        let state = WindowState(store: store)
         choose(store)
         choose(store) // a double click
         #expect(await daemon.posts.isEmpty)
         try await settle(store)
         #expect(await daemon.posts == ["/api/questions/a/answer"])
         #expect(await daemon.answer("a") == "Yes")
-        #expect(store.selected == "question:b")
+        #expect(state.selected == "question:b")
     }
 
     /// Otherwise Fleet later sends you what you've already read.
@@ -159,15 +190,14 @@ struct StoreTests {
         #expect(await daemon.posts.first == "/api/summary/2026-12-22/seen")
     }
 
-    @Test func startingAThreadSendsOnceAndSelectsItWhenItArrives() async throws {
+    @Test func startingAThreadSendsOnce() async throws {
         let (store, daemon, _) = await open()
         await daemon.slow(.milliseconds(40))
         async let first = store.startThread("api", "Clean up")
         async let second = store.startThread("api", "Clean up") // a double click
         let started = await [first, second]
-        #expect(started.count { $0 } == 1)
+        #expect(started.compactMap { $0?.thread } == ["thr_1"])
         #expect(await daemon.threads == ["Clean up"])
-        #expect(store.selected == "thread:thr_1")
     }
 
     /// The list can take a while after the thread is saved, and the button must stay off until then.
@@ -179,8 +209,8 @@ struct StoreTests {
         try await Task.sleep(for: .milliseconds(40))
         #expect(await daemon.threads.count == 1)
         #expect(store.drafts[Store.newThread] == nil)
-        #expect(await store.startThread("api", "Clean up") == false)
-        #expect(await first)
+        #expect(await store.startThread("api", "Clean up") == nil)
+        #expect(await first != nil)
         #expect(await daemon.threads.count == 1)
     }
 
@@ -260,6 +290,27 @@ struct StoreTests {
         store.edits[.memory("MEMORY.md")]?.text = "first"
         #expect(await store.save(.memory("MEMORY.md")))
         #expect(await daemon.note == "first")
+    }
+
+    /// The minute's check costs nothing while nothing changes, but news still reaches the open page.
+    @Test func onlyNewsReloads() async {
+        let (store, daemon, _) = await open()
+        let loads = store.loads
+        let checks = store.checks
+        await store.refresh(polling: true)
+        #expect(await daemon.sent == 1 && store.loads == loads)
+        #expect(store.checks == checks + 1) // for measurements, which Fleet never announces
+        await store.refresh() // something changed that the snapshot doesn't hold
+        #expect(await daemon.sent == 1 && store.loads == loads + 1)
+        await daemon.answerElsewhere("a", "Yes")
+        await store.refresh(polling: true)
+        #expect(store.snapshot.questions.map(\.id) == ["b"] && store.loads == loads + 2)
+        await daemon.stop(true)
+        await store.refresh(polling: true)
+        #expect(store.offline != nil)
+        await daemon.stop(false)
+        await store.refresh(polling: true)
+        #expect(store.offline == nil && store.loads == loads + 3)
     }
 
     /// An agent can rewrite its own routine while you're changing it.
@@ -355,81 +406,556 @@ struct StoreTests {
         #expect(await daemon.posts == ["/api/agents/api"])
     }
 
-    @Test func stopTargetsTheRunOfTheThreadOnScreen() async {
+    @Test func stopTargetsTheRunOfTheThreadOnScreen() async throws {
         let (store, daemon, _) = await open([])
         await daemon.run("""
         [{"id":"mine","agent_id":"api","thread_id":"thr_1","trigger":"manual","status":"running","created_at":"2026-12-22T10:00:00.000Z"},
          {"id":"other","agent_id":"api","thread_id":"thr_2","trigger":"manual","status":"running","created_at":"2026-12-22T11:00:00.000Z"}]
         """)
-        _ = await store.startThread("api", "One")
-        let state = WindowState()
-        #expect(store.selected == "thread:thr_1")
-        #expect(state.current(store)?.id == "mine")
-        state.visit(.definition, store)
-        #expect(state.current(store)?.id == "other")
+        let state = WindowState(store: store)
+        state.show(started: try #require(await store.startThread("api", "One")?.thread))
+        #expect(state.selected == "thread:thr_1")
+        #expect(state.current()?.id == "mine")
+        state.visit(.definition)
+        #expect(state.current()?.id == "other")
     }
 
     /// Escape has to lead back the way you came, but never to a page you've since moved on from.
     @Test func goingBackRetracesYourStepsUntilYouPickOtherWork() async throws {
         let (store, _, _) = await open()
-        let state = WindowState()
+        let state = WindowState(store: store)
         let run = Session(id: "s", agentId: "api", status: "completed", createdAt: t0, finishedAt: t0 + 5)
-        state.visit(.definition, store)
+        state.visit(.definition)
         state.routine = "nightly"
-        state.visit(.memory, store)
-        state.visit(.definition, store) // the one you came from
+        state.visit(.memory)
+        state.visit(.definition) // the one you came from
         #expect(state.page == .definition && state.routine == "nightly")
-        state.open(run, from: store)
+        state.open(run)
         #expect(state.openRun?.id == "s")
-        state.back(store)
+        state.back()
         #expect(state.page == .definition && state.routine == "nightly" && state.opened == nil)
-        state.back(store)
+        state.back()
         #expect(state.page == .work)
 
-        state.visit(.definition, store)
-        state.open(run, from: store)
+        state.visit(.definition)
+        state.open(run)
         state.pick(run) // on the timeline
-        state.back(store)
+        state.back()
         #expect(state.page == .work && state.opened == nil)
     }
 
     /// The mouse's buttons go through everything you looked at, unlike Escape.
     @Test func backAndForwardWalkWhereYouHaveBeen() async throws {
         let (store, _, _) = await open()
-        let state = WindowState(), run = Session(id: "s", agentId: "api", status: "completed", createdAt: t0, finishedAt: t0 + 5)
-        state.arrived(store)
-        let first = store.selected
-        store.moveItem(1, in: store.snapshot.items)
-        state.arrived(store)
-        let second = store.selected
+        let state = WindowState(store: store)
+        let first = state.selected
+        state.move(1)
+        let second = state.selected
         #expect(first != second)
-        state.open(routine: "nightly", of: "api", store)
-        state.arrived(store)
-        (state.scrubbing, state.opened) = (true, run)
-        state.arrived(store) // which doesn't count until you let go
-        (state.scrubbing, state.opened) = (false, nil)
-        state.goBack(store)
-        state.arrived(store)
-        #expect(state.page == .work && store.selected == second)
-        state.goBack(store)
-        state.arrived(store)
-        #expect(store.selected == first && !state.canGoBack)
-        state.goForward(store)
-        state.arrived(store)
-        state.goForward(store)
-        state.arrived(store)
+        state.open(routine: "nightly", of: "api")
+        state.goBack()
+        #expect(state.page == .work && state.selected == second)
+        state.goBack()
+        #expect(state.selected == first && !state.canGoBack)
+        state.goForward()
+        state.goForward()
         #expect(state.page == .definition && state.routine == "nightly" && !state.canGoForward)
-        state.back(store) // Escape still leads to what was open before
-        #expect(state.page == .work && store.selected == second)
-        state.goBack(store) // and counts as going somewhere
+        state.back() // Escape still leads to what was open before
+        #expect(state.page == .work && state.selected == second)
+        state.goBack() // and counts as going somewhere
         #expect(state.page == .definition)
-        state.arrived(store)
-        state.open(routine: "gone", of: "api", store) // which is deleted by the time you're back
-        state.arrived(store)
-        state.back(store)
-        state.arrived(store)
-        state.goBack(store)
+        state.open(routine: "gone", of: "api") // which is deleted by the time you're back
+        state.back()
+        state.goBack()
         #expect(state.page == .definition && state.routine == nil)
+    }
+
+    private func run(_ id: String, _ agent: String = "api") -> Session { Session(id: id, agentId: agent, status: "completed", createdAt: t0, finishedAt: t0 + 5) }
+
+    /// A drag passes over many runs, and Fleet can send news halfway through.
+    @Test func aScrubCountsOnceHoweverManyRunsItPasses() async throws {
+        let (store, daemon, _) = await open()
+        let state = WindowState(store: store), item = state.selected
+        state.scrubbing = true
+        state.pick(run("s1"))
+        await daemon.ask("c")
+        await store.refresh()
+        state.pick(run("s2"))
+        #expect(!state.canGoBack)
+        state.scrubbing = false
+        state.goBack()
+        #expect(state.opened == nil && state.selected == item && !state.canGoBack)
+        state.goForward()
+        #expect(state.opened?.id == "s2")
+    }
+
+    /// It can take three seconds to send, and by then you can be reading something else.
+    @Test(arguments: [Page.definition, .memory, .ops, .summary, .spend]) func anAnswerSentBehindAPageLeavesItOpen(_ page: Page) async throws {
+        let (store, _, _) = await open()
+        let state = WindowState(store: store)
+        choose(store)
+        state.visit(page)
+        if page == .definition { state.routine = "nightly" }
+        try await settle(store)
+        #expect(state.page == page && state.routine == (page == .definition ? "nightly" : nil))
+        state.back()
+        #expect(state.page == .work && state.selected == "question:b" && !state.selectionGone)
+    }
+
+    @Test func aRunStaysOpenWhenItsAgentsNextQuestionComesUp() async throws {
+        let (store, _, _) = await open()
+        let state = WindowState(store: store)
+        choose(store)
+        state.open(run("s"))
+        try await settle(store)
+        #expect(state.openRun?.id == "s" && state.selected == "question:b")
+    }
+
+    /// A slow link must not open over what you've gone to since, on the same page or another.
+    @Test func aLateLinkStaysShut() async throws {
+        let (store, _, _) = await open()
+        let state = WindowState(store: store)
+        func follow(_ id: String) { state.follow({ try await Task.sleep(for: .milliseconds(20)); return { state.open(self.run(id)) } }) { _ in } }
+        follow("early")
+        state.move(1)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(state.opened == nil)
+        follow("first")
+        follow("second")
+        for _ in 0..<200 where state.opened == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(state.opened?.id == "second")
+    }
+
+    /// Choosing a routine and turning to its agent happen together, and leaving an agent forgets its routine.
+    @Test func goingBackSkipsAgentsThatAreGone() async throws {
+        let (store, daemon, _) = await open()
+        await daemon.employ(["api", "web"])
+        await store.refresh()
+        let state = WindowState(store: store)
+        state.open(routine: "nightly", of: "web")
+        #expect(state.lane == "web" && state.routine == "nightly")
+        state.open(run("s", "api"))
+        #expect(state.lane == "api" && state.routine == nil)
+        state.back()
+        #expect(state.page == .definition && state.lane == "web" && state.routine == "nightly")
+        state.open(run("s", "api"))
+        await daemon.employ(["api"])
+        await store.refresh()
+        state.back()
+        #expect(state.page == .work && state.lane == "api")
+        while state.canGoBack {
+            state.goBack()
+            #expect(state.page == .work && state.lane == "api") // not api's page instead of web's
+        }
+    }
+
+    @Test func aPageOpenedFromAnAgentThatIsGoneOpensAfresh() async throws {
+        let (store, daemon, _) = await open(["a"])
+        await daemon.employ(["api", "old", "web"])
+        await store.refresh()
+        let state = WindowState(store: store)
+        state.turn(to: "old")
+        state.visit(.summary)
+        state.openDefinition(of: "web")
+        await daemon.employ(["api", "web"])
+        await store.refresh()
+        state.visit(.summary)
+        #expect(state.page == .summary && state.lane == "web")
+    }
+
+    /// The next question can be another agent's, which used to close what you were reading.
+    @Test func aRunStaysOpenWhenAnotherAgentsQuestionIsNext() async throws {
+        let (store, daemon, _) = await open(["a"])
+        await daemon.employ(["api", "web"])
+        await daemon.started("One", by: "web")
+        await store.refresh()
+        let state = WindowState(store: store)
+        choose(store)
+        state.open(run("s"))
+        try await settle(store)
+        #expect(state.openRun?.id == "s" && state.lane == "api")
+    }
+
+    @Test func escapeLeadsBackHoweverYouWentOn() async throws {
+        let (store, daemon, _) = await open(["a"])
+        await daemon.employ(["api", "web"])
+        await store.refresh()
+        let state = WindowState(store: store)
+        state.visit(.definition)
+        state.visit(.spend)
+        state.openDefinition(of: "web") // not api's, which is open further back
+        state.back()
+        #expect(state.page == .spend && state.lane == "api")
+        state.open(run("s"))
+        state.ask(true, run("s"))
+        state.back()
+        #expect(state.page == .spend)
+        // Spending is about every agent, so it outlives the one that was selected.
+        state.turn(to: "web")
+        state.open(run("s"))
+        await daemon.employ(["api"])
+        await store.refresh()
+        state.back()
+        #expect(state.page == .spend && state.lane == "api")
+    }
+
+    /// The notification can be what opened the app.
+    /// A folded phone shows where you are as a stack of screens, and its Back can skip several at once.
+    @Test func aStackOfScreensFollowsTheTrail() async throws {
+        let daemon = Daemon(["q1"])
+        let store = Store(api: daemon), state = WindowState(store: store)
+        await store.refresh()
+        let run = Session(id: "s1", agentId: "api", status: "completed", createdAt: t0, finishedAt: t0 + 5)
+        func names() -> [String] { state.steps.map(\.place.id) }
+
+        state.show(store.snapshot.items.first)
+        #expect(state.steps.count == 1)
+        state.open(run)
+        #expect(names() == ["work/api/question:q1/", "work/api/question:q1/s1"])
+        state.open(routine: "nightly", of: "api")
+        let deep = names()
+        #expect(deep.suffix(2) == ["agent/api/", "agent/api/nightly"] && deep.count == 4)
+        state.pop(to: state.steps[2])
+        #expect(names() == Array(deep.prefix(3)))
+        state.pop(to: state.steps[0])
+        #expect(names() == Array(deep.prefix(1)))
+        #expect(state.opened == nil && state.page == .work)
+
+        // From the list, a page has nothing under it.
+        state.start(at: .summary)
+        #expect(names() == ["summary"])
+        // Something that's no longer on the way is no way back.
+        state.pop(to: WindowState.Step(place: Place(), depth: 3))
+        #expect(names() == ["summary"])
+    }
+
+    /// Back from what you touched on the monitor leads to the monitor, at the time it showed.
+    @Test func whatsOpenedFromTheMonitorLeadsBackToIt() async throws {
+        let store = Store(api: Daemon(["q1"])), state = WindowState(store: store)
+        await store.refresh()
+        state.start(at: .monitor)
+        let then = Date.now - 40 * 3600
+        state.showTimeline(until: then)
+        state.start(at: .monitor)
+        state.followNow()
+        state.span = .day
+        #expect(state.span == .day && !state.isPast)
+        state.open(try #require(store.snapshot.questions.first))
+        #expect(state.page == .work && state.selected == "question:q1")
+        #expect(state.steps.map(\.place.page) == [.monitor, .work])
+        state.pop(to: state.steps[0])
+        #expect(state.page == .monitor && state.span == .day)
+    }
+
+    @Test func pinchingKeepsTheMomentUnderYourFingers() throws {
+        let timeline = Timeline(), now = Date.now
+        timeline.first = { now - 100 * 3600 }
+        timeline.pan(by: -40 * 3600)
+        let moment = timeline.axis(now, width: 1).date(0.25)
+        func share() -> Double { timeline.axis(now, width: 1).x(moment) }
+        timeline.hold(at: 0.25)
+        timeline.stretch(to: 9 * 3600)
+        #expect(timeline.seconds == 9 * 3600 && abs(share() - 0.25) < 0.001)
+        timeline.stretch(to: 20 * 3600)
+        timeline.aim()
+        timeline.settle()
+        #expect(timeline.span == .day && timeline.seconds == Span.day.seconds && abs(share() - 0.25) < 0.001)
+        #expect(Span.nearest(2 * 3600) == .hour && Span.nearest(3 * 3600) == .sixHours && Span.nearest(13 * 3600) == .day)
+    }
+
+    /// Dragging or picking a span while it's still gliding used to leave the marks behind.
+    @Test func whateverComesAfterAPinchStartsFromAnOrdinarySpan() throws {
+        let timeline = Timeline(), now = Date.now
+        timeline.first = { now - 100 * 3600 }
+        func pinch() { timeline.hold(at: 0.5); timeline.stretch(to: 10 * 3600); timeline.aim() }
+        pinch()
+        timeline.pan(by: -3600)
+        let to = try #require(timeline.until)
+        #expect(timeline.span == .sixHours && timeline.seconds == Span.sixHours.seconds)
+        timeline.pan(by: -3600)
+        #expect(abs(try #require(timeline.until).timeIntervalSince(to) + 3600) < 1)
+        pinch()
+        let turn = timeline.turns
+        timeline.span = .hour
+        #expect(timeline.seconds == Span.hour.seconds && timeline.turns != turn)
+        pinch()
+        timeline.followNow()
+        #expect(!timeline.isPast && timeline.seconds == timeline.span.seconds)
+    }
+
+    @Test func openingSomethingWhileAPinchSettlesLeadsBackToWhereItWasGoing() async throws {
+        let store = Store(api: Daemon(["q1"])), state = WindowState(store: store), now = Date.now
+        await store.refresh()
+        state.start(at: .monitor)
+        state.timeline.first = { now - 100 * 3600 }
+        state.pan(by: -40 * 3600)
+        let moment = state.timeline.axis(now, width: 1).date(0.5)
+        state.timeline.hold(at: 0.5)
+        state.timeline.stretch(to: 20 * 3600)
+        state.timeline.aim()
+        state.openDefinition(of: "api")
+        state.pop(to: state.steps[0])
+        #expect(state.page == .monitor && state.span == .day && abs(state.timeline.axis(now, width: 1).x(moment) - 0.5) < 0.001)
+    }
+
+    /// The time on screen can be some seconds old, which mustn't read as the past.
+    @Test func pinchingNearNowStaysWithIt() {
+        let timeline = Timeline()
+        timeline.hold(at: 0.9)
+        timeline.stretch(to: 20 * 3600)
+        timeline.settle()
+        #expect(timeline.span == .day && !timeline.isPast)
+    }
+
+    /// Reaching now used to stop a moment short of it, and count as the past.
+    @Test func zoomingOutPastNowFollowsIt() {
+        let timeline = Timeline(), now = Date.now
+        timeline.first = { now - 100 * 3600 }
+        timeline.span = .hour
+        timeline.pan(by: -300)
+        timeline.hold(at: 0.5)
+        timeline.stretch(to: 24 * 3600)
+        #expect(!timeline.isPast)
+        timeline.settle()
+        #expect(!timeline.isPast && timeline.span == .day)
+        // Barely pinched.
+        timeline.hold(at: 0.5)
+        timeline.stretch(to: 23 * 3600)
+        timeline.settle()
+        #expect(!timeline.isPast)
+    }
+
+    @Test func lookingCloserAtTheRecentPastStaysThere() throws {
+        let timeline = Timeline(), now = Date.now
+        timeline.first = { now - 100 * 3600 }
+        timeline.span = .day
+        timeline.pan(by: -600)
+        timeline.hold(at: 0.9)
+        timeline.stretch(to: 23.9 * 3600)
+        #expect(timeline.isPast)
+    }
+
+    /// Opening the first run centers it, so there's already time before it on screen.
+    @Test func pinchingBeforeTheFirstRunDoesNotJumpForward() throws {
+        let timeline = Timeline(), now = Date.now
+        timeline.first = { now - 40 * 3600 }
+        timeline.span = .day
+        timeline.end(at: now - 28 * 3600)
+        timeline.hold(at: 0.5)
+        timeline.stretch(to: 23 * 3600)
+        #expect(abs(try #require(timeline.until).timeIntervalSince(now - 28.5 * 3600)) < 2)
+    }
+
+    /// Little enough can be loaded that nothing earlier can be scrolled to, and what you touched must still stay in sight.
+    @Test func lookingCloserAtTheEarlierPartOfAShortHistoryLeavesNow() throws {
+        let timeline = Timeline(), now = Date.now, moment = now - 90 * 60
+        timeline.first = { now - 2 * 3600 }
+        timeline.hold(at: 0.75, end: 0.95)
+        timeline.aim(at: .hour)
+        timeline.settle()
+        let to = try #require(timeline.until)
+        #expect(timeline.span == .hour && to > moment && to - 3600 < moment)
+    }
+
+    /// Otherwise you could end up looking at hours nobody knows anything about, with no way to scroll out of them.
+    @Test func pinchingStopsAtTheFirstRunThatsLoaded() throws {
+        let timeline = Timeline(), now = Date.now
+        timeline.first = { now - 40 * 3600 }
+        timeline.span = .hour
+        timeline.pan(by: -100 * 3600)
+        #expect(abs(try #require(timeline.until).timeIntervalSince(now - 39 * 3600)) < 2)
+        timeline.hold(at: 0.9)
+        timeline.stretch(to: 24 * 3600)
+        timeline.settle()
+        #expect(abs(try #require(timeline.until).timeIntervalSince(now - 16 * 3600)) < 2)
+    }
+
+    @Test func answeringWhatTheMonitorLedToGoesBackToIt() async throws {
+        let (store, _, _) = await open()
+        let state = WindowState(store: store), asked = try #require(store.snapshot.questions.first)
+        state.start(at: .monitor)
+        state.span = .day
+        state.open(asked)
+        let settled = state.settled
+        choose(store)
+        try await settle(store)
+        #expect(state.page == .monitor && state.span == .day && state.settled == settled && state.steps.count == 1)
+    }
+
+    /// Short runs are a few points wide, so a finger can mean several.
+    @Test func aTouchFindsEveryRunUnderTheFinger() {
+        var snapshot = Snapshot()
+        let runs = [("a", 0.0), ("b", 60), ("c", 1800)].map { Session(id: $0.0, agentId: "api", status: "completed", createdAt: t0 + $0.1, finishedAt: t0 + $0.1 + 5) }
+        snapshot.runs = ["api": runs]
+        let axis = Axis(from: t0 - 1800, to: t0 + 1800 + 1800, width: 360), row = ScoreRow(agent: "api"), track = Track(snapshot, agent: "api", now: t0 + 3600)
+        let x = axis.x(t0 + 62)
+        #expect(ScoreMark.near(CGPoint(x: x, y: 2), row, axis, track, reach: 9) == [.run("b"), .run("a")])
+        #expect(ScoreMark.near(CGPoint(x: axis.x(t0 + 900), y: 20), row, axis, track, reach: 9).isEmpty)
+    }
+
+    /// SwiftUI can hand back a screen it kept from before you settled what was selected.
+    @Test func goingBackShowsTheScreenAsItIsNow() async {
+        let daemon = Daemon(["q1", "q2"]), store = Store(api: daemon), state = WindowState(store: store)
+        await store.refresh()
+        state.show(store.snapshot.items.first)
+        state.open(routine: "nightly", of: "api")
+        let kept = state.steps[state.steps.count - 2]
+        store.sendNow([Decision(item: store.snapshot.items[0], action: .answer("Yes"), typed: false)])
+        for _ in 0..<200 where !store.pending.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(state.selected == "question:q2")
+        state.pop(to: kept)
+        #expect(state.page == .definition && state.routine == nil && state.selected == "question:q2")
+    }
+
+    /// Starting it again would make a second thread.
+    @Test func aThreadCutOffWhileStartingSaysItMayExist() async throws {
+        let daemon = Daemon(["q1"]), store = Store(api: daemon)
+        await store.refresh()
+        await daemon.slow(.milliseconds(200))
+        store.drafts[Store.newThread] = "Tidy up"
+        async let started = store.startThread("api", "Tidy up")
+        try await Task.sleep(for: .milliseconds(30))
+        let next = Store(api: daemon)
+        next.restore(store.unfinished)
+        #expect(next.drafts[Store.newThread] == "Tidy up")
+        #expect(next.problems[Store.newThread]?.text.contains("may have been sent") == true)
+        _ = await started
+        #expect(store.unfinished.isEmpty)
+    }
+
+    /// A phone suspends the app mid-load, and that load fails only after you're back and have answered something.
+    @Test func aLoadFromBeforeYouLeftCannotCancelAnAnswer() async throws {
+        let daemon = Daemon(["q1"]), store = Store(api: daemon, undoDelay: .seconds(60))
+        await store.refresh()
+        await daemon.slowLists(.milliseconds(80))
+        async let old: Void = store.refresh()
+        try await Task.sleep(for: .milliseconds(20))
+        store.stop()
+        choose(store)
+        await daemon.stop(true)
+        await old
+        #expect(store.offline == nil && store.pending.count == 1)
+    }
+
+    @Test func aDeletedAgentLeavesNoScreenToGoBackTo() async {
+        let daemon = Daemon(["q1"]), store = Store(api: daemon), state = WindowState(store: store)
+        await daemon.employ(["api", "web"])
+        await store.refresh()
+        state.show(store.snapshot.items.first)
+        state.openDefinition(of: "web")
+        state.open(Session(id: "s1", agentId: "api", status: "completed", createdAt: t0, finishedAt: t0 + 5))
+        #expect(state.steps.map(\.place.agent) == ["api", "web", "api"])
+        await daemon.employ(["api"])
+        await store.refresh()
+        #expect(state.steps.map(\.place.agent) == ["api", "api"])
+        state.pop(to: state.steps[0])
+        #expect(state.page == .work && state.opened == nil && state.selected == "question:q1")
+    }
+
+    /// A folded phone turns to what you went to, but not because of news or going back.
+    @Test func onlyGoingSomewhereCountsAsAMove() async {
+        let daemon = Daemon(["q1"]), store = Store(api: daemon), state = WindowState(store: store)
+        await store.refresh()
+        await store.refresh()
+        #expect(state.moves == 0)
+        state.show(store.snapshot.items.first)
+        state.open(routine: "nightly", of: "api")
+        #expect(state.moves == 2)
+        state.pop(to: state.steps[0])
+        #expect(state.moves == 2)
+    }
+
+    /// iOS can close the app while an answer waits, and the text would be lost with it.
+    @Test func whatWasLeftUnfinishedSurvivesClosingTheApp() async throws {
+        let daemon = Daemon(["q1", "q2"]), store = Store(api: daemon, undoDelay: .seconds(60))
+        await store.refresh()
+        #expect(store.unfinished.isEmpty)
+        store.decide(Decision(item: store.snapshot.items[0], action: .answer("Keep it"), typed: true))
+        store.replyDrafts["thread:t"] = "Half a reply"
+        let left = try JSONDecoder().decode(Store.Unfinished.self, from: JSONEncoder().encode(store.unfinished))
+        let next = Store(api: daemon)
+        next.restore(left)
+        #expect(next.drafts == ["question:q1": "Keep it"] && next.replyDrafts == ["thread:t": "Half a reply"])
+        #expect(next.notices["question:q1"]?.text.contains("may have been sent") == true)
+        #expect(next.pending.isEmpty)
+    }
+
+    @Test func aLoginLinkIsReadOnlyFromWhereItIsSafe() {
+        #expect(SignIn.read(" https://mac.example.ts.net/auth?nonce=abc\n") == SignIn.Link(origin: URL(string: "https://mac.example.ts.net")!, nonce: "abc", isLocal: false))
+        #expect(SignIn.read("http://127.0.0.1:7533/auth?nonce=abc")?.isLocal == true)
+        for bad in ["http://mac.example.ts.net/auth?nonce=abc", "https://mac.example.ts.net/auth", "https://mac.example.ts.net/login?nonce=abc",
+                    "https://me:pw@mac.example.ts.net/auth?nonce=abc", "http://127.0.0.1.example.com/auth?nonce=abc", "nonsense"] { #expect(SignIn.read(bad) == nil, "\(bad)") }
+    }
+
+    @Test func signingInKeepsOnlyTheSession() throws {
+        let origin = URL(string: "https://mac.example.ts.net")!
+        func reply(_ status: Int, _ cookie: String?) -> HTTPURLResponse? { HTTPURLResponse(url: origin, statusCode: status, httpVersion: nil, headerFields: cookie.map { ["Set-Cookie": $0] }) }
+        #expect(try SignIn.secret(in: reply(303, "fleet_session=s3cret; Path=/; HttpOnly; Secure; SameSite=Strict"), from: origin) == "s3cret")
+        #expect(throws: FleetError.self) { try SignIn.secret(in: reply(303, "other=1; Path=/"), from: origin) }
+        #expect(throws: FleetError.self) { try SignIn.secret(in: reply(200, "fleet_session=s3cret; Path=/"), from: origin) }
+        #expect(throws: FleetError.self) { try SignIn.secret(in: reply(401, nil), from: origin) }
+    }
+
+    @Test func aLoginFleetNoLongerAcceptsSignsYouOut() async {
+        let daemon = Daemon(["q1"]), store = Store(api: daemon)
+        await store.refresh()
+        #expect(!store.signedOut)
+        await daemon.refuse(.refused(status: 401, message: "invalid session"))
+        store.drafts["question:q1"] = "Half an answer"
+        await store.refresh()
+        #expect(store.signedOut)
+        store.signIn()
+        #expect(!store.signedOut && store.drafts["question:q1"] == "Half an answer")
+        store.stop()
+    }
+
+    @Test func aNotificationComesBeforeTheFirstItem() async {
+        let store = Store(api: Daemon(["a", "b"])), state = WindowState(store: store)
+        store.onQuestions = { open, _ in state.show(open.last.map { .question($0) }) }
+        await store.refresh()
+        #expect(state.selected == "question:b" && !state.canGoBack)
+    }
+
+    @Test func aStartedThreadOpensUnlessYouHaveGoneElsewhere() async throws {
+        let (store, daemon, _) = await open()
+        let state = WindowState(store: store)
+        state.show(started: "thr_1")
+        await daemon.started("One")
+        await store.refresh()
+        #expect(state.selected == "thread:thr_1")
+        state.show(started: "thr_2")
+        state.visit(.ops)
+        await daemon.started("Two")
+        await store.refresh()
+        #expect(state.page == .ops && state.selected == "thread:thr_1")
+
+        await daemon.slow(.milliseconds(40))
+        store.drafts[Store.newThread] = "Three"
+        async let sent: Void = state.start(store.snapshot.agents[0])
+        try await Task.sleep(for: .milliseconds(10))
+        state.visit(.spend) // before Fleet has answered
+        await sent
+        #expect(await daemon.threads.count == 3 && state.page == .spend && state.selected == "thread:thr_1")
+    }
+
+    /// Fleet's lists can stay the same while a conversation moves on. One that's covered can wait.
+    @Test func theConversationLoadsOnlyWhileYouCanSeeIt() async throws {
+        let (store, daemon, _) = await open([])
+        await daemon.started("One")
+        await store.refresh()
+        let state = WindowState(store: store)
+        func reads() async throws -> Int { try await Task.sleep(for: .milliseconds(20)); return await daemon.reads }
+        #expect(try await reads() == 0)
+        state.isOpen = true
+        #expect(try await reads() == 1)
+        await store.refresh() // which brings nothing new
+        #expect(try await reads() == 2)
+        state.visit(.spend)
+        await store.refresh()
+        #expect(try await reads() == 2)
+        state.back()
+        #expect(try await reads() == 3)
     }
 
     /// Reading about last night can't lose your place, and can't hide work that's going on now.
@@ -441,37 +967,37 @@ struct StoreTests {
          {"id": "old", "agent_id": "api", "trigger": "manual", "status": "failed", "created_at": "\(old)", "finished_at": "\(old)"}]
         """)
         await store.refresh()
-        let state = WindowState(), hour = 3600.0
-        state.pan(by: -hour, store)
+        let state = WindowState(store: store), hour = 3600.0
+        state.pan(by: -hour)
         let night = try #require(state.until)
         #expect(abs(night.timeIntervalSinceNow + hour) < 5)
         state.pick(try #require(store.snapshot.runs["api"]?.last))
         #expect(state.until == night)
-        state.back(store)
+        state.back()
         #expect(state.opened == nil && state.until == night) // only the run closes
-        state.visit(.definition, store)
-        state.back(store)
+        state.visit(.definition)
+        state.back()
         #expect(state.until == night)
-        state.back(store)
+        state.back()
         #expect(state.until == nil)
 
-        state.pan(by: -1000 * hour, store) // stops at the first run, 40 hours ago
+        state.pan(by: -1000 * hour) // stops at the first run, 40 hours ago
         let first = try #require(state.until)
         #expect(abs(first.timeIntervalSinceNow + 34 * hour) < 5)
-        state.pan(by: 34 * hour - 60, store)
+        state.pan(by: 34 * hour - 60)
         #expect(state.until == nil) // catches on now
-        state.step(-2, store)
+        state.step(-2)
         let around = try #require(state.until)
         #expect(state.opened?.id == "old" && abs(around.timeIntervalSinceNow + 37 * hour) < 5)
-        state.pan(by: -60, store)
+        state.pan(by: -60)
         #expect(state.until == around) // already as early as it goes, so it doesn't jump forward
-        state.visit(.definition, store)
+        state.visit(.definition)
         state.span = .hour
-        state.back(store)
+        state.back()
         #expect(state.until == around && state.span == .sixHours)
         state.followNow()
         #expect(state.until == nil && state.opened?.id == "old")
-        state.pan(by: -hour, store)
+        state.pan(by: -hour)
         state.showActivity()
         #expect(state.until == nil && state.opened == nil)
 
@@ -532,10 +1058,10 @@ struct StoreTests {
     /// Its form would otherwise still take ⌘↩ and Escape from out of sight.
     @Test func leavingOpsClosesACorrection() async {
         let (store, _, _) = await open()
-        let state = WindowState()
-        state.toggleOps(thread: "thr_1", store)
+        let state = WindowState(store: store)
+        state.toggleOps(thread: "thr_1")
         state.correcting = 7
-        state.toggleOps(store) // widens to everything
+        state.toggleOps() // widens to everything
         #expect(state.page == .ops && state.opsThread == nil && state.correcting == nil)
         state.correcting = 7
         var sent = 0
@@ -546,12 +1072,12 @@ struct StoreTests {
         state.overlay = nil
         state.submit?()
         #expect(sent == 1)
-        store.select(lane: "api")
-        state.openDefinition(of: "ops", store)
-        #expect(store.lane == "ops" && state.keeps(.ops, store)) // so its filters are there when you come back
-        state.back(store)
-        #expect(state.page == .ops && store.lane == "api")
-        state.toggleOps(store)
+        state.turn(to: "api")
+        state.openDefinition(of: "ops")
+        #expect(state.lane == "ops" && state.keeps(.ops)) // so its filters are there when you come back
+        state.back()
+        #expect(state.page == .ops && state.lane == "api")
+        state.toggleOps()
         #expect(state.page == .work && state.correcting == nil)
     }
 
@@ -559,7 +1085,7 @@ struct StoreTests {
     @Test func aThreadThatFailedToStartSaysItMayExist() async {
         let (store, daemon, _) = await open()
         await daemon.fail(.refused(status: 422, message: "The folder is missing"), saving: true)
-        #expect(await store.startThread("api", "Clean up") == false)
+        #expect(await store.startThread("api", "Clean up") == nil)
         #expect(store.problems[Store.newThread]?.text.contains("may have saved the thread") == true)
         #expect(store.failures == 1)
         #expect(store.isSending == false)
@@ -594,6 +1120,7 @@ struct StoreTests {
 
     @Test func answeredElsewhereCancelsAndKeepsTheQuestionOnScreen() async throws {
         let (store, daemon, _) = await open(delay: .seconds(5))
+        let state = WindowState(store: store)
         choose(store, "Mine", typed: true)
         await daemon.answerElsewhere("a", "Theirs")
         await store.refresh()
@@ -601,18 +1128,19 @@ struct StoreTests {
         #expect(await daemon.posts.isEmpty)
         #expect(store.drafts["question:a"] == "Mine")
         // Moving on by itself could put the next question under the pointer.
-        #expect(store.selected == "question:a")
-        #expect(store.selectionGone)
+        #expect(state.selected == "question:a")
+        #expect(state.selectionGone)
     }
 
     @Test func aLostReplyIsCheckedAndNeverSentAgain() async throws {
         let (store, daemon, _) = await open()
+        let state = WindowState(store: store)
         await daemon.fail(.unclear("timed out"), saving: true)
         choose(store)
         try await settle(store)
         #expect(await daemon.posts.count == 1)
         #expect(store.notices["question:a"] == nil) // Fleet had saved it
-        #expect(store.selected == "question:b")
+        #expect(state.selected == "question:b")
 
         await daemon.fail(.unclear("timed out"))
         choose(store, "Typed", typed: true)
@@ -669,6 +1197,7 @@ struct StoreTests {
 }
 
 extension Daemon {
+    fileprivate func started(_ text: String, by agent: String = "api") { threads.append(text); starter = agent }
     fileprivate func ask(_ id: String) { questions[id] = ("Question \(id)?", nil) }
 }
 
@@ -770,13 +1299,36 @@ struct RuleTests {
         }
         let name = "fleet-test-\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let store = Store(api: Daemon([])), state = WindowState(defaults: defaults)
+        let store = Store(api: Daemon([])), state = WindowState(store: store, defaults: defaults)
         store.undelivered = [try update("1")]
-        #expect(state.hasFaults(store))
-        state.dismissMissed(store)
-        #expect(!state.hasFaults(store) && !WindowState(defaults: defaults).hasFaults(store))
+        #expect(state.hasFaults())
+        state.dismissMissed()
+        #expect(!state.hasFaults() && !WindowState(store: store, defaults: defaults).hasFaults())
         store.undelivered.insert(try update("2"), at: 0)
-        #expect(state.missed(store).map(\.id) == ["2"])
+        #expect(state.missed().map(\.id) == ["2"])
+    }
+
+    /// A connection that was just closed could still start a load, which the next one then left everything to.
+    @Test @MainActor func aClosedConnectionCannotTakeTheNextOnesLoad() async {
+        let store = Store(api: Daemon(["q1"]))
+        let old = Task { await store.refresh() }
+        old.cancel()
+        let new = Task { await store.refresh() }
+        await old.value
+        await new.value
+        #expect(store.loaded && store.snapshot.questions.count == 1)
+    }
+
+    /// Something else can have left its load to one whose page you've just closed.
+    @Test @MainActor func aLoadThatIsCutOffStillServesWhoeverWaitedForIt() async throws {
+        let daemon = Daemon(["q1"]), store = Store(api: daemon)
+        await daemon.slowLists(.milliseconds(50))
+        let page = Task { await store.refresh() }
+        try await Task.sleep(for: .milliseconds(10))
+        await store.refresh()
+        page.cancel()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(store.loaded)
     }
 
     /// A thread goes on after a run, and later requests aren't what that run was about.
@@ -784,6 +1336,9 @@ struct RuleTests {
         func post(_ id: Int64, _ by: String, _ minutes: Double) -> Post { Post(id: id, authorKind: by == "web" ? "agent" : "operator", authorId: by, kind: "message", body: "", createdAt: t0 + minutes * 60) }
         let run = Session(id: "r", agentId: "web", status: "interrupted", error: "daemon restarted while session was active", createdAt: t0, startedAt: t0, finishedAt: t0 + 600)
         #expect(run.said(in: [post(5, "operator", 20), post(1, "operator", -60), post(2, "web", -50), post(3, "operator", -1), post(4, "web", 5), post(6, "web", 21)]).map(\.id) == [3, 4])
+        #expect(run.said(in: [post(1, "operator", -1), post(2, "web", 10.0001), post(3, "operator", 10.0002)]).map(\.id) == [1, 2])
+        // A reply can go on with the same run, answered yet or not.
+        #expect(run.said(in: [post(1, "operator", -1), post(2, "web", 2), post(3, "operator", 5), post(4, "web", 6), post(5, "operator", 8)]).map(\.id) == [1, 2, 3, 4, 5])
         #expect(run.wasCutShort && !run.failed && run.said.hasPrefix("Fleet restarted"))
     }
 

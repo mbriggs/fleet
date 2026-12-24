@@ -279,7 +279,6 @@ public struct Health: Decodable, Equatable, Sendable {
 
     public internal(set) var version: String?
     var trippedCircuits = 0
-    var failedNotifications = 0
     var telegram = Telegram(state: "disabled")
     var opsWatchdog: Watchdog?
     var opsChecks: [Check]?
@@ -342,10 +341,13 @@ public func age(_ from: Date, now: Date) -> String {
 }
 
 extension Session {
-    /// What it was asked last before it started, then what its agent said while it ran.
+    /// What it was asked last before it started, then everything until it ended. Replying to a finished run can go on
+    /// with the same one, and then the reply belongs to it, answered yet or not.
     func said(in posts: [Post]) -> [Post] {
         let sorted = posts.sorted { $0.createdAt < $1.createdAt }
         let asked = sorted.last { $0.createdAt <= start && $0.authorId != agentId }
-        return (asked.map { [$0] } ?? []) + sorted.filter { $0.authorId == agentId && $0.createdAt >= start && $0.createdAt <= finishedAt ?? .distantFuture }
+        let end = end(now: .distantFuture)
+        // Fleet can save the agent's last words just after it notes that the run ended.
+        return (asked.map { [$0] } ?? []) + sorted.filter { $0.createdAt >= start && $0.createdAt <= ($0.authorId == agentId ? end + 1 : end) && $0.id != asked?.id }
     }
 }
