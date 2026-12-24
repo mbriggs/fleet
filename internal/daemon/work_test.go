@@ -310,7 +310,7 @@ func TestRetryParkedAnswerAfterCapacityReturns(t *testing.T) {
 func TestOverlappingWorkAndStandaloneOutcome(t *testing.T) {
 	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := t.Context()
-	earlier := workSession(t, d, "gs", fleet.TriggerManual)
+	earlier := workSession(t, d, "gs", fleet.TriggerSchedule)
 	latest := workSession(t, d, "gs", fleet.TriggerManual)
 	r := fleet.Report{Kind: "work", Key: "issue-1", State: "in_progress", Detail: "started"}
 	if err := d.db.Report(ctx, latest.ID, r); err != nil {

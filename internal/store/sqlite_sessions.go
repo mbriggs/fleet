@@ -384,6 +384,12 @@ func (d *Database) transitionSession(ctx context.Context, id fleet.SessionID, ne
 	return rec, nil
 }
 
+// MarkResumedByHand notes that a session goes on with new instructions, so it no longer counts as scheduled.
+func (d *Database) MarkResumedByHand(ctx context.Context, id fleet.SessionID) error {
+	_, err := d.db.ExecContext(ctx, "UPDATE sessions SET resumed_by_hand=1 WHERE id=?", id)
+	return sqlErr(err)
+}
+
 // MarkSessionRunning atomically transitions a session into Running with resolved workspace details.
 func (d *Database) MarkSessionRunning(
 	ctx context.Context,

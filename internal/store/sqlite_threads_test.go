@@ -240,10 +240,10 @@ func TestThreadLifecycleCASUpsertAndDerivedSummary(t *testing.T) {
 	}
 
 	// Stale revision CAS check on ResolveThread must fail; current revision commits and hides from open list.
-	if _, _, err := db.ResolveThread(ctx, thr.ID, fleet.ThreadVerified, "Confirmed", "matt", thr.Revision-1); !fleet.IsKind(err, fleet.ErrConflict) {
+	if _, _, err := db.ResolveThread(ctx, thr.ID, fleet.ThreadVerified, "Confirmed", thr.Revision-1); !fleet.IsKind(err, fleet.ErrConflict) {
 		t.Fatalf("expected stale revision conflict, got %v", err)
 	}
-	resolved, _, err := db.ResolveThread(ctx, thr.ID, fleet.ThreadVerified, "Confirmed in prod", "matt", thr.Revision)
+	resolved, _, err := db.ResolveThread(ctx, thr.ID, fleet.ThreadVerified, "Confirmed in prod", thr.Revision)
 	if err != nil || resolved.Disposition != fleet.ThreadVerified || resolved.ClosedAt == nil || resolved.Revision != 3 {
 		t.Fatalf("ResolveThread = %+v, %v", resolved, err)
 	}

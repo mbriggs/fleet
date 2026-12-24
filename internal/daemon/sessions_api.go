@@ -315,6 +315,12 @@ func (d *Daemon) resumeSessionInternal(ctx context.Context, sessionID fleet.Sess
 		return fleet.SessionRecord{}, err
 	}
 
+	if !opts.fromAnswer {
+		if err := d.db.MarkResumedByHand(ctx, existing.ID); err != nil {
+			d.reg.releaseSlot(existing.ID)
+			return fleet.SessionRecord{}, err
+		}
+	}
 	var marked fleet.SessionRecord
 	if opts.fromAnswer {
 		marked, err = d.db.ResumeAnswered(ctx, existing, openingEvent.QuestionID, initialStatus)

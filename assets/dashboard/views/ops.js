@@ -6,7 +6,7 @@ import { recommendsClosing } from './triage.js';
 const labels = new Map([
   ['escalate', 'Escalated to you'], ['recommend-dismiss', 'Dismissal recommended'], ['recommend-verify', 'Verification recommended'],
   ['watching', 'Watching'], ['dispatch', 'Read-only follow-up'],
-  ['correct', 'Correction'], ['accept', 'Recommendation accepted'],
+  ['dismiss', 'Dismissed by Ops'], ['correct', 'Correction'], ['accept', 'Recommendation accepted'],
   ['pause', 'Pause'], ['unpause', 'Resume'], ['run', 'Run'],
   ['report', 'Report'], ['notify', 'Notification'], ['ask', 'Question'],
   ['messages', 'Message'], ['threads', 'Start thread'], ['replies', 'Thread reply'],
@@ -29,6 +29,7 @@ export function reviewLine(t) {
   return `<div class="ops-line"><div>
     <strong>${esc(failed ? a.result : labels.get(a.action))}</strong> · ${esc(a.reason)}
     ${a.evidence ? `<div class="muted">Evidence: ${esc(a.evidence)}</div>` : ''}
+    ${a.held ? `<div class="muted">Left for you: ${esc(a.held)}</div>` : ''}
     ${a.revisit ? `<div class="muted">Revisit when ${esc(a.revisit)}</div>` : ''}
     </div><div class="ops-tools">
     ${!failed && recommendsClosing(a) && !t.working && !t.needs_you ? `<button type="button" class="btn btn-primary" data-accept="${a.id}">${a.action === 'recommend-verify' ? 'Accept as verified' : 'Accept dismissal'}</button>` : ''}
@@ -38,7 +39,7 @@ export function reviewLine(t) {
 
 function entry(a) {
   const link = a.thread ? `<a href="#/threads/${enc(a.thread)}">${esc(a.target)}</a>` : esc(a.target);
-  const details = [['Evidence', a.evidence], ['Expected', a.expected], ['Revisit', a.revisit],
+  const details = [['Evidence', a.evidence], ['Left for you', a.held], ['Expected', a.expected], ['Revisit', a.revisit],
     ['Question', a.question], ['Preference', a.preference && `${a.preference} (${a.scope})`],
     ['Session', a.session], ['Follow-up', a.follow_up && `${a.follow_up} · ${a.follow_up_status || 'unknown'}`]].filter(([, value]) => value);
   return `<article class="ops-entry">

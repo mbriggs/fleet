@@ -109,6 +109,28 @@ The review routine runs every 15 minutes by default. Fleet skips the harness whe
 
 A review records a rationale against the exact revision read by Ops. It leaves the thread posts and revision alone. `escalate`, `recommend-dismiss` and `recommend-verify` surface on Threads. You can accept either recommendation in one step, which closes the thread and the work it tracks together. `recommend-verify` needs `--evidence` that the work was seen working. `watching` records a revisit condition for the next update. Only `dispatch` starts an owner session, in read-only `ask` mode, at most once over the lifetime of a thread. A failed dispatch also consumes that allowance. A review routine may send warnings and report its outcome. It cannot use ordinary replies, starts, schedule changes, work reports or approvals. Urgent alerts continue through their existing channels.
 
+#### Let Ops close threads
+
+Ops can close nothing until you allow it. `fleet ops allow dismiss` lets a review dismiss a thread when its alarm has cleared, its question is answered or another open thread covers it. Delivered work can only be recommended for verifying.
+
+```sh
+fleet ops allow dismiss                  # or off
+fleet ops keep my-app:legacy-cleanup     # only you close this thread
+fleet ops keep --agent billing           # or any of this agent's
+fleet ops policy
+fleet ops undo 212 --why 'The alarm came back'
+```
+
+Ops has to give evidence and rule out each risk by name: `deletion`, `access`, `customer`, `choice`, `check` and `event`. Fleet then checks the thread itself. It leaves a thread for you if a run, question or message is pending, your last message has no answer, the last run failed or was blocked, other work or another thread came out of it, you reopened it before, or you kept it for yourself. Ops can close at most 10 a day. When a rule holds a thread back, you get the recommendation and the rule. Ops looks again if the reason passes, such as when you allow closing or the next day starts.
+
+Undoing or correcting a closure reopens the thread and its work, keeps anything reported since, and turns closing off until you allow it again.
+
+A scheduled routine still closes the threads it reports `verified` or `dismissed`. When any other run reports that, the thread and its work stay open for review.
+
+These limits hold for the CLI, the dashboard and the agent socket. An agent that runs outside a sandbox under your account could still change Fleet's files.
+
+**Upgrade note.** Schema 14 adds what Ops may close. Older builds cannot open the database afterwards. If you may want to go back, save it first with `sqlite3 ~/.local/share/fleet/fleet.db ".backup fleet-before-14.db"`. A plain copy of a running Fleet can miss recent changes.
+
 A review that ends without `fleet report outcome` counts as failed, so repeated silent reviews trip the circuit breaker and alert you.
 
 ```sh
@@ -193,7 +215,7 @@ A later session can pick up the same item. New briefings include up to 12 curren
 fleet artifact add pr 'Upload fix' https://github.com/example/app/pull/569
 fleet report work issue-565 delivered 'PR 569 merged. Check production after rollout.'
 fleet report outcome delivered 'Merged PR 569'
-# After independent verification
+# After independent verification. Only a scheduled routine closes the thread this way.
 fleet report work issue-565 verified 'Upload succeeded on the new release'
 ```
 

@@ -363,11 +363,13 @@ func commitThreadUpdateTx(
 		closedArg = *closedAt
 	}
 	nextRev := cur.Revision + 1
+	// Ops doesn't close again what you reopened.
+	reopens := postReq.AuthorKind == fleet.AuthorOperator && cur.Disposition.IsTerminal() && !nextDisp.IsTerminal()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE threads
-		SET title = ?, disposition = ?, revision = ?, updated_at = ?, closed_at = ?
+		SET title = ?, disposition = ?, revision = ?, updated_at = ?, closed_at = ?, reopened_at = CASE WHEN ? THEN ? ELSE reopened_at END
 		WHERE id = ? AND revision = ?
-	`, cur.Title, string(nextDisp), nextRev, now, closedArg, string(cur.ID), cur.Revision)
+	`, cur.Title, string(nextDisp), nextRev, now, closedArg, reopens, now, string(cur.ID), cur.Revision)
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, sqlErr(err)
 	}
@@ -403,7 +405,7 @@ func (d *Database) ResolveThread(
 	ctx context.Context,
 	threadID fleet.ThreadID,
 	disposition fleet.ThreadDisposition,
-	reason, authorID string,
+	reason string,
 	expectedRevision int64,
 ) (fleet.ThreadRecord, fleet.ThreadPost, error) {
 	if !disposition.IsTerminal() {
@@ -414,7 +416,7 @@ func (d *Database) ResolveThread(
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, sqlErr(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	updated, post, err := closeThreadTx(ctx, tx, threadID, disposition, reason, authorID, expectedRevision, fleet.Now())
+	updated, post, err := closeThreadTx(ctx, tx, operatorCloses(threadID, disposition, reason, expectedRevision), fleet.Now())
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
 	}
@@ -433,35 +435,33 @@ func reportDetail(reason string) string {
 	return line
 }
 
-func closeThreadTx(ctx context.Context, tx *sql.Tx, threadID fleet.ThreadID, disposition fleet.ThreadDisposition, reason, authorID string, expectedRevision int64, now fleet.Timestamp) (fleet.ThreadRecord, fleet.ThreadPost, error) {
-	cleanReason, err := fleet.ValidateThreadBody(reason)
+func operatorCloses(id fleet.ThreadID, disposition fleet.ThreadDisposition, reason string, revision int64) NewThreadPost {
+	return NewThreadPost{
+		ThreadID: id, AuthorKind: fleet.AuthorOperator, AuthorID: "operator",
+		Disposition: &disposition, Body: reason, ExpectedRevision: revision,
+	}
+}
+
+// closeThreadTx closes a thread together with the work it tracks.
+func closeThreadTx(ctx context.Context, tx *sql.Tx, post NewThreadPost, now fleet.Timestamp) (fleet.ThreadRecord, fleet.ThreadPost, error) {
+	cleanReason, err := fleet.ValidateThreadBody(post.Body)
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
 	}
-	if strings.TrimSpace(authorID) == "" {
-		authorID = "operator"
-	}
-	updated, post, err := appendThreadPostTx(ctx, tx, NewThreadPost{
-		ThreadID:         threadID,
-		AuthorKind:       fleet.AuthorOperator,
-		AuthorID:         authorID,
-		Kind:             fleet.PostResolution,
-		Disposition:      &disposition,
-		Body:             cleanReason,
-		ExpectedRevision: expectedRevision,
-	}, now)
+	post.Kind, post.Body = fleet.PostResolution, cleanReason
+	updated, saved, err := appendThreadPostTx(ctx, tx, post, now)
 	if err != nil || updated.Key == nil {
-		return updated, post, err
+		return updated, saved, err
 	}
 	state := fleet.StateVerified
-	if disposition == fleet.ThreadDismissed {
+	if updated.Disposition == fleet.ThreadDismissed {
 		state = fleet.StateDismissed
 	}
 	// A thread can be closed without open work of its own. A report's detail is a single line.
 	_, err = tx.ExecContext(ctx, `INSERT INTO reports(agent_id,kind,key,state,detail,created_at)
  SELECT agent_id,kind,key,?,?,? FROM work_items WHERE agent_id=? AND kind='work' AND key=?`,
 		state, reportDetail(cleanReason), now, string(updated.AgentID), *updated.Key)
-	return updated, post, sqlErr(err)
+	return updated, saved, sqlErr(err)
 }
 
 // SetThreadLane updates the reusable worktree lane hint stored on a thread.

@@ -119,7 +119,7 @@ func TestClosingAThreadOrItsWorkClosesBothOrNeither(t *testing.T) {
 		close func(opsStore, fleet.ThreadSummary) error
 	}{
 		"thread": {"reports", func(s opsStore, thr fleet.ThreadSummary) error {
-			_, _, err := s.ResolveThread(s.Context(), thr.ID, fleet.ThreadDismissed, long, "operator", thr.Revision)
+			_, _, err := s.ResolveThread(s.Context(), thr.ID, fleet.ThreadDismissed, long, thr.Revision)
 			return err
 		}},
 		"work": {"thread_posts", func(s opsStore, _ fleet.ThreadSummary) error {

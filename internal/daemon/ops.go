@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/mbriggs/fleet/internal/fleet"
 )
@@ -97,6 +98,13 @@ func (d *Daemon) ReviewThread(ctx context.Context, caller fleet.Caller, ref stri
 		if strings.TrimSpace(r.Revisit) == "" {
 			return a, fleet.InvalidInput("watching requires --revisit")
 		}
+	case "dismiss":
+		if err := r.ValidateDismissal(); err != nil {
+			return a, err
+		}
+		if err := d.mayCloseThreads(caller); err != nil {
+			return a, err
+		}
 	case "escalate", "recommend-dismiss":
 	case "recommend-verify":
 		if strings.TrimSpace(r.Evidence) == "" {
@@ -118,6 +126,9 @@ func (d *Daemon) ReviewThread(ctx context.Context, caller fleet.Caller, ref stri
 		if auth.AgentID == t.AgentID && r.Action == "dispatch" {
 			return a, fleet.Forbidden("cannot dispatch a review to yourself")
 		}
+	}
+	if r.Action == "dismiss" {
+		return a, d.closeForOps(ctx, &a)
 	}
 	if err = d.db.RecordOps(ctx, &a); err != nil {
 		return a, err
@@ -142,6 +153,110 @@ func (d *Daemon) ReviewThread(ctx context.Context, caller fleet.Caller, ref stri
 		return a, e
 	}
 	return a, err
+}
+
+// mayCloseThreads limits closing to a review by the agent that coordinates the others. What it may close is decided
+// with the thread itself, in the same step that closes it.
+func (d *Daemon) mayCloseThreads(caller fleet.Caller) error {
+	auth, ok := caller.AgentAuth()
+	if !ok {
+		return fleet.InvalidInput("close the thread yourself with fleet thread dismiss")
+	}
+	ops, err := d.findOpsAgent()
+	if err != nil {
+		return err
+	}
+	if ops == nil || ops.Meta.Name != auth.AgentID || !auth.ReviewOnly {
+		return fleet.Forbidden("only an Ops review can dismiss a thread; use recommend-dismiss")
+	}
+	return nil
+}
+
+func midnight() fleet.Timestamp {
+	now := time.Now()
+	return fleet.NewTimestamp(time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()))
+}
+
+func (d *Daemon) closeForOps(ctx context.Context, a *fleet.OpsDecision) error {
+	if a.DuplicateOf != "" {
+		other, err := d.db.ResolveThreadRef(ctx, a.DuplicateOf)
+		if err != nil {
+			return err
+		}
+		a.DuplicateOf = string(other.ID)
+	}
+	if err := d.db.CloseOps(ctx, a, midnight()); err != nil {
+		return err
+	}
+	d.emitThreadChanged()
+	return nil
+}
+
+func (d *Daemon) OpsPolicy(ctx context.Context, caller fleet.Caller) (fleet.OpsPolicy, error) {
+	if err := caller.RequireOperator(); err != nil {
+		return fleet.OpsPolicy{}, err
+	}
+	return d.db.OpsPolicy(ctx, midnight())
+}
+
+func (d *Daemon) OpsDecision(ctx context.Context, caller fleet.Caller, id int64) (fleet.OpsDecision, error) {
+	if err := caller.RequireOperator(); err != nil {
+		return fleet.OpsDecision{}, err
+	}
+	return d.db.OpsDecision(ctx, id)
+}
+
+// SetOpsLevel changes what Ops may close by itself.
+func (d *Daemon) SetOpsLevel(ctx context.Context, caller fleet.Caller, level fleet.OpsLevel, revision int64) (fleet.OpsPolicy, error) {
+	if err := caller.RequireOperator(); err != nil {
+		return fleet.OpsPolicy{}, err
+	}
+	level, err := fleet.ParseOpsLevel(string(level))
+	if err != nil {
+		return fleet.OpsPolicy{}, err
+	}
+	if err := d.db.SetOpsLevel(ctx, level, revision); err != nil {
+		return fleet.OpsPolicy{}, err
+	}
+	d.emitThreadChanged()
+	return d.db.OpsPolicy(ctx, midnight())
+}
+
+// SetHumanOnly keeps an agent's threads, or a single one, for you to close, or stops doing so.
+func (d *Daemon) SetHumanOnly(ctx context.Context, caller fleet.Caller, req fleet.HumanOnlyChange) (fleet.OpsPolicy, error) {
+	if err := caller.RequireOperator(); err != nil {
+		return fleet.OpsPolicy{}, err
+	}
+	h, err := d.humanOnly(ctx, req)
+	if err != nil {
+		return fleet.OpsPolicy{}, err
+	}
+	change := d.db.UnkeepForHuman
+	if req.On {
+		change = d.db.KeepForHuman
+	}
+	if err := change(ctx, h); err != nil {
+		return fleet.OpsPolicy{}, err
+	}
+	d.emitThreadChanged()
+	return d.db.OpsPolicy(ctx, midnight())
+}
+
+func (d *Daemon) humanOnly(ctx context.Context, req fleet.HumanOnlyChange) (fleet.OpsHumanOnly, error) {
+	if (req.Agent == "") == (req.Thread == "") {
+		return fleet.OpsHumanOnly{}, fleet.InvalidInput("name an agent or a thread")
+	}
+	if req.Thread != "" {
+		t, err := d.db.ResolveThreadRef(ctx, req.Thread)
+		return fleet.OpsHumanOnly{Thread: t.ID}, err
+	}
+	// One that was deleted can still be taken off.
+	if req.On {
+		if _, err := d.agents.Get(req.Agent); err != nil {
+			return fleet.OpsHumanOnly{}, err
+		}
+	}
+	return fleet.OpsHumanOnly{Agent: req.Agent}, nil
 }
 
 func preferenceTarget(c fleet.OpsCorrection, prev fleet.OpsDecision) (fleet.MemoryTarget, error) {
@@ -193,10 +308,23 @@ func (d *Daemon) CorrectOps(ctx context.Context, caller fleet.Caller, id int64, 
 		}
 	}
 	a = fleet.OpsDecision{OpsReview: fleet.OpsReview{Action: "correct", Reason: c.Reason, Question: c.Redirect, Revision: c.Revision}, Parent: id, Actor: "operator", Agent: prev.Agent, Thread: prev.Thread, Target: prev.Target, Preference: c.Preference, Scope: c.Scope}
-	if err = d.db.RecordOps(ctx, &a); err != nil {
+	result := "correction recorded"
+	if prev.Action == "dismiss" {
+		// Undoing it is the correction, and moves the thread on.
+		t, e := d.db.UndoOps(ctx, &a, fmt.Sprintf("Reopened after Ops #%d: %s", id, c.Reason))
+		if fleet.IsKind(e, fleet.ErrConflict) {
+			// Asked twice, perhaps because the first answer got lost.
+			if saved, err := d.db.OpsCorrection(ctx, id); err == nil && c.Repeats(saved) {
+				return saved, nil
+			}
+		}
+		if e != nil {
+			return a, e
+		}
+		c.Revision, result = t.Revision, a.Result
+	} else if err = d.db.RecordOps(ctx, &a); err != nil {
 		return a, err
 	}
-	result := "correction recorded"
 	if c.Redirect != "" {
 		mode := fleet.HandoffAsk
 		_, sess, e := d.ReplyThread(ctx, caller, ReplyThreadReq{Ref: string(prev.Thread), Body: c.Redirect, Mode: &mode, ExpectedRevision: c.Revision})
