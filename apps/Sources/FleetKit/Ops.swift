@@ -22,8 +22,8 @@ public struct OpsEntry: Decodable, Identifiable, Equatable, Sendable {
 
     /// Matches the labels in the web dashboard.
     public static let names = [
-        ("escalate", "Escalated to you"), ("recommend-dismiss", "Suggested dismissing"), ("watching", "Watching"),
-        ("dispatch", "Asked a follow-up"), ("correct", "You corrected Ops"), ("accept", "You accepted a dismissal"),
+        ("escalate", "Escalated to you"), ("recommend-dismiss", "Suggested dismissing"), ("recommend-verify", "Suggested verifying"), ("watching", "Watching"),
+        ("dispatch", "Asked a follow-up"), ("correct", "You corrected Ops"), ("accept", "You accepted a suggestion"),
         ("pause", "Paused"), ("unpause", "Resumed"), ("run", "Started a run"), ("report", "Reported"), ("notify", "Notified you"),
         ("ask", "Asked you"), ("messages", "Sent a message"), ("threads", "Started a thread"), ("replies", "Replied"),
         ("schedules", "Scheduled a run"), ("cancel-schedule", "Cancelled a scheduled run"), ("routines", "Created a routine"),

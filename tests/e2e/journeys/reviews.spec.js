@@ -38,6 +38,20 @@ test('Ops reviews stay quiet, preserve corrections and require an operator to di
   expect((await fleet.api(url)).thread.disposition).toBe('dismissed');
 });
 
+test('accepting a verify recommendation closes the thread as verified', async ({ page, fleet }) => {
+  const post = (url, body) => fleet.api(url, { method: 'POST', body });
+  const { thread, session } = await post('/api/threads', { agent_id: 'perf-check', body: 'Check latency' });
+  await fleet.waitForRun(session.id);
+  const url = `/api/threads/${thread.id}`;
+  const { revision } = (await fleet.api(url)).thread;
+  await post(`${url}/review`, { revision, action: 'recommend-verify', reason: 'Latency is back to normal.', evidence: 'p95 at 80 ms' });
+  await expect(page.locator('.ops-line')).toContainText('Verification recommended');
+  await expect(page.locator('.ops-line')).toContainText('p95 at 80 ms');
+  await page.getByRole('button', { name: 'Accept as verified' }).click();
+  await expect(page.locator('.thread-row')).toHaveCount(0);
+  expect((await fleet.api(url)).thread.disposition).toBe('verified');
+});
+
 test('review routine uses the agent socket and skips unchanged work', async ({ fleet }) => {
   const post = (url, body) => fleet.api(url, { method: 'POST', body });
   const { thread, session } = await post('/api/threads', { agent_id: 'nightly', body: 'Check dependencies' });

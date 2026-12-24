@@ -339,8 +339,11 @@ func (m *Model) keys(width int) (optional, keys []string) {
 	case it.question != nil:
 		return move, m.questionKeys(*it.question, width)
 	case m.accept != 0:
-		return nil, []string{"Enter dismiss this thread", "Esc undo"}
+		return nil, []string{"Enter " + acceptVerb(*it.thread) + " this thread", "Esc undo"}
 	case canAccept(*it.thread):
+		if acceptVerb(*it.thread) == "verify" {
+			return move, []string{"a accept as verified", "r reply", "d dismiss"}
+		}
 		return move, []string{"a accept dismissal", "r reply", "v verify"}
 	}
 	return move, []string{"r reply", "v verify", "d dismiss"}
@@ -769,7 +772,7 @@ func (m *Model) renderReview(t fleet.ThreadSummary, width int) []string {
 		if m.accept != 0 {
 			st = m.style.choice
 		}
-		out = append(out, "", st.Render(fit(" a  Accept and dismiss this thread ", min(width, 35))))
+		out = append(out, "", st.Render(fit(" a  Accept and "+acceptVerb(t)+" this thread ", min(width, 35))))
 	}
 	return out
 }

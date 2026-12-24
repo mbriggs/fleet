@@ -338,18 +338,6 @@ func (d *Daemon) ResolveThread(
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
 	}
-	if rec.Key != nil && *rec.Key != "" {
-		reportState := fleet.StateVerified
-		if disposition == fleet.ThreadDismissed {
-			reportState = fleet.StateDismissed
-		}
-		_ = d.db.ResolveWork(ctx, rec.AgentID, fleet.Report{
-			Kind:   fleet.ReportWork,
-			Key:    *rec.Key,
-			State:  reportState,
-			Detail: fleet.ClipChars(strings.TrimSpace(reason), 512),
-		}, 0)
-	}
 	d.emitThreadChanged()
 	return updated, post, nil
 }
@@ -539,38 +527,6 @@ func (d *Daemon) callerSourceThread(ctx context.Context, caller fleet.Caller) *f
 	}
 	tid := *sess.ThreadID
 	return &tid
-}
-
-func (d *Daemon) syncWorkReportToThread(ctx context.Context, sessionID fleet.SessionID, agentID fleet.AgentID, r fleet.Report) {
-	if r.Kind != fleet.ReportWork {
-		return
-	}
-	disp, ok := fleet.ThreadDispositionFromReport(r.State)
-	if !ok {
-		return
-	}
-	authorKind := fleet.AuthorAgent
-	authorID := string(agentID)
-	if sess, found, err := d.db.GetSession(ctx, sessionID); err == nil && found && sess.RoutineID != nil {
-		authorKind = fleet.AuthorMonitor
-		authorID = fmt.Sprintf("%s:%s", agentID, *sess.RoutineID)
-	}
-	sid := sessionID
-	if _, _, err := d.db.UpsertKeyedThread(ctx, store.UpsertKeyedThreadPost{
-		AgentID:     agentID,
-		Key:         r.Key,
-		Title:       strings.TrimSpace(r.Title),
-		SessionID:   &sid,
-		AuthorKind:  authorKind,
-		AuthorID:    authorID,
-		Kind:        fleet.PostUpdate,
-		Disposition: disp,
-		Body:        r.Detail,
-	}); err != nil {
-		slog.Warn("syncing work report to thread failed", "agent", agentID, "key", r.Key, "error", err)
-		return
-	}
-	d.emitThreadChanged()
 }
 
 func (d *Daemon) appendThreadArtifactPost(ctx context.Context, art fleet.ArtifactRecord) {

@@ -22,14 +22,14 @@ struct ThreadHeader: View {
             if let run, run.isExecuting { Button("Stop…") { state.ask(true, run) }.tip(.stop, "Stop this run").disabled(store.offline != nil) }
             if isWide, let link { Link("Open pull request", destination: link).tip(.pullRequest, link.absoluteString) }
             if canClose {
-                Button("Mark verified…") { state.resolve("verified", item) }.tip(.verify, "Close this thread as done").disabled(store.offline != nil)
-                if isWide, !accepts { Button("Dismiss…") { state.resolve("dismissed", item) }.tip(.dismiss, "Close this thread without finishing it").disabled(store.offline != nil) }
+                if suggested != "verified" { Button("Mark verified…") { state.resolve("verified", item) }.tip(.verify, "Close this thread as done").disabled(store.offline != nil) }
+                if isWide, suggested != "dismissed" { Button("Dismiss…") { state.resolve("dismissed", item) }.tip(.dismiss, "Close this thread without finishing it").disabled(store.offline != nil) }
             }
         } corner: {
-            if !isWide, link != nil || (canClose && !accepts) {
+            if !isWide, link != nil || (canClose && suggested != "dismissed") {
                 MoreMenu(name: title) {
                     if let link { Link("Open Pull Request", destination: link) }
-                    if canClose, !accepts { Button("Dismiss…") { state.resolve("dismissed", item) }.tip(.dismiss).disabled(store.offline != nil) }
+                    if canClose, suggested != "dismissed" { Button("Dismiss…") { state.resolve("dismissed", item) }.tip(.dismiss).disabled(store.offline != nil) }
                 }
             }
         }
@@ -45,7 +45,7 @@ struct ThreadHeader: View {
     private var link: URL? { state.detail?.thread.prUrl.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil } }
 
     /// The suggestion below has its own button, which the shortcut presses too.
-    private var accepts: Bool { if case .thread(let thread) = item { thread.canAcceptDismissal } else { false } }
+    private var suggested: String? { if case .thread(let thread) = item { thread.suggestedClose } else { nil } }
 
     private var canClose: Bool {
         guard case .thread = item, state.detail != nil, store.pending[item.id] == nil, state.resolving?.item != item.id else { return false }
@@ -350,8 +350,9 @@ private struct ReviewRow: View {
             if let revisit = thread.review?.revisit, !revisit.isEmpty { aside("Looks again when", revisit) }
             if let review = thread.review, store.pending[Item.thread(thread).id] == nil, !state.selectionGone {
                 HStack(spacing: 18) {
-                    if thread.canAcceptDismissal {
-                        Button("Dismiss thread") { store.decide(Decision(item: .thread(thread), action: .acceptDismissal(review: review.id))) }.buttonStyle(FleetButton(look: .solid)).tip(.dismiss, "Close this thread, as Ops suggests")
+                    if let disposition = thread.suggestedClose {
+                        let decision = Decision(item: .thread(thread), action: .accept(review: review.id, disposition: disposition))
+                        Button(decision.text) { store.decide(decision) }.buttonStyle(FleetButton(look: .solid)).tip(disposition == "verified" ? .verify : .dismiss, "Close this thread, as Ops suggests")
                     }
                     Button("Correct Ops…") { state.overlay = .correct(thread) }.buttonStyle(FleetButton(look: .plain, ink: asks ? Theme.text : Theme.muted)).tip(.correct, "Tell Ops what it got wrong")
                 }

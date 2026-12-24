@@ -541,6 +541,15 @@ func TestAcceptingOpsDismissalTakesTwoKeys(t *testing.T) {
 	if len(f.accepted) != 0 {
 		t.Fatalf("accepted a suggestion that replaced the one on screen: %v", f.accepted)
 	}
+	gone := suggest(8)
+	gone.Review = nil
+	s.press("a")
+	f.threads = []fleet.ThreadSummary{gone}
+	s.refresh()
+	s.press("enter")
+	s.shows("nothing was sent")
+	f.threads = []fleet.ThreadSummary{suggest(8)}
+	s.refresh()
 	s.press("r", "never mind", "esc", "a", "enter")
 	if len(f.accepted) != 1 || f.accepted[0] != "/api/ops/8/accept" || len(f.threads) != 0 {
 		t.Fatalf("accepted=%v", f.accepted)
@@ -560,6 +569,21 @@ func TestArmedDismissalIsVisibleUnderALongReason(t *testing.T) {
 	s.press("a")
 	s.shows("Accept and dismiss this thread")
 	s.shows("Enter dismiss this thread")
+}
+
+func TestAcceptingASuggestionToVerifySaysSo(t *testing.T) {
+	th := thread("t", "Upload fix", time.Hour)
+	th.Review = &fleet.OpsDecision{ID: 7, OpsReview: fleet.OpsReview{Action: "recommend-verify", Reason: "Healthy after the deploy"}}
+	f := &memoryFleet{threads: []fleet.ThreadSummary{th}}
+	s := open(t, f, 120)
+	s.shows("Ops suggests verifying")
+	s.press("a")
+	s.shows("Enter verify this thread")
+	s.press("enter")
+	s.shows("Thread verified.")
+	if len(f.accepted) != 1 {
+		t.Fatalf("accepted=%v", f.accepted)
+	}
 }
 
 func TestReplyModeOnlyForRepositoryAgents(t *testing.T) {

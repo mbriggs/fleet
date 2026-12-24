@@ -43,7 +43,7 @@ When `FLEET_RUN_ID` is set, the CLI automatically connects to `agent.sock` using
 
 For Ops mutations include `--why '<reason and evidence>'` on dispatch, routine and schedule changes, memory writes, metrics and artifacts. Notifications, questions and reports carry their own rationale. Read `fleet ops log --thread <ref> --json` for prior decisions and corrections.
 
-In a review-only routine, use `fleet thread list --needs-review --json` and inspect each thread before `fleet thread review <ref> --revision N --verdict escalate|recommend-dismiss|watching|dispatch '<reasoning>'`. Include `--evidence` and `--expected`. Watching requires `--revisit`. Only dispatch wakes the owner, with a single read-only `--question` per thread. Send urgent warnings immediately. Finish with `fleet report outcome`. Leave closure to the operator.
+In a review-only routine, use `fleet thread list --needs-review --json` and inspect each thread before `fleet thread review <ref> --revision N --verdict escalate|recommend-dismiss|recommend-verify|watching|dispatch '<reasoning>'`. Include `--evidence` and `--expected`. Use recommend-verify for delivered work that evidence shows working. Watching requires `--revisit`. Only dispatch wakes the owner, with a single read-only `--question` per thread. Send urgent warnings immediately. Finish with `fleet report outcome`. Leave closure to the operator.
 
 When running as `ops`, inspect fleet-wide work and verify delivery independently of process exit. Use `fleet send <agent> "<brief>" --mode ask|design|send` for repository research, design alignment or implementation respectively. Follow the session through its result.
 

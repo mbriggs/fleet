@@ -35,14 +35,24 @@ const reviewEligible = threadIdle + `
  AND NOT EXISTS(SELECT 1 FROM ops_actions a WHERE a.thread_id=t.id AND a.revision=t.revision AND a.is_review=1)
  AND (SELECT p.author_kind FROM thread_posts p WHERE p.thread_id=t.id ORDER BY p.id DESC LIMIT 1) IN ('agent','monitor','system')`
 
+// threadRuns matches a thread's own runs, and those from elsewhere that reported on it, such as a routine's.
+const threadRuns = `(s.thread_id=t.id OR s.id IN (SELECT p.session_id FROM thread_posts p WHERE p.thread_id=t.id))`
+
+// runMoves matches runs that are going, or parked with an answer and waiting for a free place to go on.
+const runMoves = `(s.status IN (` + fleet.ExecutingStatusesSQL + `) OR s.status='parked' AND s.pending_answer_id IS NOT NULL)`
+
 // threadIdle matches open threads that no session, question or message is about to move.
 const threadIdle = `t.closed_at IS NULL AND coalesce(t.key,'') <> 'inbox'
- AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.thread_id=t.id AND s.status IN (` + fleet.ExecutingStatusesSQL + `))
- AND NOT EXISTS(SELECT 1 FROM sessions s JOIN questions q ON q.session_id=s.id WHERE s.thread_id=t.id AND q.status='pending')
+ AND NOT EXISTS(SELECT 1 FROM sessions s WHERE ` + threadRuns + ` AND ` + runMoves + `)
+ AND NOT EXISTS(SELECT 1 FROM sessions s JOIN questions q ON q.session_id=s.id WHERE ` + threadRuns + ` AND q.status='pending')
  AND NOT EXISTS(SELECT 1 FROM pending_messages m WHERE m.thread_id=t.id)`
 
 func (d *Database) RecordOps(ctx context.Context, a *fleet.OpsDecision) error {
-	review := a.Action == "dispatch" || a.Action == "recommend-dismiss" || a.Action == "watching" || a.Action == "escalate"
+	return recordOps(ctx, d.db, a)
+}
+
+func recordOps(ctx context.Context, db execer, a *fleet.OpsDecision) error {
+	review := a.IsReview()
 	a.At = fleet.Now()
 	raw, err := json.Marshal(a)
 	if err != nil {
@@ -61,7 +71,7 @@ func (d *Database) RecordOps(ctx context.Context, a *fleet.OpsDecision) error {
 		query += ` WHERE NOT EXISTS (SELECT 1 FROM ops_actions WHERE parent=? AND action='correct')`
 		args = append(args, a.Parent)
 	}
-	res, err := d.db.ExecContext(ctx, query, args...)
+	res, err := db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return sqlErr(err)
 	}
@@ -74,7 +84,39 @@ func (d *Database) RecordOps(ctx context.Context, a *fleet.OpsDecision) error {
 
 // FinishOps appends a receipt. An absent receipt means the outcome is unknown.
 func (d *Database) FinishOps(ctx context.Context, a *fleet.OpsDecision) error {
-	_, err := d.db.ExecContext(ctx, "INSERT INTO ops_results(decision,result,created_at,session_id) VALUES (?,?,?,?)", a.ID, a.Result, fleet.Now(), a.FollowUp)
+	return finishOps(ctx, d.db, a)
+}
+
+// AcceptOps does what Ops recommended and records that you agreed, together or not at all.
+func (d *Database) AcceptOps(ctx context.Context, a *fleet.OpsDecision, disposition fleet.ThreadDisposition, reason string) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return sqlErr(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// You may have corrected it since it was read.
+	var corrected bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ops_actions WHERE parent=? AND action='correct')", a.Parent).Scan(&corrected); err != nil {
+		return sqlErr(err)
+	}
+	if corrected {
+		return fleet.Conflict("that recommendation was corrected")
+	}
+	if _, _, err := closeThreadTx(ctx, tx, a.Thread, disposition, reason, "operator", a.Revision, fleet.Now()); err != nil {
+		return err
+	}
+	a.Result = string(disposition)
+	if err := recordOps(ctx, tx, a); err != nil {
+		return err
+	}
+	if err := finishOps(ctx, tx, a); err != nil {
+		return err
+	}
+	return sqlErr(tx.Commit())
+}
+
+func finishOps(ctx context.Context, db execer, a *fleet.OpsDecision) error {
+	_, err := db.ExecContext(ctx, "INSERT INTO ops_results(decision,result,created_at,session_id) VALUES (?,?,?,?)", a.ID, a.Result, fleet.Now(), a.FollowUp)
 	return sqlErr(err)
 }
 

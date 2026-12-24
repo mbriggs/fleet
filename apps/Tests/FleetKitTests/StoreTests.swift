@@ -1631,8 +1631,8 @@ struct RuleTests {
         let open = ThreadSummary(id: "t", agentId: "api", title: "Fix it", updatedAt: t0, review: review)
         var closed = open
         closed.disposition = "dismissed"
-        #expect(open.needsAttention && open.canAcceptDismissal)
-        #expect(!closed.needsAttention && !closed.canAcceptDismissal)
+        #expect(open.needsAttention && open.suggestedClose == "dismissed")
+        #expect(!closed.needsAttention && closed.suggestedClose == nil)
         #expect(Snapshot().matches("fix", past: [closed]).count == 1)
         #expect(Snapshot(threads: [open]).matches("fix", past: [closed]).count == 1)
         #expect(Snapshot().matches("", past: [closed]).isEmpty)
@@ -1643,13 +1643,16 @@ struct RuleTests {
         #expect(run.end(now: t0 + 9999) == t0)
     }
 
-    @Test func dismissalIsOfferedOnlyForASettledSuggestion() {
-        func thread(_ result: String?, working: Bool = false) -> ThreadSummary {
+    @Test func closingIsOfferedOnlyForASettledSuggestion() {
+        func thread(_ result: String?, working: Bool = false, action: String = "recommend-dismiss") -> ThreadSummary {
             ThreadSummary(id: "t", agentId: "a", title: "T", updatedAt: t0, working: working,
-                          review: Review(id: 1, action: "recommend-dismiss", reason: "r", result: result))
+                          review: Review(id: 1, action: action, reason: "r", result: result))
         }
-        #expect(thread(nil).canAcceptDismissal)
-        #expect(!thread("failed: x").canAcceptDismissal)
-        #expect(!thread(nil, working: true).canAcceptDismissal)
+        #expect(thread(nil).suggestedClose == "dismissed")
+        #expect(thread(nil, action: "recommend-verify").suggestedClose == "verified")
+        #expect(thread(nil, action: "recommend-verify").needsAttention)
+        #expect(thread(nil, action: "watching").suggestedClose == nil)
+        #expect(thread("failed: x").suggestedClose == nil)
+        #expect(thread(nil, working: true).suggestedClose == nil)
     }
 }

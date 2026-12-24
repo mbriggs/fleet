@@ -5,7 +5,7 @@ import Observation
 public struct Decision: Equatable, Sendable {
     public enum Action: Equatable, Sendable {
         case answer(String)
-        case acceptDismissal(review: Int64)
+        case accept(review: Int64, disposition: String)
         case resolve(disposition: String, reason: String, revision: Int64)
     }
 
@@ -19,7 +19,7 @@ public struct Decision: Equatable, Sendable {
         guard typed else { return nil }
         return switch action {
         case .answer(let text), .resolve(_, let text, _): text
-        case .acceptDismissal: nil
+        case .accept: nil
         }
     }
 
@@ -32,8 +32,7 @@ public struct Decision: Equatable, Sendable {
     public var text: String {
         switch action {
         case .answer(let text): text
-        case .acceptDismissal: "Dismiss thread"
-        case .resolve(let disposition, _, _): disposition == "verified" ? "Mark verified" : "Dismiss thread"
+        case .accept(_, let disposition), .resolve(let disposition, _, _): disposition == "verified" ? "Mark verified" : "Dismiss thread"
         }
     }
 
@@ -45,7 +44,7 @@ public struct Decision: Equatable, Sendable {
         switch action {
         case .answer(let text):
             return ("/api/questions/\(id)/answer", ["answer": .string(text)])
-        case .acceptDismissal(let review):
+        case .accept(let review, _):
             return ("/api/ops/\(review)/accept", [:])
         case .resolve(let disposition, let reason, let revision):
             return ("/api/threads/\(id)/resolve",
@@ -330,7 +329,7 @@ public final class Store {
 
     private static func stillValid(_ decision: Decision, _ item: Item) -> Bool {
         switch (decision.action, item) {
-        case (.acceptDismissal(let review), .thread(let t)): t.canAcceptDismissal && t.review?.id == review
+        case (.accept(let review, let disposition), .thread(let t)): t.suggestedClose == disposition && t.review?.id == review
         case (.resolve(_, _, let revision), .thread(let t)): t.revision == revision
         default: true
         }

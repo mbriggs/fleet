@@ -1,4 +1,4 @@
-import { collectMonitorAlerts, decisionCounts, needsOpsDecision } from './triage.js';
+import { collectMonitorAlerts, decisionCounts, needsOpsDecision, recommendsClosing } from './triage.js';
 import { api, postJson } from '../api.js';
 import { scheduleRefresh } from '../app.js';
 import { renderMarkdown, wireCopyAndCharts } from '../markdown.js';
@@ -294,7 +294,7 @@ function groupThreads(list) {
   const attention = [];
   const conversations = [];
   const monitorFindings = [];
-  const dismiss = [];
+  const ready = [];
   const watching = [];
   const resolved = [];
 
@@ -303,8 +303,8 @@ function groupThreads(list) {
       resolved.push(t);
     } else if (t.needs_you || t.last_failed || t.review?.action === 'escalate' || t.review?.result.startsWith('failed') || t.review?.result === 'unconfirmed') {
       attention.push(t);
-    } else if (t.review?.action === 'recommend-dismiss') {
-      dismiss.push(t);
+    } else if (recommendsClosing(t.review)) {
+      ready.push(t);
     } else if (t.review) {
       watching.push(t);
     } else if (t.working || t.disposition === 'blocked') {
@@ -318,7 +318,7 @@ function groupThreads(list) {
 
   const groups = [
     { label: 'Needs attention', items: attention },
-    { label: 'Recommended dismissals', items: dismiss },
+    { label: 'Ready to close', items: ready },
     { label: 'Conversations', items: conversations },
     { label: 'Monitor findings', items: monitorFindings },
     { label: 'Watching and delegated', items: watching, quiet: true },

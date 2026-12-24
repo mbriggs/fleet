@@ -5,35 +5,68 @@ import (
 	"database/sql"
 	"errors"
 	"regexp"
+	"strings"
 
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
+// Report records what a running session observed. Work also moves the thread that tracks it, in the same step, so
+// nothing can act on a thread whose work has already changed.
 func (d *Database) Report(ctx context.Context, id fleet.SessionID, r fleet.Report) error {
 	if err := r.Validate(); err != nil {
 		return err
 	}
-	res, err := d.db.ExecContext(ctx, `INSERT INTO reports(session_id,agent_id,kind,key,state,detail,created_at)
- SELECT id,agent_id,?,?,?,?,? FROM sessions WHERE id=? AND status='running'`, r.Kind, r.Key, r.State, r.Detail, fleet.Now(), id)
+	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return sqlErr(err)
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
+	defer func() { _ = tx.Rollback() }()
+	now := fleet.Now()
+	var agent string
+	var routine sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT agent_id,routine_id FROM sessions WHERE id=? AND status='running'", id).Scan(&agent, &routine)
+	if errors.Is(err, sql.ErrNoRows) {
 		return fleet.Conflict("reports require a running session")
 	}
-	return nil
+	if err != nil {
+		return sqlErr(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO reports(session_id,agent_id,kind,key,state,detail,created_at) VALUES(?,?,?,?,?,?,?)`,
+		id, agent, r.Kind, r.Key, r.State, r.Detail, now); err != nil {
+		return sqlErr(err)
+	}
+	if disposition, ok := fleet.ThreadDispositionFromReport(r.State); ok && r.Kind == fleet.ReportWork {
+		author, authorID := fleet.AuthorAgent, agent
+		if routine.Valid {
+			author, authorID = fleet.AuthorMonitor, agent+":"+routine.String
+		}
+		if _, _, err := upsertKeyedThreadTx(ctx, tx, UpsertKeyedThreadPost{
+			AgentID: fleet.AgentID(agent), Key: r.Key, Title: strings.TrimSpace(r.Title), SessionID: &id,
+			AuthorKind: author, AuthorID: authorID, Kind: fleet.PostUpdate, Disposition: disposition, Body: r.Detail,
+		}, now); err != nil {
+			return err
+		}
+	}
+	return sqlErr(tx.Commit())
 }
 
 // ResolveWork records an operator decision against the current observation
-// without impersonating a session or rewriting its historical result.
+// without impersonating a session or rewriting its historical result. A thread
+// that tracks the work closes with it.
 func (d *Database) ResolveWork(ctx context.Context, agent fleet.AgentID, r fleet.Report, revision int64) error {
 	if err := r.ValidateResolution(); err != nil {
 		return err
 	}
-	res, err := d.db.ExecContext(ctx, `INSERT INTO reports(agent_id,kind,key,state,detail,created_at)
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return sqlErr(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := fleet.Now()
+	res, err := tx.ExecContext(ctx, `INSERT INTO reports(agent_id,kind,key,state,detail,created_at)
  SELECT w.agent_id,w.kind,w.key,?,?,? FROM work_items w JOIN reports r ON r.id=w.report_id
  WHERE w.agent_id=? AND w.kind=? AND (CASE WHEN w.kind='outcome' THEN r.session_id ELSE w.key END)=?
- AND (?=0 OR w.report_id=?)`, r.State, r.Detail, fleet.Now(), agent, r.Kind, r.Key, revision, revision)
+ AND (?=0 OR w.report_id=?)`, r.State, r.Detail, now, agent, r.Kind, r.Key, revision, revision)
 	if err != nil {
 		return sqlErr(err)
 	}
@@ -43,7 +76,19 @@ func (d *Database) ResolveWork(ctx context.Context, agent fleet.AgentID, r fleet
 		}
 		return fleet.NotFound("open item", r.Key)
 	}
-	return nil
+	if disposition, ok := fleet.ThreadDispositionFromReport(r.State); ok && r.Kind == fleet.ReportWork {
+		t, found, err := fetchThreadQuery(ctx, tx, "SELECT "+threadColumns+" FROM threads WHERE agent_id=? AND key=? AND closed_at IS NULL", agent, r.Key)
+		if err != nil {
+			return err
+		}
+		// The work is already closed above, so this moves only the thread.
+		if found {
+			if _, _, err := closeThreadTx(ctx, tx, t.ID, disposition, r.Detail, "operator", t.Revision, now); err != nil {
+				return err
+			}
+		}
+	}
+	return sqlErr(tx.Commit())
 }
 
 func (d *Database) OpenWork(ctx context.Context, agent *fleet.AgentID) ([]fleet.WorkItem, error) {

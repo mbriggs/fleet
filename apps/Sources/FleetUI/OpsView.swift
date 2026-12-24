@@ -353,7 +353,7 @@ struct OpsMark: View {
     @ViewBuilder var body: some View {
         if entry.failed { Rectangle().fill(Theme.failed).frame(width: 10, height: 10) } else {
             switch entry.action {
-            case "escalate", "ask", "notify", "recommend-dismiss":
+            case "escalate", "ask", "notify", "recommend-dismiss", "recommend-verify":
                 if isWaiting { WaitingMark() } else { Diamond().stroke(Theme.ops, lineWidth: 1.4).frame(width: 10, height: 10) }
             case "correct", "accept": Rectangle().fill(Theme.text).frame(width: 10, height: 10)
             case "watching", "report": Rectangle().strokeBorder(Theme.ops, lineWidth: 1.6).frame(width: 10, height: 10)

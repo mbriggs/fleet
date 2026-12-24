@@ -32,7 +32,7 @@ func TestQuietReviewCorrectionAndStaleAcceptance(t *testing.T) {
 	if _, err := d.OpsHistory(ctx, outsider, fleet.OpsFilter{}); !fleet.IsKind(err, fleet.ErrForbidden) {
 		t.Fatal(err)
 	}
-	for _, bad := range []fleet.OpsReview{{}, {Action: "dispatch", Revision: 1, Reason: "why"}, {Action: "watching", Revision: 1, Reason: "why"}, {Action: "escalate", Revision: 1, Question: "why", Reason: "why"}, {Action: "close", Revision: 1, Reason: "why"}} {
+	for _, bad := range []fleet.OpsReview{{}, {Action: "dispatch", Revision: 1, Reason: "why"}, {Action: "watching", Revision: 1, Reason: "why"}, {Action: "escalate", Revision: 1, Question: "why", Reason: "why"}, {Action: "recommend-verify", Revision: 1, Reason: "why"}, {Action: "close", Revision: 1, Reason: "why"}} {
 		if _, err := d.ReviewThread(ctx, ops, ref, bad); !fleet.IsKind(err, fleet.ErrInvalidInput) {
 			t.Fatal(bad, err)
 		}

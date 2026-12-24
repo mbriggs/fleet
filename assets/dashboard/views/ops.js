@@ -1,11 +1,12 @@
 import { api, postJson } from '../api.js';
 import { $, enc, esc, fmtWhen, showToast, state } from '../state.js';
 import { refreshActiveThread, refreshThreads } from './threads.js';
+import { recommendsClosing } from './triage.js';
 
 const labels = new Map([
-  ['escalate', 'Escalated to you'], ['recommend-dismiss', 'Dismissal recommended'],
+  ['escalate', 'Escalated to you'], ['recommend-dismiss', 'Dismissal recommended'], ['recommend-verify', 'Verification recommended'],
   ['watching', 'Watching'], ['dispatch', 'Read-only follow-up'],
-  ['correct', 'Correction'], ['accept', 'Dismissal accepted'],
+  ['correct', 'Correction'], ['accept', 'Recommendation accepted'],
   ['pause', 'Pause'], ['unpause', 'Resume'], ['run', 'Run'],
   ['report', 'Report'], ['notify', 'Notification'], ['ask', 'Question'],
   ['messages', 'Message'], ['threads', 'Start thread'], ['replies', 'Thread reply'],
@@ -27,9 +28,10 @@ export function reviewLine(t) {
   const failed = a.result === 'unconfirmed' || a.result.startsWith('failed');
   return `<div class="ops-line"><div>
     <strong>${esc(failed ? a.result : labels.get(a.action))}</strong> · ${esc(a.reason)}
+    ${a.evidence ? `<div class="muted">Evidence: ${esc(a.evidence)}</div>` : ''}
     ${a.revisit ? `<div class="muted">Revisit when ${esc(a.revisit)}</div>` : ''}
     </div><div class="ops-tools">
-    ${!failed && a.action === 'recommend-dismiss' && !t.working && !t.needs_you ? `<button type="button" class="btn btn-primary" data-accept="${a.id}">Accept dismissal</button>` : ''}
+    ${!failed && recommendsClosing(a) && !t.working && !t.needs_you ? `<button type="button" class="btn btn-primary" data-accept="${a.id}">${a.action === 'recommend-verify' ? 'Accept as verified' : 'Accept dismissal'}</button>` : ''}
     ${a.action === 'escalate' ? `<a class="btn btn-primary" href="#/threads/${enc(t.id)}">Give direction</a>` : ''}
     ${controls(a)}</div></div>`;
 }

@@ -98,6 +98,10 @@ func (d *Daemon) ReviewThread(ctx context.Context, caller fleet.Caller, ref stri
 			return a, fleet.InvalidInput("watching requires --revisit")
 		}
 	case "escalate", "recommend-dismiss":
+	case "recommend-verify":
+		if strings.TrimSpace(r.Evidence) == "" {
+			return a, fleet.InvalidInput("recommend-verify requires --evidence of the work seen working")
+		}
 	default:
 		return a, fleet.InvalidInput("invalid review verdict")
 	}
@@ -228,20 +232,14 @@ func (d *Daemon) AcceptOps(ctx context.Context, caller fleet.Caller, id int64) (
 	if err != nil {
 		return a, err
 	}
-	if prev.Action != "recommend-dismiss" || prev.Corrected || prev.Result != "recorded" {
-		return a, fleet.Conflict("no active dismissal recommendation")
+	disposition, ok := prev.Recommends()
+	if !ok || prev.Corrected || prev.Result != "recorded" {
+		return a, fleet.Conflict("no active recommendation to accept")
 	}
 	a = fleet.OpsDecision{OpsReview: fleet.OpsReview{Action: "accept", Reason: prev.Reason, Revision: prev.Revision}, Parent: id, Actor: "operator", Agent: prev.Agent, Thread: prev.Thread, Target: prev.Target}
-	if err = d.db.RecordOps(ctx, &a); err != nil {
+	if err := d.db.AcceptOps(ctx, &a, disposition, fmt.Sprintf("Accepted Ops #%d: %s", id, prev.Reason)); err != nil {
 		return a, err
 	}
-	_, _, err = d.ResolveThread(ctx, caller, string(prev.Thread), fleet.ThreadDismissed, fmt.Sprintf("Accepted Ops #%d: %s", id, prev.Reason), prev.Revision)
-	result := "dismissed"
-	if err != nil {
-		result = "failed: " + err.Error()
-	}
-	if e := d.FinishOpsAction(ctx, &a, result); e != nil {
-		return a, e
-	}
-	return a, err
+	d.emitThreadChanged()
+	return a, nil
 }
