@@ -22,7 +22,6 @@ type StartThreadReq struct {
 	Body           string
 	Mode           *fleet.HandoffMode
 	SourceThreadID *fleet.ThreadID
-	ReplyChannel   *string
 }
 
 // ReplyThreadReq appends an operator reply to an existing thread and dispatches or queues its next turn.
@@ -31,7 +30,6 @@ type ReplyThreadReq struct {
 	Ref              string
 	Body             string
 	Mode             *fleet.HandoffMode
-	ReplyChannel     *string
 }
 
 // ThreadDetail bundles a thread summary with its chronological posts, linked sessions, artifacts, and open gates.
@@ -85,7 +83,7 @@ func (d *Daemon) StartThread(ctx context.Context, caller fleet.Caller, req Start
 	}
 	d.emitThreadChanged()
 
-	sess, err := d.dispatchThreadTurn(ctx, agent, thread.ID, body, req.Mode, req.ReplyChannel)
+	sess, err := d.dispatchThreadTurn(ctx, agent, thread.ID, body, req.Mode)
 	if err != nil {
 		return thread, fleet.SessionRecord{}, err
 	}
@@ -113,7 +111,7 @@ func (d *Daemon) ReplyThread(ctx context.Context, caller fleet.Caller, req Reply
 		return fleet.ThreadPost{}, fleet.SessionRecord{}, err
 	}
 
-	return d.replyThreadLocked(ctx, caller, agent, thread, body, req.Mode, req.ReplyChannel, req.ExpectedRevision)
+	return d.replyThreadLocked(ctx, caller, agent, thread, body, req.Mode, req.ExpectedRevision)
 }
 
 func (d *Daemon) replyThreadLocked(
@@ -123,11 +121,10 @@ func (d *Daemon) replyThreadLocked(
 	thread fleet.ThreadRecord,
 	body string,
 	mode *fleet.HandoffMode,
-	replyChannel *string,
 	expected int64,
 ) (fleet.ThreadPost, fleet.SessionRecord, error) {
 	kind, id := threadPostAuthor(caller)
-	return d.postThreadTurn(ctx, kind, id, agent, thread, body, mode, replyChannel, expected)
+	return d.postThreadTurn(ctx, kind, id, agent, thread, body, mode, expected)
 }
 
 // postThreadTurn posts as the given author, then starts or queues the agent's turn.
@@ -139,7 +136,6 @@ func (d *Daemon) postThreadTurn(
 	thread fleet.ThreadRecord,
 	body string,
 	mode *fleet.HandoffMode,
-	replyChannel *string,
 	expected int64,
 ) (fleet.ThreadPost, fleet.SessionRecord, error) {
 	unlock := d.reg.lockThreadDispatch(thread.ID)
@@ -177,23 +173,22 @@ func (d *Daemon) postThreadTurn(
 		return post, fleet.SessionRecord{}, err
 	}
 	if active != nil {
-		if _, err := d.db.EnqueueThreadPendingMessage(ctx, agent.Meta.Name, thread.ID, body, replyChannel, mode); err != nil {
+		if _, err := d.db.EnqueueThreadPendingMessage(ctx, agent.Meta.Name, thread.ID, body, mode); err != nil {
 			return post, fleet.SessionRecord{}, err
 		}
 		return post, *active, nil
 	}
 
 	turnText := body
-	turnChannel := replyChannel
 	pending, err := d.db.ClaimThreadPendingMessages(ctx, thread.ID)
 	if err != nil {
 		return post, fleet.SessionRecord{}, err
 	}
 	if len(pending) > 0 {
 		mode = pendingMode(pending, mode)
-		turnText, turnChannel = coalescePendingMessages(pending, &turnText, turnChannel)
+		turnText = coalescePendingMessages(pending, &turnText)
 	}
-	sess, err := d.dispatchThreadTurn(ctx, agent, thread.ID, turnText, mode, turnChannel)
+	sess, err := d.dispatchThreadTurn(ctx, agent, thread.ID, turnText, mode)
 	if err != nil {
 		return post, fleet.SessionRecord{}, err
 	}
@@ -206,7 +201,6 @@ func (d *Daemon) dispatchThreadTurn(
 	threadID fleet.ThreadID,
 	text string,
 	mode *fleet.HandoffMode,
-	replyChannel *string,
 ) (fleet.SessionRecord, error) {
 	tidCopy := threadID
 	if agent.Meta.Repo != nil || mode != nil {
@@ -220,13 +214,12 @@ func (d *Daemon) dispatchThreadTurn(
 		snap := fleet.SnapshotFromAgent(agent, &handoffMode)
 		msgCopy := text
 		return d.enqueueSession(ctx, agent, snap, agent.Meta.Overlap, fleet.TriggerHandoff, &handoffMode, prompt, sessionOpening{
-			ThreadID:     &tidCopy,
-			Message:      &msgCopy,
-			ReplyChannel: replyChannel,
+			ThreadID: &tidCopy,
+			Message:  &msgCopy,
 		}, nil)
 	}
 
-	resumed, resetReason, err := d.tryResumeRecentThread(ctx, agent.Meta.Name, &tidCopy, text, replyChannel)
+	resumed, resetReason, err := d.tryResumeRecentThread(ctx, agent.Meta.Name, &tidCopy, text)
 	if err != nil {
 		return fleet.SessionRecord{}, err
 	}
@@ -237,10 +230,9 @@ func (d *Daemon) dispatchThreadTurn(
 	snap := fleet.SnapshotFromAgent(agent, nil)
 	msgCopy := text
 	return d.enqueueSession(ctx, agent, snap, agent.Meta.Overlap, fleet.TriggerMessage, nil, text, sessionOpening{
-		ThreadID:     &tidCopy,
-		Message:      &msgCopy,
-		ResetReason:  resetReason,
-		ReplyChannel: replyChannel,
+		ThreadID:    &tidCopy,
+		Message:     &msgCopy,
+		ResetReason: resetReason,
 	}, nil)
 }
 
@@ -391,14 +383,14 @@ func (d *Daemon) drainThreadPendingMessages(threadID fleet.ThreadID) {
 		slog.Warn("dropping pending thread messages for missing agent", "thread", threadID, "agent", thread.AgentID, "error", err)
 		return
 	}
-	text, replyChan := coalescePendingMessages(pending, nil, nil)
+	text := coalescePendingMessages(pending, nil)
 	if text == "" {
 		return
 	}
 	mode := pendingMode(pending, nil)
-	if _, err := d.dispatchThreadTurn(ctx, agent, threadID, text, mode, replyChan); err != nil {
+	if _, err := d.dispatchThreadTurn(ctx, agent, threadID, text, mode); err != nil {
 		slog.Warn("failed dispatching coalesced thread messages; re-enqueueing", "thread", threadID, "error", err)
-		_, _ = d.db.EnqueueThreadPendingMessage(context.Background(), thread.AgentID, threadID, text, replyChan, mode)
+		_, _ = d.db.EnqueueThreadPendingMessage(context.Background(), thread.AgentID, threadID, text, mode)
 	}
 }
 
@@ -613,36 +605,6 @@ func threadPostAuthor(caller fleet.Caller) (fleet.ThreadAuthorKind, string) {
 		return fleet.AuthorAgent, string(auth.AgentID)
 	}
 	return fleet.AuthorOperator, "operator"
-}
-
-// ReplyTelegramThread routes a Telegram reply directly to a thread and requests Telegram delivery for the response.
-func (d *Daemon) ReplyTelegramThread(ctx context.Context, caller fleet.Caller, threadID fleet.ThreadID, body string) (fleet.ThreadPost, fleet.SessionRecord, error) {
-	ch := replyChannelTelegram
-	return d.ReplyThread(ctx, caller, ReplyThreadReq{
-		Ref:          threadID.String(),
-		Body:         body,
-		ReplyChannel: &ch,
-	})
-}
-
-// StartTelegramThread starts a new workspace thread from Telegram and routes its completion reply back to Telegram.
-func (d *Daemon) StartTelegramThread(ctx context.Context, caller fleet.Caller, agentID fleet.AgentID, body string, mode fleet.HandoffMode) (fleet.ThreadRecord, fleet.SessionRecord, error) {
-	ch := replyChannelTelegram
-	m := mode
-	return d.StartThread(ctx, caller, StartThreadReq{
-		AgentID:      agentID,
-		Body:         body,
-		Mode:         &m,
-		ReplyChannel: &ch,
-	})
-}
-
-// LookupTelegramMessage resolves a delivered Telegram chunk ID to its Fleet thread/question target.
-func (d *Daemon) LookupTelegramMessage(ctx context.Context, caller fleet.Caller, messageID string) (*fleet.TelegramMessageRecord, error) {
-	if err := caller.RequireOperator(); err != nil {
-		return nil, err
-	}
-	return d.db.LookupTelegramMessage(ctx, messageID)
 }
 
 func (d *Daemon) emitThreadChanged() {

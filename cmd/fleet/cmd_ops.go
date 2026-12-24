@@ -74,9 +74,8 @@ func newStatusCmd(client *ipc.Client) *cobra.Command {
 			fmt.Printf("  running:    %d\n", h.RunningSessions)
 			fmt.Printf("  parked:     %d\n", h.ParkedSessions)
 			fmt.Printf("  questions:  %d\n", h.PendingQuestions)
-			fmt.Printf("  telegram:   %s\n", formatTelegramHealth(h.Telegram))
-			if h.TrippedCircuits > 0 || h.FailedNotifications > 0 {
-				fmt.Printf("  alerts:     %d tripped · %d failed deliver(ies)\n", h.TrippedCircuits, h.FailedNotifications)
+			if h.TrippedCircuits > 0 {
+				fmt.Printf("  alerts:     %d tripped\n", h.TrippedCircuits)
 			}
 			if h.OpsWatchdog != nil && h.OpsWatchdog.ConsecutiveAlerts > 0 {
 				reason := "ops overdue"
@@ -105,22 +104,6 @@ func formatUptime(secs uint64) string {
 		return fmt.Sprintf("%dh %dm", secs/3600, (secs%3600)/60)
 	default:
 		return fmt.Sprintf("%dd %dh", secs/86400, (secs%86400)/3600)
-	}
-}
-
-func formatTelegramHealth(tg fleet.TelegramHealthState) string {
-	switch tg.State {
-	case "disabled", "":
-		return "disabled"
-	case "connected":
-		if tg.FailedDeliveries == 0 {
-			return "connected"
-		}
-		return fmt.Sprintf("connected (%d failed deliver(ies))", tg.FailedDeliveries)
-	case "degraded":
-		return fmt.Sprintf("DEGRADED (%d failed): %s", tg.FailedDeliveries, tg.LastError)
-	default:
-		return string(tg.State)
 	}
 }
 
@@ -160,17 +143,11 @@ func newNotificationsCmd(client *ipc.Client) *cobra.Command {
 				if n.AgentID != nil {
 					who = n.AgentID.String()
 				}
-				errTag := ""
-				if n.DeliveryError != nil && *n.DeliveryError != "" {
-					errTag = " (" + *n.DeliveryError + ")"
-				}
-				fmt.Printf("%s  %-8s  %-10s  %-12s  %s%s\n",
+				fmt.Printf("%s  %-8s  %-12s  %s\n",
 					n.CreatedAt.Time.UTC().Format("2006-01-02 15:04"),
 					n.Source,
-					n.DeliveryStatus,
 					who,
 					strings.ReplaceAll(n.Body, "\n", " "),
-					errTag,
 				)
 			}
 			return nil
@@ -416,95 +393,6 @@ func newSecretSyncCmd(paths fleet.Paths) *cobra.Command {
 				return err
 			}
 			fmt.Printf("Synced %d secret(s) to macOS Keychain.\n", len(synced))
-			return nil
-		},
-	}
-}
-
-func newTelegramCmd(paths fleet.Paths) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "telegram",
-		Short: "Configure Telegram bot integration",
-	}
-	cmd.AddCommand(newTelegramSetupCmd(paths), newTelegramDisableCmd(paths))
-	return cmd
-}
-
-func newTelegramSetupCmd(paths fleet.Paths) *cobra.Command {
-	var token string
-	var tokenStdin bool
-	var userID int64
-	cmd := &cobra.Command{
-		Use:   "setup",
-		Short: "Save Telegram bot token and allowlisted numeric user ID",
-		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			if err := requireOperatorLocal(); err != nil {
-				return err
-			}
-			resolvedToken := token
-			if tokenStdin {
-				var err error
-				resolvedToken, err = readSecretStdin("Telegram bot token")
-				if err != nil {
-					return err
-				}
-			} else if resolvedToken == "" {
-				return errors.New("provide Telegram bot token via --token or --token-stdin")
-			}
-			return telegramSetup(paths, resolvedToken, userID)
-		},
-	}
-	cmd.Flags().StringVar(&token, "token", "", "Telegram bot token")
-	cmd.Flags().BoolVar(&tokenStdin, "token-stdin", false, "Read bot token from stdin")
-	cmd.Flags().Int64Var(&userID, "user-id", 0, "Allowlisted numeric Telegram user ID")
-	_ = cmd.MarkFlagRequired("user-id")
-	return cmd
-}
-
-func telegramSetup(paths fleet.Paths, token string, userID int64) error {
-	if userID <= 0 {
-		return errors.New("--user-id must be a positive numeric Telegram user ID")
-	}
-	cfg, err := store.LoadConfig(paths.ConfigFile)
-	if err != nil {
-		return err
-	}
-	secrets, err := store.LoadSecrets(paths.SecretsFile)
-	if err != nil {
-		return err
-	}
-	secrets.Values[cfg.Telegram.TokenSecret] = token
-	if err := secrets.Save(paths.SecretsFile); err != nil {
-		return err
-	}
-	cfg.Telegram.Enabled = true
-	cfg.Telegram.AllowedUserID = &userID
-	if err := store.SaveConfig(paths.ConfigFile, cfg); err != nil {
-		return err
-	}
-	fmt.Printf("Configured Telegram bot for user %d. Run `fleet restart` to apply.\n", userID)
-	return nil
-}
-
-func newTelegramDisableCmd(paths fleet.Paths) *cobra.Command {
-	return &cobra.Command{
-		Use:   "disable",
-		Short: "Disable Telegram bot integration",
-		Args:  cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			if err := requireOperatorLocal(); err != nil {
-				return err
-			}
-			cfg, err := store.LoadConfig(paths.ConfigFile)
-			if err != nil {
-				return err
-			}
-			cfg.Telegram.Enabled = false
-			if err := store.SaveConfig(paths.ConfigFile, cfg); err != nil {
-				return err
-			}
-			fmt.Println("Disabled Telegram bot. Run `fleet restart` to apply.")
 			return nil
 		},
 	}

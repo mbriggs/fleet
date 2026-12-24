@@ -275,11 +275,9 @@ struct SessionDetail: Decodable {
 public struct Health: Decodable, Equatable, Sendable {
     struct Watchdog: Decodable, Equatable { var consecutiveAlerts: Int? }
     struct Check: Decodable, Equatable { var detail: String }
-    struct Telegram: Decodable, Equatable { var state: String }
 
     public internal(set) var version: String?
     var trippedCircuits = 0
-    var telegram = Telegram(state: "disabled")
     var opsWatchdog: Watchdog?
     var opsChecks: [Check]?
     /// Whether Fleet itself shows alerts on its Mac.
@@ -287,19 +285,18 @@ public struct Health: Decodable, Equatable, Sendable {
 
     public init() {}
 
-    /// Faults in Fleet itself. Messages that didn't reach you are apart, in `Store.undelivered`.
+    /// Faults in Fleet itself.
     public var faults: [Fault] {
         var out: [Fault] = []
         if let alerts = opsWatchdog?.consecutiveAlerts, alerts > 0 { out.append(Fault(kind: .ops, text: "Ops is overdue")) }
         out += (opsChecks ?? []).map { Fault(kind: .ops, text: "Ops: " + cleanLine($0.detail)) }
-        if telegram.state == "degraded" { out.append(Fault(kind: .telegram, text: "Telegram is failing")) }
         if trippedCircuits > 0 { out.append(Fault(kind: .schedules, text: counted(trippedCircuits, "schedule", "schedules") + " stopped after failures")) }
         return out
     }
 }
 
 public struct Fault: Equatable, Sendable {
-    public enum Kind: Sendable { case ops, telegram, schedules }
+    public enum Kind: Sendable { case ops, schedules }
     public var kind: Kind
     public var text: String
 }
@@ -327,6 +324,12 @@ public func clean(_ s: String) -> String {
 
 public func cleanLine(_ s: String) -> String {
     clean(s).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+}
+
+/// What an agent wrote in Markdown, for a place that shows only plain text.
+public func plain(_ s: String) -> String {
+    clean(s).split(whereSeparator: \.isNewline).map { $0.replacing(/^\s*(#{1,6}|[*>])\s+/, with: "").replacing(/\[([^\]]+)\]\([^)]*\)/) { $0.output.1 } }
+        .joined(separator: "\n").replacing("**", with: "").replacing("`", with: "")
 }
 
 /// Short ages, such as "42 min" or "3 h".

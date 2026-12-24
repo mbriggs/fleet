@@ -7,9 +7,7 @@ struct FaultBanner: View {
     var state: WindowState
 
     var body: some View {
-        let missed = state.missed()
-        let words = missed.count == 1 ? ["\(missed[0].agentId.map { "A message from " + $0 } ?? "A message") didn’t reach you: \(cleanLine(missed[0].body).replacingOccurrences(of: "**", with: ""))"] : missed.isEmpty ? [] : ["\(missed.count) messages didn’t reach you"]
-        Button { state.overlay = .faults } label: { Banner(text: (store.snapshot.faults.map(\.text) + words).joined(separator: ". ")) }
+        Button { state.overlay = .faults } label: { Banner(text: store.snapshot.faults.map(\.text).joined(separator: ". ")) }
             .buttonStyle(.plain).tip(.faults, "What went wrong").accessibilityHint("Shows what went wrong")
     }
 }
@@ -18,28 +16,19 @@ struct FaultBanner: View {
 struct FaultPanel: View {
     var store: Store
     var state: WindowState
-    @State private var problem: String?
 
     var body: some View {
-        let faults = store.snapshot.faults, missed = state.missed()
-        Overlay(title: faults.isEmpty ? "Messages that didn’t reach you" : "What went wrong", width: 600, close: { state.overlay = nil }) {
-            VStack(alignment: .leading, spacing: 18) {
-                Capped(limit: 440) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            ForEach(Array(faults.enumerated()), id: \.offset) { _, fault in row(fault) }
-                            if !missed.isEmpty {
-                                Text("Fleet couldn’t send \(missed.count == 1 ? "this" : "these") outside the app, so \(missed.count == 1 ? "it’s" : "they’re") only here.").font(.fleet(13.5)).foregroundStyle(Theme.muted)
-                                ForEach(missed) { row($0) }
-                            }
-                            if faults.isEmpty, missed.isEmpty { Text("Everything is fine again.").font(.fleet(14)) }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        let faults = store.snapshot.faults
+        Overlay(title: "What went wrong", width: 600, close: { state.overlay = nil }) {
+            Capped(limit: 440) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        ForEach(Array(faults.enumerated()), id: \.offset) { _, fault in row(fault) }
+                        if faults.isEmpty { Text("Everything is fine again.").font(.fleet(14)) }
                     }
-                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) }
-                if !missed.isEmpty { SubmitButton(state: state, verb: "Got it", ready: true) { state.dismissMissed(); if store.snapshot.faults.isEmpty { state.overlay = nil } } }
+                .scrollBounceBehavior(.basedOnSize)
             }
             .foregroundStyle(Theme.text).padding(20)
         }
@@ -61,7 +50,6 @@ struct FaultPanel: View {
                     #endif
                 }
                 .tip(.ops)
-            case .telegram: Text("Fleet can’t reach Telegram. Until it can, messages and questions show only here.").font(.fleet(13.5)).foregroundStyle(Theme.muted)
             case .schedules:
                 Text("Each stopped itself after failing several times in a row. Resume it once you’ve fixed the cause.").font(.fleet(13.5)).foregroundStyle(Theme.muted)
                 ForEach(store.snapshot.agents) { agent in
@@ -71,20 +59,5 @@ struct FaultPanel: View {
             }
         }
         .buttonStyle(FleetButton(look: .plain))
-    }
-
-    private func row(_ update: Update) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                if let agent = update.agentId { Glyph(agent, size: 14, color: Theme.agent(agent)); Text(verbatim: agent).font(.fleet(13.5, 640)) }
-                Text([dayName(update.createdAt), clock(update.createdAt)].filter { !$0.isEmpty }.joined(separator: " ")).font(.fleet(12.5)).foregroundStyle(Theme.muted)
-            }
-            Notes(text: update.body, lazy: false).fixedSize(horizontal: false, vertical: true)
-            if let why = update.undelivered, !why.isEmpty { Text(verbatim: "Why: " + why).font(.fleet(13)).foregroundStyle(Theme.failed).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
-            if let run = update.sessionId, !run.isEmpty {
-                Button("Open run") { state.follow(run: run) { problem = $0 } }
-                .buttonStyle(FleetButton(look: .plain, ink: Theme.muted))
-            }
-        }
     }
 }

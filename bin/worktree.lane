@@ -25,7 +25,7 @@ port_open() {
 }
 
 # Seed a lane's FLEET_HOME from the primary checkout's live data dir, omitting
-# secrets and disabling Telegram, macOS alerts, and copied cron schedules.
+# secrets and disabling macOS alerts and copied cron schedules.
 seed_lane_fleet_home() {
   (
   umask 077
@@ -47,7 +47,7 @@ seed_lane_fleet_home() {
         /usr/bin/sqlite3 "$src/fleet.db" ".backup '$fh/fleet.db.copying'"
         /usr/bin/sqlite3 "$fh/fleet.db.copying" "UPDATE sessions SET status = 'interrupted', pgid = NULL, pgid_started_at = NULL WHERE status IN ('queued', 'preparing', 'running', 'parking', 'finalizing'); UPDATE questions SET status = 'expired' WHERE status = 'pending' AND session_id IN (SELECT id FROM sessions WHERE status = 'interrupted');"
         if [ "$db_ver" -ge 7 ]; then
-          /usr/bin/sqlite3 "$fh/fleet.db.copying" "DELETE FROM pending_messages; UPDATE sessions SET reply_channel = NULL WHERE reply_channel IS NOT NULL; UPDATE notifications SET next_delivery_at = NULL WHERE next_delivery_at IS NOT NULL; UPDATE questions SET next_delivery_at = NULL WHERE next_delivery_at IS NOT NULL; UPDATE outbound_replies SET next_delivery_at = NULL WHERE next_delivery_at IS NOT NULL;"
+          /usr/bin/sqlite3 "$fh/fleet.db.copying" "DELETE FROM pending_messages;"
         fi
         mv "$fh/fleet.db.copying" "$fh/fleet.db"
         ;;
@@ -80,7 +80,7 @@ seed_lane_fleet_home() {
   fi
 
   # Write a sanitized config.toml: drop agents_dir/web_port (env overrides handle them),
-  # omit secrets.toml, and disable Telegram + alerts.
+  # omit secrets.toml, and disable alerts.
   if [ -f "$src/config.toml" ]; then
     /usr/bin/perl -ne '
       if (/^\[/) { $in_section = 1; next; }
@@ -93,9 +93,6 @@ seed_lane_fleet_home() {
   fi
   cat >> "$fh/config.toml.writing" <<'EOF'
 macos_notifications = false
-
-[telegram]
-enabled = false
 EOF
   mv "$fh/config.toml.writing" "$fh/config.toml"
   rm -f "$fh/secrets.toml" "$fh/admin.sock" "$fh/agent.sock" "$fh/web.token" "$fh/web.cookie"

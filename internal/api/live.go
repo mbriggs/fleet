@@ -7,7 +7,7 @@ import (
 )
 
 // MarshalLiveEvent projects an internal fleet.DomainEvent into the exact allow-listed JSON
-// schema expected by /api/live WebSocket clients, stripping internal fields like external_id.
+// schema expected by /api/live WebSocket clients.
 func MarshalLiveEvent(ev fleet.DomainEvent) ([]byte, error) {
 	switch ev.Type {
 	case fleet.DomainSessionUpdated:

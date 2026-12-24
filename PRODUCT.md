@@ -16,7 +16,7 @@ A single developer (Matt) running unattended coding and monitoring agents on an 
 
 ## Product Purpose
 
-`fleet` runs harness-agnostic agents across `claude`, `codex`, `agy`, and shell scripts through a local user daemon. Each workspace agent owns its conversation, memory and named routines. A repo workspace accepts Send, Ask and Design handoffs. The home template supports personal work across projects. The ops coordinator can dispatch work, manage routines across agents and communicate over Telegram.
+`fleet` runs harness-agnostic agents across `claude`, `codex`, `agy`, and shell scripts through a local user daemon. Each workspace agent owns its conversation, memory and named routines. A repo workspace accepts Send, Ask and Design handoffs. The home template supports personal work across projects. The ops coordinator can dispatch work, manage routines across agents.
 
 Each agent is one continuous conversation. Sessions, resets, compactions and memory writes are points on that conversation, not separate things to browse. An agent can work several sessions at once: a message never interrupts a running session, and every new session starts with a fleet-built briefing (the agent's notes, shared memory, the sessions running alongside, and the last 20 messages) so it remembers across resets.
 
@@ -35,9 +35,9 @@ Unlike harness-specific schedulers or cloud CI dashboards, `fleet` is a local, h
 
 ## Operating Context
 
-- Runs on an always-on desktop Mac (`launchd` LaunchAgent `com.fleet.daemon`), typically checked in a desktop browser at `http://127.0.0.1:7420`, paired with Telegram for away-from-desk notifications/questions and the `fleet` CLI for terminal workflows.
-- First real automations: issue triage + decision-free PR implementation, performance monitoring and optimization, infrastructure monitoring and recommendations, weekly retrospectives, and the ops coordinator on Telegram.
-- All state lives in one local WAL-mode SQLite DB (`sessions`, `session_events`, `questions`, `notifications`, `metrics`, `artifacts`, `one_shots`, `agent_runtime`, `telegram_state`, `memory_fts`) with live WebSocket updates on `/api/live`.
+- Runs on an always-on desktop Mac (`launchd` LaunchAgent `com.fleet.daemon`), typically checked in a desktop browser at `http://127.0.0.1:7420`, paired with the Mac app for notifications and questions, and the `fleet` CLI for terminal workflows.
+- First real automations: issue triage + decision-free PR implementation, performance monitoring and optimization, infrastructure monitoring and recommendations, weekly retrospectives, and the ops coordinator.
+- All state lives in one local WAL-mode SQLite DB (`sessions`, `session_events`, `questions`, `notifications`, `metrics`, `artifacts`, `one_shots`, `agent_runtime`, `memory_fts`) with live WebSocket updates on `/api/live`.
 
 ## Capabilities and Constraints
 
@@ -48,7 +48,7 @@ Unlike harness-specific schedulers or cloud CI dashboards, `fleet` is a local, h
 
 ## Evidence on Hand
 
-- 10-crate Cargo workspace (`fleet-core`, `fleet-assets`, `fleet-api`, `fleet-harness`, `fleet-store`, `fleet-telegram`, `fleet-runtime`, `fleet-web`, `fleet-cli`, and root `fleet` binary).
+- 9-crate Cargo workspace (`fleet-core`, `fleet-assets`, `fleet-api`, `fleet-harness`, `fleet-store`, `fleet-runtime`, `fleet-web`, `fleet-cli`, and root `fleet` binary).
 - Embedded dashboard in `assets/dashboard/`, installed CLI (`fleet`), skills (`assets/skills/fleet`, `assets/skills/fleet-run`), Rust unit + real-daemon integration tests, and 67 Playwright dashboard E2E journeys.
 
 ## Product Principles

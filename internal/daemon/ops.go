@@ -124,7 +124,7 @@ func (d *Daemon) ReviewThread(ctx context.Context, caller fleet.Caller, ref stri
 		agent, e := d.agents.Get(t.AgentID)
 		if e == nil {
 			mode := fleet.HandoffAsk
-			sess, e = d.dispatchThreadTurn(ctx, agent, t.ID, r.Question, &mode, nil)
+			sess, e = d.dispatchThreadTurn(ctx, agent, t.ID, r.Question, &mode)
 		}
 		err = e
 		if err != nil {

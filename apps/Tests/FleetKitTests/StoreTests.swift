@@ -61,7 +61,8 @@ private actor Daemon: FleetAPI {
         case _ where path.hasPrefix("/api/sessions?"): sessions
         case "/api/summary": summary
         case "/api/agents": "[" + agents.map { name in #"{"name":"\#(name)","paused":false,"circuit_tripped":false,"running":\#(busy ? 1 : 0),"waiting":0,"routines":[{"name":"nightly","description":"","schedule":"30 2 * * *","paused":false,"circuit_tripped":false}]}"# }.joined(separator: ",") + "]"
-        case "/api/health": #"{"tripped_circuits":0,"telegram":{"state":"disabled"},"ops_watchdog":null,"ops_checks":[]}"#
+        case "/api/notifications": updates.map { "[" + $0.joined(separator: ",") + "]" } ?? "null"
+        case "/api/health": #"{"tripped_circuits":0,"ops_watchdog":null,"ops_checks":[]}"#
         default: "null"
         }
     }
@@ -76,13 +77,15 @@ private actor Daemon: FleetAPI {
         if let refusal { throw refusal }
         var parts: [String] = []
         for (name, path) in [("questions", "/api/questions?pending=true"), ("threads", "/api/threads?"), ("agents", "/api/agents"), ("sessions", "/api/sessions?"),
-                             ("health", "/api/health"), ("summary", "/api/summary")] { parts.append("\"\(name)\":\(body(path))") }
+                             ("health", "/api/health"), ("summary", "/api/summary"), ("updates", "/api/notifications")] { parts.append("\"\(name)\":\(body(path))") }
         let json = "{\"sessions_partial\":false," + parts.joined(separator: ",") + "}"
         if json == tag { return nil }
         sent += 1
         return Tagged(value: try Client.decode(Data(json.utf8)), tag: json)
     }
 
+    var updates: [String]?
+    func tell(_ updates: [String]) { self.updates = updates }
     var agents = ["api"]
     func employ(_ agents: [String]) { self.agents = agents }
     /// How often a thread was read.
@@ -92,7 +95,7 @@ private actor Daemon: FleetAPI {
     func stop(_ stopped: Bool) { self.stopped = stopped }
     /// What Ops wrote, once it has.
     var summary = "null"
-    func summarize() { summary = #"{"day":"2026-12-22","agent_id":"ops","session_id":"s","body":"Quiet.","created_at":"2026-12-22T07:00:00.000Z","updated_at":"2026-12-22T07:00:00.000Z","seen_at":null,"delivered_at":null}"# }
+    func summarize() { summary = #"{"day":"2026-12-22","agent_id":"ops","session_id":"s","body":"Quiet.","created_at":"2026-12-22T07:00:00.000Z","updated_at":"2026-12-22T07:00:00.000Z","seen_at":null}"# }
 
     var busy = false
     func work(_ busy: Bool) { self.busy = busy }
@@ -1271,6 +1274,12 @@ struct RuleTests {
         #expect(incidents.update(snap([good, bad, worse, run("d", "completed", 50)])).isEmpty)
         #expect(incidents.open.isEmpty)
         #expect(incidents.update(snap([good, run("e", "failed", 70)])).count == 1)
+        // Another routine's failure is news, though the agent has one open already.
+        var both = Incidents(), audit = run("f", "failed", 80)
+        audit.routineId = "audit"
+        _ = both.update(snap([good]))
+        #expect(both.update(snap([good, bad])).count == 1)
+        #expect(both.update(snap([good, bad, audit])).map(\.id) == ["failure:api::audit"])
         // What was already wrong at launch isn't news.
         var late = Incidents()
         #expect(late.update(snap([bad])).isEmpty && late.open.count == 1)
@@ -1317,23 +1326,71 @@ struct RuleTests {
         #expect(match("**api** has checkout tests that fail.", "api") == nil)
     }
 
-    /// The banner stays away once you've looked, but not when something else fails.
-    @Test @MainActor func onlyANewFailureBringsTheBannerBack() throws {
-        func update(_ id: String) throws -> Update {
-            let decoder = JSONDecoder()
-            decoder.keyDecodingStrategy = .convertFromSnakeCase
-            decoder.dateDecodingStrategy = .iso8601
-            return try decoder.decode(Update.self, from: Data(#"{"id":"\#(id)","body":"b","source":"agent","delivery_status":"failed","delivery_error":"chat not found","created_at":"2026-12-23T10:00:00Z"}"#.utf8))
+    /// Each message is told once, and not one that a failure's own notification covers.
+    @Test @MainActor func onlyNewMessagesAreTold() async {
+        func update(_ id: String, _ source: String, run: String? = nil) -> String {
+            #"{"id":"\#(id)","session_id":\#(run.map { "\"\($0)\"" } ?? "null"),"agent_id":"api","source":"\#(source)","body":"b","created_at":"2026-12-22T10:00:00.000Z"}"#
         }
-        let name = "fleet-test-\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let store = Store(api: Daemon([])), state = WindowState(store: store, defaults: defaults)
-        store.undelivered = [try update("1")]
-        #expect(state.hasFaults())
-        state.dismissMissed()
-        #expect(!state.hasFaults() && !WindowState(store: store, defaults: defaults).hasFaults())
-        store.undelivered.insert(try update("2"), at: 0)
-        #expect(state.missed().map(\.id) == ["2"])
+        let daemon = Daemon([]), store = Store(api: daemon)
+        var told: [[String]] = []
+        store.onUpdates = { told.append($0.map(\.id)) }
+        // A Fleet that doesn't list messages yet, then one that does.
+        await store.refresh()
+        await daemon.tell([update("old", "agent")])
+        await store.refresh()
+        await daemon.run(#"[{"id":"run","agent_id":"api","trigger":"schedule","status":"failed","created_at":"2026-12-22T09:00:00.000Z","finished_at":"2026-12-22T09:01:00.000Z"}]"#)
+        await daemon.tell([update("unread", "summary"), update("failed", "daemon", run: "run"), update("ops", "watchdog"), update("new", "agent", run: "run"), update("old", "agent")])
+        await store.refresh()
+        #expect(told == [[], [], ["new", "ops"]])
+        // It's no longer one of the last day's, and comes back when nothing is new.
+        await daemon.tell([update("new", "agent")])
+        await daemon.summarize()
+        await store.refresh()
+        await daemon.tell([update("unread2", "summary"), update("new", "agent")])
+        await store.refresh()
+        #expect(told.suffix(2) == [[], ["unread2"]])
+        // You read the summary while Fleet was away, so its reminder is late.
+        await daemon.stop(true)
+        await store.refresh()
+        await store.read(store.summary!)
+        await daemon.stop(false)
+        await daemon.tell([update("unread3", "summary"), update("last", "agent")])
+        await store.refresh()
+        #expect(told.last == ["last"])
+    }
+
+    /// Another alert about the same agent says nothing about this failure. Fleet cancels runs too, not only you.
+    @Test @MainActor func aFailureNothingElseShowsIsTold() async {
+        func run(_ id: String, _ status: String, _ minute: Int) -> String {
+            #"{"id":"\#(id)","agent_id":"api","trigger":"schedule","status":"\#(status)","created_at":"2026-12-22T09:0\#(minute):00.000Z","finished_at":"2026-12-22T09:0\#(minute):30.000Z"}"#
+        }
+        func update(_ run: String) -> String {
+            #"{"id":"\#(run)","session_id":"\#(run)","agent_id":"api","source":"daemon","body":"b","created_at":"2026-12-22T10:00:00.000Z"}"#
+        }
+        let daemon = Daemon([]), store = Store(api: daemon)
+        var told: [String] = []
+        store.onUpdates = { told += $0.map(\.id) }
+        await daemon.tell([])
+        await store.refresh()
+        // The alert is about the latest failure only.
+        await daemon.run("[" + [run("first", "failed", 1), run("second", "failed", 2), run("stopped", "cancelled", 0)].joined(separator: ",") + "]")
+        await daemon.tell(["second", "first", "stopped"].map(update))
+        await store.refresh()
+        #expect(told == ["stopped", "first"])
+    }
+
+    /// A Fleet that won't take it would otherwise be asked again after every load, which itself causes a load.
+    @Test @MainActor func aSummaryThatCannotBeMarkedReadIsTriedOnce() async {
+        let daemon = Daemon([]), store = Store(api: daemon)
+        await daemon.summarize()
+        await store.refresh()
+        await store.read(store.summary!)
+        for _ in 0..<5 { await store.refresh(); try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(await daemon.posts.count == 1)
+    }
+
+    @Test func aNotificationReadsWithoutItsMarkdown() {
+        #expect(plain("## Two fixes are **ready**\n\nSee [the run](https://example.com) and `main`.") == "Two fixes are ready\nSee the run and main.")
     }
 
     /// A connection that was just closed could still start a load, which the next one then left everything to.

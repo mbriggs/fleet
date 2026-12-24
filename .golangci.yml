@@ -56,7 +56,7 @@ linters:
         - G702 # tainted command execution (validated explicitly at boundaries)
         - G703 # tainted path traversal (validated explicitly with O_NOFOLLOW/boundary checks)
         - G704 # tainted SSRF (validated explicitly at URL allowlist checks)
-        - G705 # tainted XSS (API/CLI/Telegram HTML escaped explicitly)
+        - G705 # tainted XSS (API/CLI HTML escaped explicitly)
         - G706 # tainted log injection (structured slog)
     govet:
       enable-all: true

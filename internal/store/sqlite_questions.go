@@ -12,28 +12,21 @@ import (
 
 // NewQuestion creates a pending human question.
 type NewQuestion struct {
-	ID             fleet.QuestionID
-	SessionID      *fleet.SessionID
-	AgentID        *fleet.AgentID
-	Body           string
-	Options        []string
-	DeliveryStatus fleet.DeliveryStatus
-	NextDeliveryAt *fleet.Timestamp
-	ToolApproval   *fleet.ToolApprovalMeta
+	ID           fleet.QuestionID
+	SessionID    *fleet.SessionID
+	AgentID      *fleet.AgentID
+	Body         string
+	Options      []string
+	ToolApproval *fleet.ToolApprovalMeta
 }
 
 // NewNotification records an immutable notification.
 type NewNotification struct {
-	ID               fleet.NotificationID
-	SessionID        *fleet.SessionID
-	AgentID          *fleet.AgentID
-	Source           fleet.NotificationSource
-	DeliveryStatus   fleet.DeliveryStatus
-	DeliveryAttempts int
-	NextDeliveryAt   *fleet.Timestamp
-	DeliveryError    *string
-	Body             string
-	ExternalID       *string
+	ID        fleet.NotificationID
+	SessionID *fleet.SessionID
+	AgentID   *fleet.AgentID
+	Source    fleet.NotificationSource
+	Body      string
 }
 
 func (d *Database) CreateQuestion(ctx context.Context, req NewQuestion) (fleet.QuestionRecord, error) {
@@ -54,45 +47,30 @@ func (d *Database) CreateQuestion(ctx context.Context, req NewQuestion) (fleet.Q
 		}
 		approvalArg = string(b)
 	}
-	delivStatus := req.DeliveryStatus
-	if delivStatus == "" {
-		delivStatus = fleet.DeliveryLocalOnly
-	}
-	var sidArg, aidArg, nextArg any
+	var sidArg, aidArg any
 	if req.SessionID != nil {
 		sidArg = string(*req.SessionID)
 	}
 	if req.AgentID != nil {
 		aidArg = string(*req.AgentID)
 	}
-	if req.NextDeliveryAt != nil {
-		nextArg = *req.NextDeliveryAt
-	}
 	if _, err := d.db.ExecContext(ctx, `
 		INSERT INTO questions (
-			id, session_id, agent_id, status, body, options_json,
-			delivery_status, delivery_attempts, next_delivery_at, approval_json, created_at
-		) VALUES (?, ?, ?, 'pending', ?, ?, ?, 0, ?, ?, ?)
-	`, string(req.ID), sidArg, aidArg, req.Body, string(optsJSON), string(delivStatus), nextArg, approvalArg, createdAt); err != nil {
+			id, session_id, agent_id, status, body, options_json, approval_json, created_at
+		) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)
+	`, string(req.ID), sidArg, aidArg, req.Body, string(optsJSON), approvalArg, createdAt); err != nil {
 		return fleet.QuestionRecord{}, sqlErr(err)
 	}
 	return fleet.QuestionRecord{
-		ID:             req.ID,
-		SessionID:      req.SessionID,
-		AgentID:        req.AgentID,
-		Status:         fleet.QuestionPending,
-		Body:           req.Body,
-		Options:        opts,
-		DeliveryStatus: delivStatus,
-		NextDeliveryAt: req.NextDeliveryAt,
-		ToolApproval:   req.ToolApproval,
-		CreatedAt:      createdAt,
+		ID:           req.ID,
+		SessionID:    req.SessionID,
+		AgentID:      req.AgentID,
+		Status:       fleet.QuestionPending,
+		Body:         req.Body,
+		Options:      opts,
+		ToolApproval: req.ToolApproval,
+		CreatedAt:    createdAt,
 	}, nil
-}
-
-func (d *Database) SetQuestionExternalID(ctx context.Context, id fleet.QuestionID, externalID string) error {
-	_, err := d.db.ExecContext(ctx, "UPDATE questions SET external_id = ? WHERE id = ?", externalID, string(id))
-	return sqlErr(err)
 }
 
 func (d *Database) AnswerQuestion(ctx context.Context, id fleet.QuestionID, answer string) (fleet.QuestionRecord, error) {
@@ -120,7 +98,7 @@ func (d *Database) AnswerQuestion(ctx context.Context, id fleet.QuestionID, answ
 
 	now := fleet.Now()
 	res, err := tx.ExecContext(ctx, `
-		UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, next_delivery_at = NULL
+		UPDATE questions SET status = 'answered', answer = ?, answered_at = ?
 		WHERE id = ? AND status = 'pending'
 	`, answer, now, string(id))
 	if err != nil {
@@ -156,18 +134,6 @@ func (d *Database) ExpireQuestion(ctx context.Context, id fleet.QuestionID) (boo
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
-}
-
-func (d *Database) FindQuestionByExternalID(ctx context.Context, externalID string) (fleet.QuestionRecord, bool, error) {
-	q := "SELECT " + questionColumns + " FROM questions WHERE external_id = ? LIMIT 1"
-	rec, err := scanQuestion(d.db.QueryRowContext(ctx, q, externalID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return fleet.QuestionRecord{}, false, nil
-	}
-	if err != nil {
-		return fleet.QuestionRecord{}, false, err
-	}
-	return rec, true, nil
 }
 
 func (d *Database) GetQuestion(ctx context.Context, id fleet.QuestionID) (fleet.QuestionRecord, bool, error) {
@@ -207,39 +173,30 @@ type execer interface {
 
 func insertNotification(ctx context.Context, db execer, req NewNotification) (fleet.NotificationRecord, error) {
 	createdAt := fleet.Now()
-	var sidArg, aidArg, nextArg any
+	var sidArg, aidArg any
 	if req.SessionID != nil {
 		sidArg = string(*req.SessionID)
 	}
 	if req.AgentID != nil {
 		aidArg = string(*req.AgentID)
 	}
-	if req.NextDeliveryAt != nil {
-		nextArg = *req.NextDeliveryAt
-	}
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO notifications (
-			id, session_id, agent_id, source, delivery_status, delivery_attempts, next_delivery_at, delivery_error, body, external_id, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			id, session_id, agent_id, source, body, created_at
+		) VALUES (?, ?, ?, ?, ?, ?)
 	`,
 		string(req.ID), sidArg, aidArg,
-		string(req.Source), string(req.DeliveryStatus), req.DeliveryAttempts, nextArg, req.DeliveryError,
-		req.Body, req.ExternalID, createdAt,
+		string(req.Source), req.Body, createdAt,
 	); err != nil {
 		return fleet.NotificationRecord{}, sqlErr(err)
 	}
 	return fleet.NotificationRecord{
-		ID:               req.ID,
-		SessionID:        req.SessionID,
-		AgentID:          req.AgentID,
-		Source:           req.Source,
-		DeliveryStatus:   req.DeliveryStatus,
-		DeliveryAttempts: req.DeliveryAttempts,
-		NextDeliveryAt:   req.NextDeliveryAt,
-		DeliveryError:    req.DeliveryError,
-		Body:             req.Body,
-		ExternalID:       req.ExternalID,
-		CreatedAt:        createdAt,
+		ID:        req.ID,
+		SessionID: req.SessionID,
+		AgentID:   req.AgentID,
+		Source:    req.Source,
+		Body:      req.Body,
+		CreatedAt: createdAt,
 	}, nil
 }
 
@@ -307,15 +264,13 @@ func queryQuestions(ctx context.Context, q queryer, sqlStr string, args ...any) 
 
 func scanQuestion(s rowScanner) (fleet.QuestionRecord, error) {
 	var (
-		idStr, statusStr, body, optsRaw, delivStr, createdStr  string
-		sidStr, aidStr, ansStr, extStr, nextAtStr, delivErrStr sql.NullString
-		approvalRaw, ansAtStr                                  sql.NullString
-		delivAttempts                                          int
+		idStr, statusStr, body, optsRaw, createdStr string
+		sidStr, aidStr, ansStr                      sql.NullString
+		approvalRaw, ansAtStr                       sql.NullString
 	)
 	if err := s.Scan(
-		&idStr, &sidStr, &aidStr, &statusStr, &body, &optsRaw, &ansStr, &extStr,
-		&delivStr, &delivAttempts, &nextAtStr, &delivErrStr, &approvalRaw,
-		&createdStr, &ansAtStr,
+		&idStr, &sidStr, &aidStr, &statusStr, &body, &optsRaw, &ansStr,
+		&approvalRaw, &createdStr, &ansAtStr,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return fleet.QuestionRecord{}, sql.ErrNoRows
@@ -345,14 +300,6 @@ func scanQuestion(s rowScanner) (fleet.QuestionRecord, error) {
 	if opts == nil {
 		opts = []string{}
 	}
-	deliv, err := fleet.ParseDeliveryStatus(delivStr)
-	if err != nil {
-		deliv = fleet.DeliveryLocalOnly
-	}
-	nextAt, err := parseOptionalTimestamp(nextAtStr, "question next_delivery_at")
-	if err != nil {
-		return fleet.QuestionRecord{}, err
-	}
 	var approval *fleet.ToolApprovalMeta
 	if approvalRaw.Valid && approvalRaw.String != "" {
 		var parsed fleet.ToolApprovalMeta
@@ -370,21 +317,16 @@ func scanQuestion(s rowScanner) (fleet.QuestionRecord, error) {
 		return fleet.QuestionRecord{}, err
 	}
 	return fleet.QuestionRecord{
-		ID:               qid,
-		SessionID:        sid,
-		AgentID:          aid,
-		Status:           status,
-		Body:             body,
-		Options:          opts,
-		Answer:           nullStrPtr(ansStr),
-		ExternalID:       nullStrPtr(extStr),
-		DeliveryStatus:   deliv,
-		DeliveryAttempts: delivAttempts,
-		NextDeliveryAt:   nextAt,
-		DeliveryError:    nullStrPtr(delivErrStr),
-		ToolApproval:     approval,
-		CreatedAt:        createdAt,
-		AnsweredAt:       answeredAt,
+		ID:           qid,
+		SessionID:    sid,
+		AgentID:      aid,
+		Status:       status,
+		Body:         body,
+		Options:      opts,
+		Answer:       nullStrPtr(ansStr),
+		ToolApproval: approval,
+		CreatedAt:    createdAt,
+		AnsweredAt:   answeredAt,
 	}, nil
 }
 
@@ -431,12 +373,11 @@ func queryNotifications(ctx context.Context, q queryer, sqlStr string, args ...a
 	out := []fleet.NotificationRecord{}
 	for rows.Next() {
 		var (
-			idStr, srcStr, delivStr, body, createdStr      string
-			sidStr, aidStr, nextAtStr, delivErrStr, extStr sql.NullString
-			delivAttempts                                  int
+			idStr, srcStr, body, createdStr string
+			sidStr, aidStr                  sql.NullString
 		)
 		if err := rows.Scan(
-			&idStr, &sidStr, &aidStr, &srcStr, &delivStr, &delivAttempts, &nextAtStr, &delivErrStr, &body, &extStr, &createdStr,
+			&idStr, &sidStr, &aidStr, &srcStr, &body, &createdStr,
 		); err != nil {
 			return nil, sqlErr(err)
 		}
@@ -456,30 +397,17 @@ func queryNotifications(ctx context.Context, q queryer, sqlStr string, args ...a
 		if err != nil {
 			src = fleet.NotifySourceAgent
 		}
-		deliv, err := fleet.ParseDeliveryStatus(delivStr)
-		if err != nil {
-			deliv = fleet.DeliveryLocalOnly
-		}
-		nextAt, err := parseOptionalTimestamp(nextAtStr, "notification next_delivery_at")
-		if err != nil {
-			return nil, err
-		}
 		createdAt, err := fleet.ParseTimestamp(createdStr)
 		if err != nil {
 			return nil, fleet.StoreErr("invalid notification created_at", err)
 		}
 		out = append(out, fleet.NotificationRecord{
-			ID:               nid,
-			SessionID:        sid,
-			AgentID:          aid,
-			Source:           src,
-			DeliveryStatus:   deliv,
-			DeliveryAttempts: delivAttempts,
-			NextDeliveryAt:   nextAt,
-			DeliveryError:    nullStrPtr(delivErrStr),
-			Body:             body,
-			ExternalID:       nullStrPtr(extStr),
-			CreatedAt:        createdAt,
+			ID:        nid,
+			SessionID: sid,
+			AgentID:   aid,
+			Source:    src,
+			Body:      body,
+			CreatedAt: createdAt,
 		})
 	}
 	if err := rows.Err(); err != nil {

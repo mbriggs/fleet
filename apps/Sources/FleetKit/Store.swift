@@ -116,8 +116,6 @@ public final class Store {
     /// Things being done at once, without an undo, by a key that names their target.
     public internal(set) var working: Set<String> = []
     public internal(set) var problems: [String: Notice] = [:]
-    /// Messages from the last day that Fleet couldn't send you, newest first.
-    public internal(set) var undelivered: [Update] = []
     public var edits: [FleetFile: Edit] = [:]
     /// Agents and routines you've opened, with your unsaved changes.
     public var definitions: [FleetFile: Draft] = [:]
@@ -146,6 +144,24 @@ public final class Store {
     @ObservationIgnored public var onIncidents: (_ open: [Incident], _ new: [Incident]) -> Void = { _, _ in }
     @ObservationIgnored private var incidents = Incidents()
     public var incidentsNow: [Incident] { incidents.open }
+    /// Called after each load, with the messages that have only just come, oldest first. Those from before launch
+    /// aren't new.
+    @ObservationIgnored public var onUpdates: (_ new: [Update]) -> Void = { _ in }
+    /// The last day's messages, newest first, once there's a list.
+    @ObservationIgnored private var updates: [Update]?
+
+    /// False for what something else already tells you, or what you've seen.
+    private func isNews(_ update: Update) -> Bool {
+        if update.source == "summary" { return summary.map { $0.isUnread && $0.updatedAt != readVersion } ?? false }
+        guard update.source == "daemon", let agent = update.agentId, let run = update.sessionId.flatMap({ snapshot.session($0, of: agent) }), run.failed else { return true }
+        return !incidents.open.contains {
+            switch $0.target {
+            case .thread(let thread): thread.id == run.threadId
+            case .alert(let alert): alert.session == run.id || (alert.kind == .schedule && alert.agent == agent && (alert.routine == nil || alert.routine == run.routineId))
+            }
+        }
+    }
+
     /// Whether Fleet itself already shows alerts on this Mac.
     @ObservationIgnored public private(set) var alertsItself = false
 
@@ -277,11 +293,13 @@ public final class Store {
         if version != fresh.health.version { version = fresh.health.version }
         alertsItself = fresh.health.macosNotifications == true
         if summary != fresh.summary { summary = fresh.summary }
-        let missed = fresh.undelivered ?? []
-        if undelivered != missed { undelivered = missed }
         let runs = fresh.sessions ?? []
         receive(Snapshot(fresh.questions ?? [], fresh.threads ?? [], fresh.agents ?? [], runs, fresh.health.faults, fresh.work ?? []),
                 loadedFrom: fresh.sessionsPartial ? runs.map(\.createdAt).min() : nil)
+        // A Fleet from before this list was sent has none, which mustn't make all of them new once it's updated.
+        let old = updates.map { Set($0.map(\.id)) }
+        updates = fresh.updates ?? updates
+        onUpdates(old.map { old in (updates ?? []).filter { !old.contains($0.id) && isNews($0) }.reversed() } ?? [])
     }
 
     private func receive(_ fresh: Snapshot, loadedFrom: Date?) {

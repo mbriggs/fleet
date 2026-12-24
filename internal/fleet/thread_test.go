@@ -74,15 +74,6 @@ func TestThreadDomainValidationAndMapping(t *testing.T) {
 		t.Fatalf("expected invalid post kind, got %v", err)
 	}
 
-	for _, tk := range []TelegramMessageKind{TelegramMsgQuestion, TelegramMsgApproval, TelegramMsgThreadReply, TelegramMsgNotification} {
-		if got, err := ParseTelegramMessageKind(string(tk)); err != nil || got != tk {
-			t.Fatalf("ParseTelegramMessageKind(%q) = %q, %v", tk, got, err)
-		}
-	}
-	if _, err := ParseTelegramMessageKind("bogus"); !IsKind(err, ErrInvalidInput) {
-		t.Fatalf("expected invalid telegram message kind, got %v", err)
-	}
-
 	if got := DeriveThreadTitle("", "issue-565", "\n  Fix\tuploads  \nsecond line"); got != "Fix uploads" {
 		t.Fatalf("DeriveThreadTitle from body = %q", got)
 	}

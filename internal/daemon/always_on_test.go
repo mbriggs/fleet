@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,147 +13,9 @@ import (
 	"github.com/mbriggs/fleet/internal/store"
 )
 
-type recordingOutbound struct {
-	fail          atomic.Bool
-	mu            sync.Mutex
-	notifications []string
-	questions     []fleet.QuestionID
-	replies       []string
-}
-
-func (r *recordingOutbound) SendNotification(_ context.Context, _ *fleet.AgentID, body string) ([]string, error) {
-	if r.fail.Load() {
-		return nil, fleet.InternalErr("telegram unavailable", nil)
-	}
-	r.mu.Lock()
-	r.notifications = append(r.notifications, body)
-	r.mu.Unlock()
-	return []string{"tg-n-1"}, nil
-}
-
-func (r *recordingOutbound) SendQuestion(_ context.Context, qid fleet.QuestionID, _ *fleet.AgentID, _ string, _ []string) ([]string, error) {
-	if r.fail.Load() {
-		return nil, fleet.InternalErr("telegram unavailable", nil)
-	}
-	r.mu.Lock()
-	r.questions = append(r.questions, qid)
-	r.mu.Unlock()
-	return []string{"tg-q-1"}, nil
-}
-
-func (r *recordingOutbound) SendReply(_ context.Context, body string) ([]string, error) {
-	if r.fail.Load() {
-		return nil, fleet.InternalErr("telegram unavailable", nil)
-	}
-	r.mu.Lock()
-	r.replies = append(r.replies, body)
-	r.mu.Unlock()
-	return []string{"tg-r-1"}, nil
-}
-
-func TestDaemonOutboxRetriesNotificationsQuestionsAndOpsReplies(t *testing.T) {
-	t.Parallel()
-	out := &recordingOutbound{}
-	out.fail.Store(true)
-	d := bootTestDaemon(t, fleet.DefaultConfig(), out)
-	ctx := context.Background()
-	op := fleet.OperatorCaller()
-
-	if _, err := d.CreateAgent(op, CreateAgentInput{
-		Name: "ops", Template: fleet.TemplateOps, Harness: harnessPtr(fleet.HarnessScript),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\noverlap: queue\nnotify: always\n---\necho \"FLEET_SUMMARY=ops-reply-body\"\n"
-	if _, err := d.UpdateAgentSource(op, "ops", opsMD, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	// 1. All three outbound types fail transiently on attempt 1 and schedule retries.
-	aid := fleet.AgentID("ops")
-	if _, err := d.Notify(ctx, op, &aid, "alert-body"); err != nil {
-		t.Fatalf("Notify: %v", err)
-	}
-	askOut, err := d.Ask(ctx, op, "Deploy now?", []string{"Yes", "No"}, u64Ptr(0))
-	if err != nil {
-		t.Fatalf("Ask: %v", err)
-	}
-	sess, err := d.SendTelegramMessage(ctx, op, "ops", "status?")
-	if err != nil {
-		t.Fatalf("SendTelegramMessage: %v", err)
-	}
-	if _, err := d.WaitForSession(ctx, sess.ID); err != nil {
-		t.Fatalf("WaitForSession: %v", err)
-	}
-
-	healthBefore, err := d.HealthSummary(ctx, op)
-	if err != nil || healthBefore.FailedNotifications != 1 || !healthBefore.Telegram.IsDegraded() {
-		t.Fatalf("expected 1 failed notification and degraded telegram, got %+v err=%v", healthBefore, err)
-	}
-	qBefore, err := d.GetQuestion(ctx, op, askOut.QuestionID)
-	if err != nil || qBefore == nil || qBefore.DeliveryStatus != fleet.DeliveryFailed || qBefore.NextDeliveryAt == nil {
-		t.Fatalf("expected question scheduled for retry, got %+v err=%v", qBefore, err)
-	}
-
-	// Also verify answered question is skipped when flushing stale question retries.
-	askAnswered, err := d.Ask(ctx, op, "Answered before retry?", []string{"Ok"}, u64Ptr(0))
-	if err != nil {
-		t.Fatalf("Ask 2: %v", err)
-	}
-	if _, _, err := d.AnswerQuestion(ctx, op, askAnswered.QuestionID, "Ok"); err != nil {
-		t.Fatalf("AnswerQuestion: %v", err)
-	}
-
-	// 2. Recover Telegram and advance clock past first 10s backoff -> FlushOutboxAt delivers all three.
-	out.fail.Store(false)
-	if err := d.FlushOutboxAt(ctx, time.Now().UTC().Add(15*time.Second)); err != nil {
-		t.Fatalf("FlushOutboxAt: %v", err)
-	}
-
-	healthAfter, err := d.HealthSummary(ctx, op)
-	if err != nil || healthAfter.FailedNotifications != 0 || healthAfter.Telegram.IsDegraded() {
-		t.Fatalf("expected 0 failed notifications and healthy telegram after retry, got %+v err=%v", healthAfter, err)
-	}
-	qAfter, err := d.GetQuestion(ctx, op, askOut.QuestionID)
-	if err != nil || qAfter == nil || qAfter.DeliveryStatus != fleet.DeliveryDelivered || qAfter.ExternalID == nil {
-		t.Fatalf("expected delivered question after retry, got %+v err=%v", qAfter, err)
-	}
-	replies, err := d.db.ListOutboundRepliesForSession(ctx, sess.ID)
-	if err != nil || len(replies) != 1 || replies[0].DeliveryStatus != fleet.DeliveryDelivered {
-		t.Fatalf("expected delivered outbound reply after retry, got %+v err=%v", replies, err)
-	}
-
-	out.mu.Lock()
-	gotNotifs := len(out.notifications)
-	gotQuestions := len(out.questions)
-	gotReplies := len(out.replies)
-	out.mu.Unlock()
-	if gotNotifs != 1 || gotQuestions != 1 || gotReplies != 1 {
-		t.Fatalf("expected exactly 1 delivered notification/question/reply (answered question skipped), got n=%d q=%d r=%d", gotNotifs, gotQuestions, gotReplies)
-	}
-
-	// 3. Exhausting max attempts clears next_delivery_at so retries stop cleanly.
-	out.fail.Store(true)
-	if _, err := d.Notify(ctx, op, &aid, "permanent-fail"); err != nil {
-		t.Fatalf("Notify permanent-fail: %v", err)
-	}
-	cur := time.Now().UTC()
-	for range outboxMaxAttempts {
-		cur = cur.Add(15 * time.Minute)
-		if err := d.FlushOutboxAt(ctx, cur); err != nil {
-			t.Fatalf("FlushOutboxAt exhaust: %v", err)
-		}
-	}
-	dueAfter, err := d.db.ListDueNotificationDeliveries(ctx, fleet.NewTimestamp(cur.Add(time.Hour)), 20)
-	if err != nil || len(dueAfter) != 0 {
-		t.Fatalf("expected retries exhausted and cleared, got %+v err=%v", dueAfter, err)
-	}
-}
-
 func TestDaemonOpsMessageCoalescingAndReplayQueued(t *testing.T) {
 	t.Parallel()
-	out := &recordingOutbound{}
-	d := bootTestDaemon(t, fleet.DefaultConfig(), out)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := context.Background()
 	op := fleet.OperatorCaller()
 
@@ -177,15 +37,15 @@ else
   echo "FLEET_SUMMARY=reply-2"
 fi
 `
-	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\nchannel: telegram_default\noverlap: queue\n---\n" + script
+	opsMD := "---\nname: ops\ndescription: Ops\nharness: script\nworkspace: readonly\ndelivery: report\noverlap: queue\n---\n" + script
 	if _, err := d.UpdateAgentSource(op, "ops", opsMD, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	// Send first Telegram message and wait until turn 1 is executing.
-	s1, err := d.SendTelegramMessage(ctx, op, "ops", "first message")
+	// Send the first message and wait until turn 1 is executing.
+	s1, err := d.SendMessage(ctx, op, "ops", "first message", nil)
 	if err != nil {
-		t.Fatalf("SendTelegramMessage 1: %v", err)
+		t.Fatalf("SendMessage 1: %v", err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -199,9 +59,9 @@ fi
 	}
 
 	// While turn 1 is still running, send two rapid follow-ups -> must NOT spawn competing sessions.
-	s2, err := d.SendTelegramMessage(ctx, op, "ops", "second message")
+	s2, err := d.SendMessage(ctx, op, "ops", "second message", nil)
 	if err != nil {
-		t.Fatalf("SendTelegramMessage 2: %v", err)
+		t.Fatalf("SendMessage 2: %v", err)
 	}
 	s3, err := d.SendMessage(ctx, op, "ops", "third message", nil)
 	if err != nil {
@@ -218,17 +78,15 @@ fi
 
 	waitDeadline := time.Now().Add(5 * time.Second)
 	for {
-		out.mu.Lock()
-		nReplies := len(out.replies)
-		out.mu.Unlock()
-		if nReplies >= 2 {
+		sess, _, err := d.db.GetSession(ctx, s1.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sess.Summary != nil && *sess.Summary == "reply-2" && sess.Status == fleet.StatusCompleted {
 			break
 		}
 		if time.Now().After(waitDeadline) {
-			out.mu.Lock()
-			got := append([]string(nil), out.replies...)
-			out.mu.Unlock()
-			t.Fatalf("timed out waiting for 2 ops Telegram replies, got %v", got)
+			t.Fatalf("timed out waiting for the second turn, got %+v", sess)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -282,7 +140,7 @@ func TestDaemonDeferredToolApprovalParksAndResumesWithSingleUseGrant(t *testing.
 	t.Parallel()
 	cfg := fleet.DefaultConfig()
 	cfg.ApprovalInlineWaitSecs = 0 // Defer & park immediately when approval is escalated.
-	d := bootTestDaemon(t, cfg, nil)
+	d := bootTestDaemon(t, cfg)
 	ctx := context.Background()
 	op := fleet.OperatorCaller()
 
@@ -377,7 +235,7 @@ exit 0
 
 func TestDaemonCronCapacityConflictDoesNotAdvanceSchedule(t *testing.T) {
 	t.Parallel()
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := context.Background()
 	op := fleet.OperatorCaller()
 
@@ -432,7 +290,7 @@ func TestDaemonCronCapacityConflictDoesNotAdvanceSchedule(t *testing.T) {
 
 func TestDaemonAgentMemoryWriteBriefingIndexNotificationsAndReadOnlyRoutine(t *testing.T) {
 	t.Parallel()
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := context.Background()
 	op := fleet.OperatorCaller()
 
@@ -522,90 +380,5 @@ func TestDaemonAgentMemoryWriteBriefingIndexNotificationsAndReadOnlyRoutine(t *t
 	}
 	if canonicalToolSignature("Bash", nil) != "Bash:{}" {
 		t.Fatalf("unexpected empty canonical signature: %q", canonicalToolSignature("Bash", nil))
-	}
-}
-
-type slowTelegram struct {
-	recordingOutbound
-	started chan struct{}
-	release chan struct{}
-	calls   atomic.Int32
-}
-
-func (o *slowTelegram) SendNotification(ctx context.Context, aid *fleet.AgentID, body string) ([]string, error) {
-	if o.calls.Add(1) == 1 {
-		close(o.started)
-		<-o.release
-	}
-	return o.recordingOutbound.SendNotification(ctx, aid, body)
-}
-
-func TestConcurrentTelegramDelivery(t *testing.T) {
-	out := &slowTelegram{started: make(chan struct{}), release: make(chan struct{})}
-	d := bootTestDaemon(t, fleet.DefaultConfig(), out)
-	ctx := t.Context()
-	done := make(chan error, 1)
-	go func() {
-		_, err := d.Notify(ctx, fleet.OperatorCaller(), nil, "I paused the job.")
-		done <- err
-	}()
-	select {
-	case <-out.started:
-	case err := <-done:
-		t.Fatalf("notification never sent: %v", err)
-	}
-	now := time.Now().Add(time.Second)
-	rows, err := d.db.ListDueNotificationDeliveries(ctx, fleet.NewTimestamp(now), 1)
-	flushErr := d.FlushOutboxAt(ctx, now)
-	close(out.release)
-	if sendErr := <-done; sendErr != nil || err != nil || flushErr != nil || len(rows) != 1 {
-		t.Fatalf("send=%v list=%v flush=%v rows=%d", sendErr, err, flushErr, len(rows))
-	}
-	// A flush that read before the send finished may also arrive late.
-	d.attemptNotificationDelivery(ctx, rows[0], now)
-	if n := out.calls.Load(); n != 1 {
-		t.Fatalf("sent the same alert %d times", n)
-	}
-}
-
-func TestPendingOutboundQueuesUntilConnected(t *testing.T) {
-	t.Parallel()
-	cfg := fleet.DefaultConfig()
-	cfg.Telegram.Enabled = true
-	d := bootTestDaemon(t, cfg, OutboundPending)
-	ctx := t.Context()
-
-	id, err := d.sendNotificationInternal(ctx, nil, nil, fleet.NotifySourceDaemon, "Disk is low")
-	if err != nil {
-		t.Fatal(err)
-	}
-	find := func() fleet.NotificationRecord {
-		t.Helper()
-		rows, err := d.db.ListNotifications(ctx, nil, nil, 10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, n := range rows {
-			if n.ID == id {
-				return n
-			}
-		}
-		t.Fatalf("notification %s missing", id)
-		return fleet.NotificationRecord{}
-	}
-	if err := d.FlushOutboxAt(ctx, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	if n := find(); n.DeliveryStatus != fleet.DeliveryPending || n.DeliveryAttempts != 0 {
-		t.Fatalf("while connecting: %+v", n)
-	}
-
-	out := &recordingOutbound{}
-	d.ConnectOutbound(out)
-	if err := d.FlushOutboxAt(ctx, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	if n := find(); n.DeliveryStatus != fleet.DeliveryDelivered || len(out.notifications) != 1 {
-		t.Fatalf("after connecting: %+v sent=%v", n, out.notifications)
 	}
 }

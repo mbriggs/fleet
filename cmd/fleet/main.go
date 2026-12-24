@@ -119,7 +119,6 @@ func newRootCommand(paths fleet.Paths) *cobra.Command {
 		newArtifactCmd(client), newReportCmd(client), newWorkCmd(client),
 		newScheduleCmd(client),
 		newSecretCmd(paths),
-		newTelegramCmd(paths),
 	)
 	return root
 }
@@ -248,7 +247,7 @@ func isSignedIntToken(tok string) bool {
 func newDaemonCmd(paths fleet.Paths) *cobra.Command {
 	return &cobra.Command{
 		Use:   "daemon",
-		Short: "Run the foreground daemon (admin.sock, agent.sock, web dashboard, scheduler, Telegram)",
+		Short: "Run the foreground daemon (admin.sock, agent.sock, web dashboard, scheduler)",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			if err := requireOperatorLocal(); err != nil {

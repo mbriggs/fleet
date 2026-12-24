@@ -53,7 +53,7 @@ struct Incidents {
             return out
         }
         let alerts = snapshot.alerts.map { alert in
-            Incident(id: [alert.kind.rawValue, alert.agent, alert.routine ?? "", alert.kind == .coverage ? alert.key : ""].joined(separator: ":"),
+            Incident(id: [alert.kind.rawValue, alert.agent, alert.routine ?? "", alert.kind == .coverage || alert.kind == .failure ? alert.key : ""].joined(separator: ":"),
                      title: alert.agent + ": " + alert.title, body: cleanLine(alert.detail), target: .alert(alert))
         }
         return (threads + alerts).filter { seen.insert($0.id).inserted }

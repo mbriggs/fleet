@@ -13,6 +13,4 @@ type DailySummary struct {
 	SeenAt *Timestamp `json:"seen_at"`
 	// QueuedAt is when Fleet decided to send it, because the operator hadn't read it by then.
 	QueuedAt *Timestamp `json:"queued_at"`
-	// DeliveredAt is the same moment, but only once it has reached the operator.
-	DeliveredAt *Timestamp `json:"delivered_at"`
 }

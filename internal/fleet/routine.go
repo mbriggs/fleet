@@ -281,7 +281,7 @@ For each decision run fleet thread review <id> --revision N --verdict escalate|r
 		meta.Delivery = delivPtr(DeliveryReport)
 		meta.Notify = notifyPtr(NotifyQuiet)
 		instructions = "Inspect fleet notifications --since 24h --json first. Compare fleet work --json with fleet routine list --all --json, fleet sessions --json, fleet questions --pending --json, fleet status --json and fleet doctor --json.\n\n" +
-			"Warn immediately about time-sensitive risks. Keep approval for remediation separate. Track failed delivery locally and finish the patrol without waiting. Recheck before following up.\n\n" +
+			"Warn immediately about time-sensitive risks. Keep approval for remediation separate. Finish the patrol without waiting. Recheck before following up.\n\n" +
 			"Pause a repeatedly failing routine when warranted. For a clear transient failure schedule one delayed retry and record it to prevent loops. Track each operational pause with a stable work key, the failed stage, the next safe check and what would demonstrate recovery. Revisit it each patrol. A passing doctor check alone cannot confirm recovery.\n\n" +
 			"Notify on new actionable evidence, recovery or actions taken. Require approval before unpausing tripped routines, changing guardrails or instructions, or cancelling live sessions.\n\n" +
 			PatrolSummaryInstructions

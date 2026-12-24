@@ -30,7 +30,7 @@ func TestQueueSummaryRefusesTextThatChanged(t *testing.T) {
 	}
 	queue := func(s fleet.DailySummary) bool {
 		t.Helper()
-		_, ok, err := db.QueueSummary(ctx, s, fleet.Now(), NewNotification{ID: fleet.NewNotificationID(), Source: fleet.NotifySourceSummary, DeliveryStatus: fleet.DeliveryPending, Body: s.Body})
+		_, ok, err := db.QueueSummary(ctx, s, fleet.Now(), NewNotification{ID: fleet.NewNotificationID(), Source: fleet.NotifySourceSummary, Body: s.Body})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -235,9 +235,6 @@ func buildNotificationsSection(input BriefingInput) string {
 		if n.AgentID != nil && *n.AgentID != input.AgentID {
 			meta = string(*n.AgentID) + "/" + meta
 		}
-		if n.DeliveryStatus == DeliveryFailed {
-			meta += ", delivery failed"
-		}
 		line := fmt.Sprintf("- %s (%s): %s", n.CreatedAt.Time.UTC().Format("2006-01-02 15:04 UTC"), meta, body)
 		if len(line) > budget && len(lines) > 0 {
 			break

@@ -10,7 +10,7 @@ import (
 
 func opsFixture(t *testing.T) (*Daemon, fleet.Caller, fleet.ThreadRecord) {
 	t.Helper()
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ops := fleet.AgentCaller(fleet.SessionAuth{AgentID: "ops", SessionID: fleet.NewSessionID(), Capabilities: []fleet.AgentCapability{fleet.CapDispatchAgents}})
 	thr, _, err := d.db.CreateThread(t.Context(), store.NewThread{AgentID: "gs", Title: "Latency", Disposition: fleet.ThreadOpen, InitialPost: &store.NewThreadPost{AuthorKind: fleet.AuthorMonitor, AuthorID: "gs:perf", Kind: fleet.PostUpdate, Body: "p95 +30ms"}})
 	if err != nil {
@@ -129,7 +129,7 @@ func TestReviewFollowUpBoundedAndReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	mode := fleet.HandoffAsk
-	if _, err = d.db.EnqueueThreadPendingMessage(ctx, "gs", thr.ID, "read", nil, &mode); err != nil {
+	if _, err = d.db.EnqueueThreadPendingMessage(ctx, "gs", thr.ID, "read", &mode); err != nil {
 		t.Fatal(err)
 	}
 	queued, err := d.db.ClaimThreadPendingMessages(ctx, thr.ID)
@@ -140,7 +140,7 @@ func TestReviewFollowUpBoundedAndReadOnly(t *testing.T) {
 }
 
 func TestEmptyReviewRoutineSkipsHarness(t *testing.T) {
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	h := fleet.HarnessScript
 	op := fleet.OperatorCaller()
 	if _, err := d.CreateAgent(op, CreateAgentInput{Name: "ops", Harness: &h, Template: fleet.TemplateOps}); err != nil {

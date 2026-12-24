@@ -234,11 +234,6 @@ CREATE TABLE IF NOT EXISTS schedule_runtime (
     PRIMARY KEY (agent_id, routine_id)
 );
 
-CREATE TABLE IF NOT EXISTS telegram_state (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    last_update_id INTEGER NOT NULL DEFAULT 0
-);
-
 CREATE TABLE IF NOT EXISTS ops_watchdog_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     consecutive_alerts INTEGER NOT NULL DEFAULT 0,
@@ -548,19 +543,6 @@ CREATE TABLE IF NOT EXISTS thread_posts (
 );
 CREATE INDEX IF NOT EXISTS idx_thread_posts_thread_id
 	ON thread_posts(thread_id, id);
-
-CREATE TABLE IF NOT EXISTS telegram_messages (
-	message_id TEXT PRIMARY KEY,
-	thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
-	question_id TEXT REFERENCES questions(id) ON DELETE SET NULL,
-	post_id INTEGER REFERENCES thread_posts(id) ON DELETE SET NULL,
-	kind TEXT NOT NULL,
-	created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_telegram_messages_thread
-	ON telegram_messages(thread_id);
-CREATE INDEX IF NOT EXISTS idx_telegram_messages_question
-	ON telegram_messages(question_id);
 `
 
 func migrateV8ToV9(ctx context.Context, tx *sql.Tx) error {

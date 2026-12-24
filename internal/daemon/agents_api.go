@@ -248,28 +248,6 @@ func (d *Daemon) CalibrateAgent(ctx context.Context, caller fleet.Caller, id fle
 	return suggestion, nil
 }
 
-// FindTelegramOps returns the agent bound to ChannelTelegramDefault (if any).
-func (d *Daemon) FindTelegramOps(caller fleet.Caller) (*fleet.AgentDef, error) {
-	if err := caller.Validate(); err != nil {
-		return nil, err
-	}
-	return d.findTelegramOpsInternal()
-}
-
-func (d *Daemon) findTelegramOpsInternal() (*fleet.AgentDef, error) {
-	all, err := d.agents.List()
-	if err != nil {
-		return nil, err
-	}
-	for i := range all {
-		if all[i].Meta.Channel != nil && *all[i].Meta.Channel == fleet.ChannelTelegramDefault {
-			a := all[i]
-			return &a, nil
-		}
-	}
-	return nil, nil
-}
-
 func (d *Daemon) CreateRoutine(caller fleet.Caller, agentID fleet.AgentID, in CreateRoutineInput) (fleet.RoutineDef, error) {
 	if err := caller.AuthorizeAgentScope(agentID); err != nil {
 		return fleet.RoutineDef{}, err

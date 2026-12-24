@@ -575,27 +575,25 @@ func (d *Database) EnqueueThreadPendingMessage(
 	agentID fleet.AgentID,
 	threadID fleet.ThreadID,
 	body string,
-	replyChannel *string,
 	mode *fleet.HandoffMode,
 ) (fleet.PendingMessage, error) {
 	createdAt := fleet.Now()
 	res, err := d.db.ExecContext(ctx, `
-		INSERT INTO pending_messages (agent_id, thread_id, body, reply_channel, created_at, handoff_mode)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, string(agentID), string(threadID), body, replyChannel, createdAt, mode)
+		INSERT INTO pending_messages (agent_id, thread_id, body, created_at, handoff_mode)
+		VALUES (?, ?, ?, ?, ?)
+	`, string(agentID), string(threadID), body, createdAt, mode)
 	if err != nil {
 		return fleet.PendingMessage{}, sqlErr(err)
 	}
 	id, _ := res.LastInsertId()
 	tidCopy := threadID
 	return fleet.PendingMessage{
-		ID:           id,
-		AgentID:      agentID,
-		ThreadID:     &tidCopy,
-		Body:         body,
-		ReplyChannel: replyChannel,
-		Mode:         mode,
-		CreatedAt:    createdAt,
+		ID:        id,
+		AgentID:   agentID,
+		ThreadID:  &tidCopy,
+		Body:      body,
+		Mode:      mode,
+		CreatedAt: createdAt,
 	}, nil
 }
 
@@ -647,118 +645,6 @@ func (d *Database) ListThreadsWithPendingMessages(ctx context.Context) ([]fleet.
 		out = append(out, tid)
 	}
 	return out, sqlErr(rows.Err())
-}
-
-// RecordTelegramMessages persists outbound Telegram chunk IDs idempotently for reply routing.
-func (d *Database) RecordTelegramMessages(ctx context.Context, records []fleet.TelegramMessageRecord) error {
-	if len(records) == 0 {
-		return nil
-	}
-	tx, err := d.db.BeginTx(ctx, nil)
-	if err != nil {
-		return sqlErr(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	now := fleet.Now()
-	for _, rec := range records {
-		if err := insertTelegramMessageTx(ctx, tx, rec, now); err != nil {
-			return err
-		}
-	}
-	return sqlErr(tx.Commit())
-}
-
-func insertTelegramMessageTx(ctx context.Context, tx *sql.Tx, rec fleet.TelegramMessageRecord, fallbackNow fleet.Timestamp) error {
-	msgID := strings.TrimSpace(rec.MessageID)
-	if msgID == "" {
-		return fleet.InvalidInput("telegram message id cannot be empty")
-	}
-	if _, err := fleet.ParseTelegramMessageKind(string(rec.Kind)); err != nil {
-		return err
-	}
-	createdAt := rec.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = fallbackNow
-	}
-	var qArg, pArg any
-	if rec.QuestionID != nil {
-		qArg = string(*rec.QuestionID)
-	}
-	if rec.PostID != nil {
-		pArg = *rec.PostID
-	}
-	_, err := tx.ExecContext(ctx, `
-		INSERT OR IGNORE INTO telegram_messages (message_id, thread_id, question_id, post_id, kind, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, msgID, threadIDArg(rec.ThreadID), qArg, pArg, string(rec.Kind), createdAt)
-	return sqlErr(err)
-}
-
-// LookupTelegramMessage resolves a Telegram message_id back to its Fleet thread/question target.
-func (d *Database) LookupTelegramMessage(ctx context.Context, messageID string) (*fleet.TelegramMessageRecord, error) {
-	trimmed := strings.TrimSpace(messageID)
-	if trimmed == "" {
-		return nil, nil
-	}
-	var (
-		rec            fleet.TelegramMessageRecord
-		tidStr, qidStr sql.NullString
-		postID         sql.NullInt64
-		kindStr, tsStr string
-	)
-	err := d.db.QueryRowContext(ctx, `
-		SELECT message_id, thread_id, question_id, post_id, kind, created_at
-		FROM telegram_messages
-		WHERE message_id = ?
-	`, trimmed).Scan(&rec.MessageID, &tidStr, &qidStr, &postID, &kindStr, &tsStr)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, sqlErr(err)
-	}
-	return parseTelegramMessageRow(rec.MessageID, tidStr, qidStr, postID, kindStr, tsStr)
-}
-
-func parseTelegramMessageRow(
-	msgID string,
-	tidStr, qidStr sql.NullString,
-	postID sql.NullInt64,
-	kindStr, tsStr string,
-) (*fleet.TelegramMessageRecord, error) {
-	kind, err := fleet.ParseTelegramMessageKind(kindStr)
-	if err != nil {
-		return nil, err
-	}
-	ts, err := fleet.ParseTimestamp(tsStr)
-	if err != nil {
-		return nil, fleet.StoreErr("invalid telegram_messages created_at", err)
-	}
-	out := &fleet.TelegramMessageRecord{
-		MessageID: msgID,
-		Kind:      kind,
-		CreatedAt: ts,
-	}
-	if tidStr.Valid && tidStr.String != "" {
-		tid, err := fleet.ParseThreadID(tidStr.String)
-		if err != nil {
-			return nil, err
-		}
-		out.ThreadID = &tid
-	}
-	if qidStr.Valid && qidStr.String != "" {
-		qid, err := fleet.ParseQuestionID(qidStr.String)
-		if err != nil {
-			return nil, err
-		}
-		out.QuestionID = &qid
-	}
-	if postID.Valid {
-		v := postID.Int64
-		out.PostID = &v
-	}
-	return out, nil
 }
 
 func insertThreadPostTx(ctx context.Context, tx *sql.Tx, req NewThreadPost, now fleet.Timestamp) (fleet.ThreadPost, error) {
@@ -1021,7 +907,7 @@ func parseThreadPostRow(
 
 func readThreadPendingMessages(ctx context.Context, q queryer, threadID fleet.ThreadID) ([]fleet.PendingMessage, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, agent_id, thread_id, body, reply_channel, created_at, handoff_mode
+		SELECT id, agent_id, thread_id, body, created_at, handoff_mode
 		FROM pending_messages
 		WHERE thread_id = ?
 		ORDER BY id ASC
@@ -1036,10 +922,9 @@ func readThreadPendingMessages(ctx context.Context, q queryer, threadID fleet.Th
 		var (
 			id                          int64
 			aidStr, tidStr, body, tsStr string
-			replyChan                   sql.NullString
 		)
 		var mode *fleet.HandoffMode
-		if err := rows.Scan(&id, &aidStr, &tidStr, &body, &replyChan, &tsStr, &mode); err != nil {
+		if err := rows.Scan(&id, &aidStr, &tidStr, &body, &tsStr, &mode); err != nil {
 			return nil, sqlErr(err)
 		}
 		aid, err := fleet.ParseAgentID(aidStr)
@@ -1055,13 +940,12 @@ func readThreadPendingMessages(ctx context.Context, q queryer, threadID fleet.Th
 			return nil, fleet.StoreErr("invalid pending_message created_at", err)
 		}
 		msgs = append(msgs, fleet.PendingMessage{
-			ID:           id,
-			AgentID:      aid,
-			ThreadID:     &tid,
-			Body:         body,
-			ReplyChannel: nullStrPtr(replyChan),
-			Mode:         mode,
-			CreatedAt:    ts,
+			ID:        id,
+			AgentID:   aid,
+			ThreadID:  &tid,
+			Body:      body,
+			Mode:      mode,
+			CreatedAt: ts,
 		})
 	}
 	return msgs, sqlErr(rows.Err())

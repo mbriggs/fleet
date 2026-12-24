@@ -397,7 +397,7 @@ func TestMemoryLoadSharedContextPreservesRecentEntries(t *testing.T) {
 	}
 }
 
-func TestOutboxPendingMessagesAndUnstartedQueuedRecovery(t *testing.T) {
+func TestPendingMessagesAndUnstartedQueuedRecovery(t *testing.T) {
 	t.Parallel()
 	db, err := OpenInMemoryDB()
 	if err != nil {
@@ -439,32 +439,11 @@ func TestOutboxPendingMessagesAndUnstartedQueuedRecovery(t *testing.T) {
 		t.Fatalf("expected unstarted queued session preserved, got %+v err=%v", unstarted, err)
 	}
 
-	// EnqueueSessionReply atomically clears reply_channel and avoids duplicates.
-	ch := "telegram"
-	if err := db.SetSessionReplyChannel(ctx, startedID, &ch); err != nil {
-		t.Fatalf("SetSessionReplyChannel: %v", err)
-	}
-	nowTS := fleet.Now()
-	reply, ok, err := db.EnqueueSessionReply(ctx, startedID, "ops", "telegram", "all green", fleet.DeliveryPending, &nowTS)
-	if err != nil || !ok || reply.Body != "all green" {
-		t.Fatalf("EnqueueSessionReply 1 = %+v ok=%v err=%v", reply, ok, err)
-	}
-	if _, ok2, err := db.EnqueueSessionReply(ctx, startedID, "ops", "telegram", "dup", fleet.DeliveryPending, &nowTS); err != nil || ok2 {
-		t.Fatalf("expected second EnqueueSessionReply to be a no-op, ok=%v err=%v", ok2, err)
-	}
-	dueReplies, err := db.ListDueOutboundReplies(ctx, fleet.NewTimestamp(time.Now().UTC().Add(time.Second)), 10)
-	if err != nil || len(dueReplies) != 1 || dueReplies[0].ID != reply.ID {
-		t.Fatalf("ListDueOutboundReplies = %+v err=%v", dueReplies, err)
-	}
-	if listed, err := db.ListOutboundRepliesForSession(ctx, startedID); err != nil || len(listed) != 1 {
-		t.Fatalf("ListOutboundRepliesForSession = %+v err=%v", listed, err)
-	}
-
 	// Pending inbound messages claim in FIFO order and clear atomically.
-	if _, err := db.EnqueuePendingMessage(ctx, "ops", "first", &ch); err != nil {
+	if _, err := db.EnqueuePendingMessage(ctx, "ops", "first"); err != nil {
 		t.Fatalf("EnqueuePendingMessage 1: %v", err)
 	}
-	if _, err := db.EnqueuePendingMessage(ctx, "ops", "second", nil); err != nil {
+	if _, err := db.EnqueuePendingMessage(ctx, "ops", "second"); err != nil {
 		t.Fatalf("EnqueuePendingMessage 2: %v", err)
 	}
 	agents, err := db.ListAgentsWithPendingMessages(ctx)

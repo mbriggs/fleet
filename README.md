@@ -53,7 +53,7 @@ All local state lives under `$FLEET_HOME`, which defaults to `~/.local/share/fle
 
 Each workspace gets one logical agent with one roster row, one unified conversation, and one agent memory file (`memory/agents/<name>.md`). That agent handles interactive dispatch (`send`, `ask`, `design`) and hosts any number of named recurring routines that run concurrently and share its memory.
 
-- `ops` (template `ops`) is the top-level fleet coordinator bound to Telegram, with cross-agent dispatch and routine management across the whole fleet. Fleet-wide recurring jobs like `retro` or `infra` live as routines under `ops`.
+- `ops` (template `ops`) is the top-level fleet coordinator, with cross-agent dispatch and routine management across the whole fleet. Fleet-wide recurring jobs like `retro` or `infra` live as routines under `ops`.
 - Workspace agents (template `workspace`, the default) own one repository each.
 - `home` (template `home`) is an optional catch-all workspace for personal notes, research, and tasks that do not belong to a single project repository.
 
@@ -246,7 +246,7 @@ min_free_gib = 20
 
 ### Answer questions, resume, and take over sessions
 
-When an agent hits a judgment call, it calls `fleet ask`. If nobody answers within its short inline wait window, `fleet ask` parks the session and exits with code `75`. Escalated harness tool approvals in `workspace-write` mode work the same way: if unanswered within the inline window (`approval_inline_wait_secs`), the session parks cleanly and resumes with a single-use pre-approval grant once you answer Allow from the dashboard, Telegram, or the CLI.
+When an agent hits a judgment call, it calls `fleet ask`. If nobody answers within its short inline wait window, `fleet ask` parks the session and exits with code `75`. Escalated harness tool approvals in `workspace-write` mode work the same way: if unanswered within the inline window (`approval_inline_wait_secs`), the session parks cleanly and resumes with a single-use pre-approval grant once you answer Allow from the Mac app, the dashboard, or the CLI.
 
 ```sh
 fleet questions --pending
@@ -280,7 +280,7 @@ Monitors, routines, memory and settings are still in the dashboard and the CLI.
 
 ### Use the Mac app
 
-The Mac app shows the same timeline and questions in a window and the menu bar, and notifies you when an agent asks something. It connects to the daemon on this Mac. Building it needs Xcode 27 or later, and running it needs macOS 26 or later.
+The Mac app shows the same timeline and questions in a window and the menu bar, and notifies you when an agent asks something, sends you a message or fails, or when you haven't read the daily summary. Notifications arrive while the app is running, even with its window closed. It connects to the daemon on this Mac. Building it needs Xcode 27 or later, and running it needs macOS 26 or later.
 
 ```sh
 make mac-install
@@ -311,7 +311,7 @@ This builds the app, waits for you to quit Fleet if it's open, puts the new one 
 
 Closing the window leaves Fleet in the menu bar. Set `FLEET_HOME` and `FLEET_PORT` to connect to another daemon, such as a worktree's.
 
-If `macos_notifications` is on in `config.toml`, the daemon sends its own notifications too, so you'll see each question twice.
+If `macos_notifications` is on in `config.toml`, the daemon shows notifications itself, also while the app isn't running, and the app leaves them to it.
 
 ### Schedule one-shot runs
 
@@ -352,23 +352,6 @@ The iPhone app signs in with the same link. Copy it on your Mac, then paste it i
 
 Anyone who logs in has full operator access. Every login shares one secret, so to shut out a lost phone, delete `$FLEET_HOME/web.cookie` and run `fleet restart`. That logs out every browser and phone. Browsers send the login cookie to every port on this Mac's Tailscale name, so don't serve apps you don't trust on its other ports. Run `tailscale serve reset` to remove everything this Mac serves over Tailscale.
 
-### Connect Telegram
-
-Telegram uses outbound long-polling, so `fleet` needs no inbound ports or webhooks. `fleet telegram setup` locks traffic to your numeric Telegram user ID in a direct message chat and writes the bot token to `$FLEET_HOME/secrets.toml` with mode `0600`. If you store `op://` 1Password references in `secrets.toml`, `fleet secret sync` and `make install` cache their resolved values in macOS Keychain for offline fallback.
-
-The daemon starts before it reads Telegram's secrets. Each install recreates its Keychain entries, so the new build can read them without a prompt. If 1Password doesn't answer during the install, the old entries stay and macOS may ask you to approve them. Until you do, everything except Telegram keeps running, and messages queue.
-
-```sh
-printf '%s' "$BOT_TOKEN" | fleet telegram setup --token-stdin --user-id 123456789
-fleet restart
-```
-
-In Telegram, inline buttons and message replies answer parked `fleet ask` prompts. Free-form messages route to your `ops` agent (which can inspect, dispatch, and edit routines across workspaces over chat), while slash commands dispatch directly in the daemon without routing through an LLM:
-
-- `/status`, `/agents`, and `/memory <query>` query local state directly.
-- `/run <agent[:routine]>`, `/pause <agent[:routine]>`, and `/unpause <agent[:routine]>` control agents and routines.
-- `/send <agent> <brief>`, `/ask <agent> <brief>`, and `/design <agent> <brief>` dispatch work directly to a workspace agent.
-
 ### Commands available inside an agent session
 
 Every new session receives a briefing assembled from shared memory, that agent's own notes (plus an index of any `agents/<name>/*.md` topic/progress files), recent notifications already sent to you, its routine list (plus a fleet overview for `ops`), current work and sibling sessions running in parallel. Chats carry up to 20 spoken messages. Routine briefings show up to three recent results from the same routine, labeled by trigger. They omit conversation transcripts.
@@ -378,7 +361,7 @@ Model routines receive the agent’s standing instructions followed by the task.
 Inside a running session, `fleet` exposes scoped verbs for that session:
 
 - `fleet ask "<question>" --option A --option B` (or `--stdin`) requests a decision from the operator.
-- `fleet notify "<message>"` (or `--stdin <<'EOF'`) sends a fire-and-forget Markdown update to the dashboard and Telegram (backed by a retrying outbox for transient Telegram failures).
+- `fleet notify "<message>"` (or `--stdin <<'EOF'`) saves a Markdown update for the operator. The dashboard lists it, and the Mac app notifies you.
 - `fleet routine list|init|show|edit|delete` and `fleet run|pause|unpause <agent:routine>` let a workspace agent manage its own routines (and `ops` manage routines across any agent) within the parent agent's permission bounds.
 - `fleet memory list|show|append|write|search` reads, appends, curates, and searches Markdown notes under `$FLEET_HOME/memory/` with SQLite FTS5 search.
 - `fleet schedule add <agent[:routine]> --at <+30m|RFC3339> [--prompt "<text>"]` schedules a one-shot follow-up run.
@@ -393,7 +376,6 @@ Inside a running session, `fleet` exposes scoped verbs for that session:
 flowchart LR
   Operator["Operator CLI"] -->|"admin.sock (0600, UID and PGID check)"| Daemon["fleet daemon"]
   Browser["Browser (127.0.0.1:7420)"] -->|"nonce to HttpOnly cookie and Origin check"| Daemon
-  Telegram["Telegram long-poll"] <-->|"locked to user ID"| Daemon
   Daemon -->|"spawns and supervises"| Agent["Agent session (claude, codex, agy, or script)"]
   Agent -->|"agent.sock (0600, Bearer FLEET_RUN_TOKEN)"| Daemon
   Daemon --> Store["SQLite (fleet.db) and Markdown files"]

@@ -385,7 +385,6 @@ func (d *Daemon) forwardToolApproval(
 	options := []string{"Allow", "Deny"}
 	sidCopy := sessionID
 	aidCopy := agentID
-	initStatus, nextAt := d.initialOutboxState(time.Now().UTC())
 	meta := &fleet.ToolApprovalMeta{
 		ToolName:  req.ToolName,
 		ToolInput: req.ToolInput,
@@ -393,14 +392,12 @@ func (d *Daemon) forwardToolApproval(
 	}
 
 	rec, err := d.db.CreateQuestion(d.shutdownCtx, store.NewQuestion{
-		ID:             qid,
-		SessionID:      &sidCopy,
-		AgentID:        &aidCopy,
-		Body:           body,
-		Options:        options,
-		DeliveryStatus: initStatus,
-		NextDeliveryAt: nextAt,
-		ToolApproval:   meta,
+		ID:           qid,
+		SessionID:    &sidCopy,
+		AgentID:      &aidCopy,
+		Body:         body,
+		Options:      options,
+		ToolApproval: meta,
 	})
 	if err != nil {
 		slog.Error("failed to create approval gate question", "session", sessionID, "error", err)
@@ -413,7 +410,7 @@ func (d *Daemon) forwardToolApproval(
 
 	waitCh := d.reg.registerInlineWaiter(qid)
 	d.emit(fleet.DomainEvent{Type: fleet.DomainQuestionCreated, Question: &rec})
-	d.deliverQuestionOutbound(d.shutdownCtx, rec)
+	d.alert(d.shutdownCtx, "fleet question", rec.AgentID, rec.Body)
 
 	ans, waitState, abortReason := waitForApprovalInline(ctx, d.shutdownCtx, waitCh, d.effectiveApprovalWaitSecs())
 	switch waitState {

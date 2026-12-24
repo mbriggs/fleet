@@ -6,7 +6,6 @@ exclude = ["tools/crap"]
 # Thin macOS LaunchAgent / process-main OS side-effect leaf wrappers that
 # invoke launchctl, mutate ~/.local/bin, or block on OS signals.
 allow = [
-  "cmd/fleet.runDaemonForever",
   "cmd/fleet.runInstall",
   "cmd/fleet.runRestart",
   "cmd/fleet.runUninstall",

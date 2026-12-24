@@ -53,7 +53,7 @@ struct Overview: Decodable, Sendable {
     var sessionsPartial: Bool
     var work: [Trouble.Work]?
     var summary: DailySummary?
-    var undelivered: [Update]?
+    var updates: [Update]?
 }
 
 /// Everything the main screen shows, loaded together.

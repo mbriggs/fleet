@@ -147,7 +147,7 @@ public struct Trouble: Identifiable, Equatable, Sendable {
             if stopped.isEmpty, let last = runs[agent.name]?.last(where: \.isTerminal), last.statusFailed,
                !out.contains(where: { $0.kind == .outcome && $0.agent == agent.name }),
                !threads.contains(where: { $0.lastFailed && $0.agentId == agent.name }) {
-                out.append(Trouble(kind: .failure, agent: agent.name, title: "Last run " + last.result, detail: last.error ?? "", session: last.id, at: last.end(now: last.start)))
+                out.append(Trouble(kind: .failure, agent: agent.name, title: "Last run " + last.result, detail: last.error ?? "", session: last.id, at: last.end(now: last.start), key: last.routineId ?? ""))
             }
         }
         return out

@@ -411,7 +411,7 @@ func (d *Daemon) postToOpsInbox(ctx context.Context, ops fleet.AgentDef, body st
 	if err != nil {
 		return err
 	}
-	post, _, err := d.postThreadTurn(ctx, fleet.AuthorSystem, "fleet", ops, inbox, body, nil, nil, 0)
+	post, _, err := d.postThreadTurn(ctx, fleet.AuthorSystem, "fleet", ops, inbox, body, nil, 0)
 	if err != nil && post.ID != 0 {
 		// The post is already visible. Retrying would repeat it every minute,
 		// and the deadline still covers a turn that never starts.

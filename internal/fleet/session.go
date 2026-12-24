@@ -327,7 +327,6 @@ type SessionRecord struct {
 	Rating          *int32                `json:"rating"`
 	FeedbackNote    *string               `json:"feedback_note"`
 	LogPath         string                `json:"log_path"`
-	ReplyChannel    *string               `json:"reply_channel,omitempty"`
 	CreatedAt       Timestamp             `json:"created_at"`
 	StartedAt       *Timestamp            `json:"started_at"`
 	FinishedAt      *Timestamp            `json:"finished_at"`

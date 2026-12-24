@@ -169,10 +169,10 @@ func TestV3ToV6MigrationIncludesPGIDStartedAt(t *testing.T) {
 		t.Fatalf("unexpected migrated runtime: %+v", rt)
 	}
 
-	// Verify backfilled notification delivery_status = delivered when external_id was set.
+	// A notification from before delivery was tracked still lists.
 	notifs, err := db.ListNotifications(ctx, nil, nil, 10)
-	if err != nil || len(notifs) != 1 || notifs[0].DeliveryStatus != fleet.DeliveryDelivered {
-		t.Fatalf("expected backfilled delivered notification, got %+v err=%v", notifs, err)
+	if err != nil || len(notifs) != 1 || notifs[0].Body != "hello" {
+		t.Fatalf("expected the old notification, got %+v err=%v", notifs, err)
 	}
 
 	// Verify pgid_started_at column exists and RecoverInterruptedSessions succeeds.
@@ -735,5 +735,29 @@ func TestParkedThreadsAreReviewedOrOperatorHeldWork(t *testing.T) {
 		if want[p.ID] != p.Verdict || p.Decision == 0 {
 			t.Errorf("unexpected %+v", p)
 		}
+	}
+}
+
+// Files written while Fleet had a Telegram bot must keep loading, and saving drops what's left of it.
+func TestTelegramSettingsAreIgnored(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	old := "macos_notifications = true\n[telegram]\n  enabled = true\n  user_id_secret = \"TG_UID\"\n  token_secret = \"TG_TOKEN\"\n[watchdog]\n  max_silence_secs = 1234\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil || !cfg.MacOSNotifications || cfg.Watchdog.MaxSilenceSecs != 1234 {
+		t.Fatalf("got %+v, %v", cfg, err)
+	}
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || strings.Contains(string(raw), "telegram") {
+		t.Fatalf("saved %s, %v", raw, err)
+	}
+	agent, err := fleet.ParseAgentMarkdown("---\nname: ops\nchannel: telegram_default\ncapabilities:\n- dispatch_agents\n---\nCoordinate.\n", "/agents/ops/agent.md")
+	if err != nil || agent.Meta.Kind() != fleet.AgentKindOps {
+		t.Fatalf("got %+v, %v", agent, err)
 	}
 }

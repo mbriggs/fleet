@@ -49,7 +49,6 @@ exit 1`,
   },
   'ops': {
     description: 'Fleet operations coordinator',
-    channel: 'telegram_default',
     capabilities: ['dispatch_agents', 'manage_schedules', 'write_shared_memory'],
     script: `
 echo "FLEET_SESSION_ID=sess-ops"

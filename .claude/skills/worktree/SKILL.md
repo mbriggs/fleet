@@ -13,7 +13,7 @@ Every linked git worktree gets its own lane index `n` (`0..8`, `LANE_MAX=8`) wit
 | Data dir (`FLEET_HOME`) | `~/.local/share/fleet` | `<primary>/tmp/lanes/<n>/fleet` |
 | Jobs dir (`FLEET_JOBS_DIR`) | `~/.local/share/fleet/jobs` | `$FLEET_HOME/jobs` |
 | Socket (`FLEET_SOCKET`) | `~/.local/share/fleet/fleet.sock` | `$FLEET_HOME/fleet.sock` |
-| Side effects | Live (Telegram, secrets, alerts) | Off (no `secrets.toml`, Telegram/alerts/cron off) |
+| Side effects | Live (secrets, alerts) | Off (no `secrets.toml`, alerts/cron off) |
 | Cargo `target/` | `<primary>/target` | `<lane>/target` (cached via `kache`) |
 
 ## Creating a lane

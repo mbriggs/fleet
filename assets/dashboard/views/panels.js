@@ -161,7 +161,7 @@ export function renderDetailsPanel() {
   const tokens = sessions.reduce((n, r) => n + (r.input_tokens || 0) + (r.output_tokens || 0), 0);
 
   const kindLabel = isOps
-    ? 'Ops coordinator, dashboard & Telegram'
+    ? 'Ops coordinator'
     : 'Workspace, dispatch & routines';
 
   const kv = [];

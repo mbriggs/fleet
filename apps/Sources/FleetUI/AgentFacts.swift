@@ -32,7 +32,6 @@ struct UpdateList: View {
                     if namesAgent, let agent = update.agentId { Text(verbatim: agent).font(.fleet(13.5, 600)).fixedSize() }
                     Text(preview(update.body, size: 13.5)).lineSpacing(3).lineLimit(2).multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
-                    if update.undelivered != nil { Text("Not delivered").foregroundStyle(Theme.failed).fixedSize() }
                     Text([dayName(update.createdAt), clock(update.createdAt)].filter { !$0.isEmpty }.joined(separator: " ")).foregroundStyle(Theme.muted).monospacedDigit().fixedSize()
                 }
                 .font(.fleet(13.5)).padding(.vertical, 5).contentShape(.rect)
@@ -41,7 +40,6 @@ struct UpdateList: View {
             if isOpen {
                 VStack(alignment: .leading, spacing: 10) {
                     Notes(text: update.body, lazy: false).fixedSize(horizontal: false, vertical: true)
-                    if let why = update.undelivered { NoticeRow(notice: Notice(text: why.isEmpty ? "It couldn’t be delivered." : "It couldn’t be delivered: " + why, bad: true)) }
                     if let run = update.sessionId, !run.isEmpty {
                         Button("Open run") { state.follow(run: run) { store.report($0, "update:" + update.id) } }
                             .buttonStyle(FleetButton(look: .plain, ink: Theme.muted))

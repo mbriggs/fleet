@@ -24,41 +24,36 @@ type DoctorCheck struct {
 
 // HealthSummary is the live health snapshot powering GET /api/health and `fleet status`.
 type HealthSummary struct {
-	AgentsCount         int
-	RunningSessions     int
-	ParkedSessions      int
-	PendingQuestions    int
-	StartedAt           fleet.Timestamp
-	UptimeSecs          uint64
-	InterruptedOnBoot   int
-	TrippedCircuits     int
-	FailedNotifications int
-	Telegram            fleet.TelegramHealthState
-	Scheduler           fleet.SchedulerHealth
-	OpsWatchdog         *fleet.OpsWatchdogState
-	OpsChecks           []fleet.OpsCheck
+	AgentsCount       int
+	RunningSessions   int
+	ParkedSessions    int
+	PendingQuestions  int
+	StartedAt         fleet.Timestamp
+	UptimeSecs        uint64
+	InterruptedOnBoot int
+	TrippedCircuits   int
+	Scheduler         fleet.SchedulerHealth
+	OpsWatchdog       *fleet.OpsWatchdogState
+	OpsChecks         []fleet.OpsCheck
 }
 
 type daemonTelemetry struct {
 	mu                sync.RWMutex
 	startedAt         fleet.Timestamp
 	interruptedOnBoot int
-	telegram          fleet.TelegramHealthState
 	scheduler         fleet.SchedulerHealth
 }
 
-func newDaemonTelemetry(startedAt fleet.Timestamp, interrupted int, tg fleet.TelegramHealthState) *daemonTelemetry {
+func newDaemonTelemetry(startedAt fleet.Timestamp, interrupted int) *daemonTelemetry {
 	return &daemonTelemetry{
 		startedAt:         startedAt,
 		interruptedOnBoot: interrupted,
-		telegram:          tg,
 	}
 }
 
 type telemetrySnapshot struct {
 	startedAt         fleet.Timestamp
 	interruptedOnBoot int
-	telegram          fleet.TelegramHealthState
 	scheduler         fleet.SchedulerHealth
 }
 
@@ -68,7 +63,6 @@ func (d *Daemon) snapshotTelemetry() telemetrySnapshot {
 	return telemetrySnapshot{
 		startedAt:         d.telemetry.startedAt,
 		interruptedOnBoot: d.telemetry.interruptedOnBoot,
-		telegram:          d.telemetry.telegram,
 		scheduler:         d.telemetry.scheduler,
 	}
 }
@@ -80,48 +74,6 @@ func (d *Daemon) updateTelemetry(fn func(*daemonTelemetry) bool) {
 	if changed {
 		d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeHealth})
 	}
-}
-
-func (d *Daemon) ReportTelegramPollOK() {
-	now := fleet.Now()
-	d.updateTelemetry(func(t *daemonTelemetry) bool {
-		wasDeg := t.telegram.IsDegraded()
-		t.telegram.RecordPollOK(now)
-		return wasDeg != t.telegram.IsDegraded()
-	})
-}
-
-func (d *Daemon) ReportTelegramPollError(errMsg string) {
-	d.updateTelemetry(func(t *daemonTelemetry) bool {
-		prevDeg, prevErr := t.telegram.IsDegraded(), t.telegram.LastError
-		t.telegram.RecordPollError(errMsg)
-		return prevDeg != t.telegram.IsDegraded() || prevErr != t.telegram.LastError
-	})
-}
-
-// ReportTelegramInitError records that the outbound channel could not be set up.
-func (d *Daemon) ReportTelegramInitError(errMsg string) {
-	d.connecting.Store(false)
-	d.updateTelemetry(func(t *daemonTelemetry) bool {
-		t.telegram = fleet.TelegramHealthInitFailed(errMsg)
-		return true
-	})
-}
-
-func (d *Daemon) ReportTelegramDeliveryOK() {
-	d.updateTelemetry(func(t *daemonTelemetry) bool {
-		wasDeg := t.telegram.IsDegraded()
-		t.telegram.RecordDeliveryOK()
-		return wasDeg != t.telegram.IsDegraded()
-	})
-}
-
-func (d *Daemon) ReportTelegramDeliveryFailure(errMsg string) {
-	d.updateTelemetry(func(t *daemonTelemetry) bool {
-		prevDeg, prevErr := t.telegram.IsDegraded(), t.telegram.LastError
-		t.telegram.RecordDeliveryFailure(errMsg)
-		return prevDeg != t.telegram.IsDegraded() || prevErr != t.telegram.LastError
-	})
 }
 
 func (d *Daemon) ReportSchedulerTickOK() {
@@ -152,7 +104,10 @@ func (d *Daemon) HealthSummary(ctx context.Context, caller fleet.Caller) (Health
 	if err != nil {
 		return HealthSummary{}, err
 	}
-	opsID := findOpsAgentID(agents)
+	var opsID *fleet.AgentID
+	if ops := opsAmong(agents); ops != nil {
+		opsID = &ops.Meta.Name
+	}
 	counts, err := d.db.CollectHealthCounts(ctx, opsID)
 	if err != nil {
 		return HealthSummary{}, err
@@ -167,19 +122,17 @@ func (d *Daemon) HealthSummary(ctx context.Context, caller fleet.Caller) (Health
 	snap := d.snapshotTelemetry()
 	uptimeSecs := uint64(max(int64(time.Since(snap.startedAt.Time).Seconds()), 0))
 	return HealthSummary{
-		AgentsCount:         len(agents),
-		RunningSessions:     counts.RunningSessions,
-		ParkedSessions:      counts.ParkedSessions,
-		PendingQuestions:    counts.PendingQuestions,
-		StartedAt:           snap.startedAt,
-		UptimeSecs:          uptimeSecs,
-		InterruptedOnBoot:   snap.interruptedOnBoot,
-		TrippedCircuits:     counts.TrippedCircuits,
-		FailedNotifications: counts.FailedNotifications,
-		Telegram:            snap.telegram,
-		Scheduler:           snap.scheduler,
-		OpsWatchdog:         counts.WatchdogState,
-		OpsChecks:           checks,
+		AgentsCount:       len(agents),
+		RunningSessions:   counts.RunningSessions,
+		ParkedSessions:    counts.ParkedSessions,
+		PendingQuestions:  counts.PendingQuestions,
+		StartedAt:         snap.startedAt,
+		UptimeSecs:        uptimeSecs,
+		InterruptedOnBoot: snap.interruptedOnBoot,
+		TrippedCircuits:   counts.TrippedCircuits,
+		Scheduler:         snap.scheduler,
+		OpsWatchdog:       counts.WatchdogState,
+		OpsChecks:         checks,
 	}, nil
 }
 
@@ -213,7 +166,6 @@ func (d *Daemon) RunDoctorChecks(ctx context.Context, caller fleet.Caller) (daem
 	if err != nil {
 		return "", nil, err
 	}
-	d.appendTelegramDoctorCheck(cfg, &checks)
 	appendRepoDoctorChecks(agents, &checks)
 	checks = append(checks, readinessChecks(cfg, agents)...)
 	access, err := d.fleetAccessChecks(ctx, agents)
@@ -223,34 +175,6 @@ func (d *Daemon) RunDoctorChecks(ctx context.Context, caller fleet.Caller) (daem
 	checks = append(checks, access...)
 	d.appendSecretsDoctorCheck(agents, &checks)
 	return daemonPath, checks, nil
-}
-
-func (d *Daemon) appendTelegramDoctorCheck(cfg fleet.Config, checks *[]DoctorCheck) {
-	if !cfg.Telegram.Enabled {
-		return
-	}
-	tg := d.snapshotTelemetry().telegram
-	switch tg.State {
-	case fleet.TelegramConnected:
-		detail := fmt.Sprintf("enabled (%d failed deliveries)", tg.FailedDeliveries)
-		if tg.LastPollOKAt != nil {
-			detail = fmt.Sprintf("connected (last poll %s, %d failed deliveries)",
-				tg.LastPollOKAt.Time.UTC().Format("15:04:05 UTC"), tg.FailedDeliveries)
-		}
-		*checks = append(*checks, DoctorCheck{Name: "telegram", OK: true, Detail: detail})
-	case fleet.TelegramDegraded:
-		*checks = append(*checks, DoctorCheck{
-			Name:   "telegram",
-			OK:     false,
-			Detail: fmt.Sprintf("degraded (%d errors, %d failed deliveries): %s", tg.ConsecutiveErrors, tg.FailedDeliveries, tg.LastError),
-		})
-	default:
-		*checks = append(*checks, DoctorCheck{
-			Name:   "telegram",
-			OK:     false,
-			Detail: "enabled in config but client is inactive (check secrets)",
-		})
-	}
 }
 
 func (d *Daemon) appendSecretsDoctorCheck(agents []fleet.AgentDef, checks *[]DoctorCheck) {
@@ -386,22 +310,22 @@ func (d *Daemon) suppressOpsWatchdogIfActive(ctx context.Context, now fleet.Time
 }
 
 func (d *Daemon) findOpsAgent() (*fleet.AgentDef, error) {
-	if tgOps, err := d.findTelegramOpsInternal(); err != nil {
-		return nil, err
-	} else if tgOps != nil {
-		return tgOps, nil
-	}
 	agents, err := d.agents.List()
 	if err != nil {
 		return nil, err
 	}
+	return opsAmong(agents), nil
+}
+
+// opsAmong picks the agent that coordinates the others. When several may, the one named ops is it.
+func opsAmong(agents []fleet.AgentDef) *fleet.AgentDef {
+	var ops *fleet.AgentDef
 	for i := range agents {
-		if agents[i].Meta.Kind() == fleet.AgentKindOps {
-			a := agents[i]
-			return &a, nil
+		if agents[i].Meta.Kind() == fleet.AgentKindOps && (ops == nil || agents[i].Meta.Name == "ops") {
+			ops = &agents[i]
 		}
 	}
-	return nil, nil
+	return ops
 }
 
 func (d *Daemon) findOpsTrippedCircuit(ctx context.Context, ops fleet.AgentDef, scheduled []fleet.RoutineDef) (*string, error) {
@@ -543,22 +467,6 @@ func (d *Daemon) handleOpsWatchdogAlert(
 	aid := opsID
 	_, _ = d.sendNotificationInternal(ctx, nil, &aid, fleet.NotifySourceWatchdog, msg)
 	return true, nil
-}
-
-func findOpsAgentID(agents []fleet.AgentDef) *fleet.AgentID {
-	for _, a := range agents {
-		if a.Meta.Channel != nil && *a.Meta.Channel == fleet.ChannelTelegramDefault {
-			id := a.Meta.Name
-			return &id
-		}
-	}
-	for _, a := range agents {
-		if a.Meta.Kind() == fleet.AgentKindOps {
-			id := a.Meta.Name
-			return &id
-		}
-	}
-	return nil
 }
 
 func runBinaryChecks(pathEnv string) []DoctorCheck {

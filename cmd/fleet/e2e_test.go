@@ -42,7 +42,7 @@ func startLiveTestHarness(t *testing.T) *liveTestHarness {
 	if err != nil {
 		t.Fatalf("loadDaemonConfig: %v", err)
 	}
-	d, err := daemon.Boot(context.Background(), resolved, cfg, nil)
+	d, err := daemon.Boot(context.Background(), resolved, cfg)
 	if err != nil {
 		t.Fatalf("daemon.Boot: %v", err)
 	}
@@ -56,7 +56,7 @@ func startLiveTestHarness(t *testing.T) *liveTestHarness {
 		d.Shutdown()
 		t.Fatalf("bindAllListeners: %v", err)
 	}
-	wg := spawnSubsystems(resolved, cfg, webTok, cookieSec, d, listeners, nil)
+	wg := spawnSubsystems(resolved, cfg, webTok, cookieSec, d, listeners)
 	shutdown := func() {
 		d.Shutdown()
 		wg.Wait()
@@ -87,7 +87,7 @@ func TestE2ECLIRoundTripNegativeRateMemoryFlagsAndNonceExchange(t *testing.T) {
 	}
 
 	// Single-instance daemon.lock must refuse a second concurrent Boot.
-	if _, err := daemon.Boot(ctx, h.paths, fleet.DefaultConfig(), nil); err == nil {
+	if _, err := daemon.Boot(ctx, h.paths, fleet.DefaultConfig()); err == nil {
 		t.Fatal("expected second daemon.Boot to fail on exclusive daemon.lock")
 	}
 

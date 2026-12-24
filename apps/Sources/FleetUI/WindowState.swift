@@ -149,7 +149,6 @@ public final class WindowState {
         self.store = store
         self.defaults = defaults
         conversation = Conversation(store: store)
-        known = Set(defaults?.stringArray(forKey: "knownFailures") ?? [])
         showsRoutineTracks = defaults?.bool(forKey: "routineTracksHidden") != true
         showsList = defaults?.bool(forKey: "listHidden") != true
         showsTimeline = defaults?.bool(forKey: "timelineHidden") != true
@@ -159,17 +158,7 @@ public final class WindowState {
         if store.loaded { changed(.loaded) }
     }
 
-    /// The undelivered messages you've already looked at. Only a new one brings the banner back.
-    private var known: Set<String>
-
-    func missed() -> [Update] { store.undelivered.filter { !known.contains($0.id) } }
-
-    func dismissMissed() {
-        known = Set(store.undelivered.map(\.id))
-        defaults?.set(known.sorted(), forKey: "knownFailures")
-    }
-
-    public func hasFaults() -> Bool { !store.snapshot.faults.isEmpty || !missed().isEmpty }
+    public func hasFaults() -> Bool { !store.snapshot.faults.isEmpty }
 
     /// Makes the tracks a row taller or shorter.
     public func resize(_ rows: Double) {
@@ -320,7 +309,7 @@ public final class WindowState {
     }
 
     /// Opens a page about every agent, or about one, with nothing under it.
-    func start(at page: Page, of agent: String? = nil) {
+    public func start(at page: Page, of agent: String? = nil) {
         go {
             showActivity()
             if let agent { enter(agent) }
@@ -649,7 +638,7 @@ public final class WindowState {
         }
     }
 
-    func follow(run id: String, failed: @escaping (String) -> Void) {
+    public func follow(run id: String, failed: @escaping (String) -> Void) {
         follow({ [store] in let run = try await store.session(id); return { self.open(run) } }, failed: failed)
     }
 

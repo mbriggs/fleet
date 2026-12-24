@@ -14,16 +14,14 @@ import (
 )
 
 type sessionOpening struct {
-	ThreadID     *fleet.ThreadID
-	Message      *string
-	ResetReason  *string
-	ReplyChannel *string
+	ThreadID    *fleet.ThreadID
+	Message     *string
+	ResetReason *string
 }
 
 type resumeOpts struct {
-	fromAnswer   bool
-	preApproved  *fleet.ToolApprovalMeta
-	replyChannel *string
+	fromAnswer  bool
+	preApproved *fleet.ToolApprovalMeta
 }
 
 func (d *Daemon) TriggerAgent(ctx context.Context, caller fleet.Caller, agentID fleet.AgentID, trigger fleet.TriggerKind, promptOverride *string) (fleet.SessionRecord, error) {
@@ -119,24 +117,6 @@ func (d *Daemon) triggerOneShot(ctx context.Context, oneShotID fleet.OneShotID, 
 }
 
 func (d *Daemon) SendMessage(ctx context.Context, caller fleet.Caller, agentID fleet.AgentID, text string, mode *fleet.HandoffMode) (fleet.SessionRecord, error) {
-	return d.sendMessageInternal(ctx, caller, agentID, text, mode, nil)
-}
-
-// SendTelegramMessage dispatches a Telegram message to a conversational agent (such as ops),
-// coalescing rapid follow-ups while busy and persisting durable Telegram reply delivery.
-func (d *Daemon) SendTelegramMessage(ctx context.Context, caller fleet.Caller, agentID fleet.AgentID, text string) (fleet.SessionRecord, error) {
-	ch := replyChannelTelegram
-	return d.sendMessageInternal(ctx, caller, agentID, text, nil, &ch)
-}
-
-func (d *Daemon) sendMessageInternal(
-	ctx context.Context,
-	caller fleet.Caller,
-	agentID fleet.AgentID,
-	text string,
-	mode *fleet.HandoffMode,
-	replyChannel *string,
-) (fleet.SessionRecord, error) {
 	if err := caller.RequireDispatch(); err != nil {
 		return fleet.SessionRecord{}, err
 	}
@@ -151,10 +131,9 @@ func (d *Daemon) sendMessageInternal(
 
 	if agent.Meta.Repo != nil || mode != nil {
 		_, sess, err := d.StartThread(ctx, caller, StartThreadReq{
-			AgentID:      agentID,
-			Body:         trimmed,
-			Mode:         mode,
-			ReplyChannel: replyChannel,
+			AgentID: agentID,
+			Body:    trimmed,
+			Mode:    mode,
 		})
 		return sess, err
 	}
@@ -163,12 +142,12 @@ func (d *Daemon) sendMessageInternal(
 	if err != nil {
 		return fleet.SessionRecord{}, err
 	}
-	_, sess, err := d.replyThreadLocked(ctx, caller, agent, inbox, trimmed, nil, replyChannel, 0)
+	_, sess, err := d.replyThreadLocked(ctx, caller, agent, inbox, trimmed, nil, 0)
 	return sess, err
 }
 
-func (d *Daemon) dispatchConversationTurn(ctx context.Context, agent fleet.AgentDef, text string, replyChannel *string) (fleet.SessionRecord, error) {
-	resumed, resetReason, err := d.tryResumeRecentThread(ctx, agent.Meta.Name, nil, text, replyChannel)
+func (d *Daemon) dispatchConversationTurn(ctx context.Context, agent fleet.AgentDef, text string) (fleet.SessionRecord, error) {
+	resumed, resetReason, err := d.tryResumeRecentThread(ctx, agent.Meta.Name, nil, text)
 	if err != nil {
 		return fleet.SessionRecord{}, err
 	}
@@ -179,22 +158,16 @@ func (d *Daemon) dispatchConversationTurn(ctx context.Context, agent fleet.Agent
 	snap := fleet.SnapshotFromAgent(agent, nil)
 	msgCopy := text
 	return d.enqueueSession(ctx, agent, snap, agent.Meta.Overlap, fleet.TriggerMessage, nil, text, sessionOpening{
-		Message:      &msgCopy,
-		ResetReason:  resetReason,
-		ReplyChannel: replyChannel,
+		Message:     &msgCopy,
+		ResetReason: resetReason,
 	}, nil)
 }
 
-func coalescePendingMessages(pending []fleet.PendingMessage, extraText *string, extraChannel *string) (string, *string) {
+func coalescePendingMessages(pending []fleet.PendingMessage, extraText *string) string {
 	parts := make([]string, 0, len(pending)+1)
-	replyChan := extraChannel
 	for _, m := range pending {
 		if t := strings.TrimSpace(m.Body); t != "" {
 			parts = append(parts, t)
-		}
-		if m.ReplyChannel != nil && *m.ReplyChannel == replyChannelTelegram {
-			ch := replyChannelTelegram
-			replyChan = &ch
 		}
 	}
 	if extraText != nil {
@@ -202,7 +175,7 @@ func coalescePendingMessages(pending []fleet.PendingMessage, extraText *string, 
 			parts = append(parts, t)
 		}
 	}
-	return strings.Join(parts, "\n\n"), replyChan
+	return strings.Join(parts, "\n\n")
 }
 
 func (d *Daemon) drainPendingMessages(agentID fleet.AgentID, _ fleet.SessionID) {
@@ -226,13 +199,13 @@ func (d *Daemon) drainPendingMessages(agentID fleet.AgentID, _ fleet.SessionID) 
 		slog.Warn("dropping pending messages for missing agent", "agent", agentID, "count", len(pending), "error", err)
 		return
 	}
-	text, replyChan := coalescePendingMessages(pending, nil, nil)
+	text := coalescePendingMessages(pending, nil)
 	if text == "" {
 		return
 	}
-	if _, err := d.dispatchConversationTurn(ctx, agent, text, replyChan); err != nil {
+	if _, err := d.dispatchConversationTurn(ctx, agent, text); err != nil {
 		slog.Warn("failed dispatching coalesced messages; re-enqueueing", "agent", agentID, "error", err)
-		_, _ = d.db.EnqueuePendingMessage(context.Background(), agentID, text, replyChan)
+		_, _ = d.db.EnqueuePendingMessage(context.Background(), agentID, text)
 	}
 }
 
@@ -281,7 +254,6 @@ func (d *Daemon) ReplayQueuedSessions(ctx context.Context) {
 			msg := sess.Prompt
 			opening.Message = &msg
 		}
-		opening.ReplyChannel = sess.ReplyChannel
 		sessCopy := sess
 		d.spawnBackground(func() {
 			d.runSessionLifecycle(sessCopy, overlap, sessionRunMode{opening: opening}, ctrl)
@@ -356,11 +328,6 @@ func (d *Daemon) resumeSessionInternal(ctx context.Context, sessionID fleet.Sess
 		return fleet.SessionRecord{}, err
 	}
 
-	if opts.replyChannel != nil {
-		_ = d.db.SetSessionReplyChannel(ctx, existing.ID, opts.replyChannel)
-		marked.ReplyChannel = opts.replyChannel
-		existing.ReplyChannel = opts.replyChannel
-	}
 	_, _ = d.db.AppendEvent(ctx, existing.ID, openingEvent)
 	d.emit(fleet.DomainEvent{
 		Type:      fleet.DomainSessionUpdated,
@@ -445,7 +412,6 @@ func (d *Daemon) enqueueSession(
 		WorkspaceMode: initialMode,
 		Prompt:        prompt,
 		LogPath:       logPath,
-		ReplyChannel:  opening.ReplyChannel,
 		OneShotID:     oneShotID,
 	}
 
@@ -576,7 +542,7 @@ func findResumableCandidate(recent []fleet.SessionRecord, threadID *fleet.Thread
 	return nil, nil
 }
 
-func (d *Daemon) tryResumeRecentThread(ctx context.Context, agentID fleet.AgentID, threadID *fleet.ThreadID, trimmed string, replyChannel *string) (*fleet.SessionRecord, *string, error) {
+func (d *Daemon) tryResumeRecentThread(ctx context.Context, agentID fleet.AgentID, threadID *fleet.ThreadID, trimmed string) (*fleet.SessionRecord, *string, error) {
 	cfg := d.Config()
 	idleDur := fleet.SafeMinutesDuration(cfg.ConversationIdleMinutes)
 	recent, err := d.db.ListSessions(ctx, &agentID, 10)
@@ -595,7 +561,7 @@ func (d *Daemon) tryResumeRecentThread(ctx context.Context, agentID fleet.AgentI
 		resumed, err := d.resumeSessionInternal(ctx, prev.ID, trimmed, fleet.SessionEventKind{
 			Kind: fleet.EventUser,
 			Text: trimmed,
-		}, resumeOpts{replyChannel: replyChannel})
+		}, resumeOpts{})
 		if err == nil {
 			return &resumed, nil, nil
 		}

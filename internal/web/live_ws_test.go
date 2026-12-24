@@ -21,7 +21,7 @@ func TestWebLiveWebSocketMessageAndConversation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	paths := fleet.PathsFromRoot(t.TempDir(), 0)
-	d, err := daemon.Boot(ctx, paths, fleet.DefaultConfig(), nil)
+	d, err := daemon.Boot(ctx, paths, fleet.DefaultConfig())
 	if err != nil {
 		t.Fatalf("Boot: %v", err)
 	}

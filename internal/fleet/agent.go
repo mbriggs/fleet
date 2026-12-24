@@ -412,22 +412,6 @@ func (n *NotifyPolicy) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// ChannelBinding binds an agent to an external messaging channel.
-type ChannelBinding string
-
-const (
-	ChannelTelegramDefault ChannelBinding = "telegram_default"
-)
-
-func (c *ChannelBinding) UnmarshalText(text []byte) error {
-	s := strings.ToLower(strings.TrimSpace(string(text)))
-	if s == string(ChannelTelegramDefault) {
-		*c = ChannelTelegramDefault
-		return nil
-	}
-	return InvalidInput(fmt.Sprintf("unknown channel binding '%s'", s))
-}
-
 // AgentCapability is a scoped capability granted to an agent's session token.
 type AgentCapability string
 
@@ -503,7 +487,6 @@ type AgentMeta struct {
 	Delivery       DeliveryPolicy    `yaml:"delivery" json:"delivery"`
 	Permissions    PermissionMode    `yaml:"permissions" json:"permissions"`
 	HandoffDefault *HandoffMode      `yaml:"handoff_default,omitempty" json:"handoff_default"`
-	Channel        *ChannelBinding   `yaml:"channel,omitempty" json:"channel"`
 	Capabilities   []AgentCapability `yaml:"capabilities" json:"capabilities"`
 	Overlap        OverlapPolicy     `yaml:"overlap" json:"overlap"`
 	Notify         NotifyPolicy      `yaml:"notify" json:"notify"`
@@ -532,9 +515,6 @@ func DefaultAgentMeta() AgentMeta {
 }
 
 func (m AgentMeta) Kind() AgentKind {
-	if m.Channel != nil && *m.Channel == ChannelTelegramDefault {
-		return AgentKindOps
-	}
 	for _, cap := range m.Capabilities {
 		if cap == CapDispatchAgents {
 			return AgentKindOps
@@ -909,15 +889,13 @@ func BuildTemplateAgent(name AgentID, tpl AgentTemplate, harness HarnessKind, re
 			"- Manage recurring home routines with `fleet routine ...`."
 	case TemplateOps:
 		if meta.Description == "" {
-			meta.Description = "Fleet operations coordinator (dashboard & Telegram)"
+			meta.Description = "Fleet operations coordinator"
 		}
 		meta.Workspace = WorkspaceReadonly
 		meta.Delivery = DeliveryReport
 		meta.Overlap = OverlapQueue
-		ch := ChannelTelegramDefault
-		meta.Channel = &ch
 		meta.Capabilities = []AgentCapability{CapDispatchAgents, CapManageSchedules, CapWriteSharedMemory}
-		instructions = "Coordinate Fleet across workspaces. Check fleet work --json alongside session and delivery status. Distinguish daemon health, missing coverage and unfinished work.\n\n" +
+		instructions = "Coordinate Fleet across workspaces. Check fleet work --json alongside session status. Distinguish daemon health, missing coverage and unfinished work.\n\n" +
 			"Dispatch repository work with fleet send <agent> '<brief>' --mode ask|design|send. Use ask for read-only investigation, design for alignment before implementation and send for requested changes. A dispatch is pending until you verify the result.\n\n" +
 			"Keep durable cross-fleet preferences in fleet memory append '<note>' --long-term."
 	default:

@@ -72,7 +72,7 @@ public struct Template: Identifiable, Equatable, Sendable {
     public static let agents = [
         Template(id: "workspace", name: "Project", help: "Works in one repository."),
         Template(id: "home", name: "Home", help: "Notes, research and tasks across projects."),
-        Template(id: "ops", name: "Ops", help: "Runs the other agents, and talks to you on Telegram."),
+        Template(id: "ops", name: "Ops", help: "Runs the other agents."),
     ]
 }
 
@@ -125,12 +125,7 @@ public struct Update: Decodable, Identifiable, Equatable, Sendable {
     public var sessionId, agentId: String?
     public var body: String
     public var createdAt: Date
-    var source: String
-    var deliveryStatus: String
-    var deliveryError: String?
-
-    /// Why it never reached you anywhere else.
-    public var undelivered: String? { deliveryStatus == "failed" ? cleanLine(deliveryError ?? "") : nil }
+    public var source: String
 }
 
 extension Store {
@@ -166,12 +161,10 @@ public struct DailySummary: Decodable, Equatable, Sendable {
     public var seenAt: Date?
     /// Ops keeps it current through the day, so there can be more to read after you have.
     public var isUnread: Bool { seenAt.map { $0 < updatedAt } ?? true }
-    /// When Fleet sent it, because you hadn't.
-    public var deliveredAt: Date?
 }
 
 extension Store {
-    /// Tells Fleet you've read it, so it needn't send it. Offline, that waits for the next load.
+    /// Tells Fleet you've read it, so it needn't remind you. Offline, that waits for the next load.
     public func read(_ summary: DailySummary) async {
         readVersion = summary.updatedAt
         await confirmRead()
@@ -179,6 +172,10 @@ extension Store {
 
     func confirmRead() async {
         guard offline == nil, let summary, summary.updatedAt == readVersion, summary.isUnread else { return }
+        // Forgotten first, or a Fleet that refuses would be asked again after every load, without end.
+        let version = readVersion
+        readVersion = nil
         _ = await perform("summary", "/api/summary/\(escape(summary.day))/seen")
+        if offline != nil, readVersion == nil { readVersion = version }
     }
 }

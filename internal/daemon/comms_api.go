@@ -28,15 +28,12 @@ func (d *Daemon) Ask(ctx context.Context, caller fleet.Caller, body string, opti
 	}
 
 	questionID := fleet.NewQuestionID()
-	initStatus, nextAt := d.initialOutboxState(time.Now().UTC())
 	rec, err := d.db.CreateQuestion(ctx, store.NewQuestion{
-		ID:             questionID,
-		SessionID:      sessionID,
-		AgentID:        agentID,
-		Body:           trimmed,
-		Options:        options,
-		DeliveryStatus: initStatus,
-		NextDeliveryAt: nextAt,
+		ID:        questionID,
+		SessionID: sessionID,
+		AgentID:   agentID,
+		Body:      trimmed,
+		Options:   options,
 	})
 	if err != nil {
 		return fleet.AskOutcome{}, err
@@ -44,7 +41,7 @@ func (d *Daemon) Ask(ctx context.Context, caller fleet.Caller, body string, opti
 
 	waitCh := d.reg.registerInlineWaiter(questionID)
 	d.emit(fleet.DomainEvent{Type: fleet.DomainQuestionCreated, Question: &rec})
-	d.deliverQuestionOutbound(ctx, rec)
+	d.alert(ctx, "fleet question", agentID, trimmed)
 
 	if ans, ok := waitForInlineAnswer(ctx, waitCh, d.effectiveAskWaitSecs(waitSecsOverride)); ok {
 		return fleet.AskAnswered(questionID, ans), nil
@@ -535,22 +532,6 @@ func (d *Daemon) GetQuestion(ctx context.Context, caller fleet.Caller, id fleet.
 		}
 	}
 	return &q, nil
-}
-
-func (d *Daemon) FindQuestionByExternalID(ctx context.Context, caller fleet.Caller, externalID string) (*fleet.QuestionRecord, error) {
-	if err := caller.RequireOperator(); err != nil {
-		return nil, err
-	}
-	q, found, err := d.db.FindQuestionByExternalID(ctx, externalID)
-	if err != nil || !found {
-		return nil, err
-	}
-	return &q, nil
-}
-
-func shouldForceMacOSFallback(source fleet.NotificationSource, deliveryStatus fleet.DeliveryStatus) bool {
-	return deliveryStatus == fleet.DeliveryFailed &&
-		(source == fleet.NotifySourceDaemon || source == fleet.NotifySourceWatchdog || source == fleet.NotifySourceSummary)
 }
 
 func formatAnswerResumePrompt(question, answer string) string {

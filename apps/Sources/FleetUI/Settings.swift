@@ -372,20 +372,18 @@ struct AgentSettings: View {
                 let all = draft["capabilities"].list
                 set.check(name, on: all.contains(id), tint: id == "dispatch_agents" ? Theme.ops : Theme.text) { on in store.definitions[set.file]?["capabilities"] = .array((on ? all + [id] : all.filter { $0 != id }).map(JSON.string)) }
             }
-            let linked = draft["channel"].text != nil
-            set.check("Answer you on Telegram", on: linked, tint: Theme.ops) { on in store.definitions[set.file]?["channel"] = on ? .string("telegram_default") : .null }
         }
         .padding(.vertical, 6)
     }
 
-    private static let rare = ["overlap", "guardrails.ask_park_grace_secs", "pre_check", "post_check", "secrets", "extra_args", "capabilities", "channel"]
+    private static let rare = ["overlap", "guardrails.ask_park_grace_secs", "pre_check", "post_check", "secrets", "extra_args", "capabilities"]
 
     private func summary(_ draft: Draft) -> [String] {
         let env = draft.environment.count
         let checks = [draft["pre_check"], draft["post_check"]].count { $0.text != nil }
         return [checks > 0 ? counted(checks, "check", "checks") : nil, draft["secrets"].list.isEmpty ? nil : counted(draft["secrets"].list.count, "secret", "secrets"),
                 env > 0 ? counted(env, "variable", "variables") : nil, draft["extra_args"].list.isEmpty ? nil : "extra arguments",
-                draft["capabilities"].list.isEmpty ? nil : "extra access", draft["channel"].text == nil ? nil : "Telegram"].compactMap { $0 }
+                draft["capabilities"].list.isEmpty ? nil : "extra access"].compactMap { $0 }
     }
 
     #if os(macOS)

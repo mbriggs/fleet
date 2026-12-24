@@ -295,7 +295,7 @@ func TestInstallHelpersPlistPurgeSeedAndSkills(t *testing.T) {
 	}
 }
 
-func TestDaemonConfigTokensDashboardURLAndTelegramSetup(t *testing.T) {
+func TestDaemonConfigTokensAndDashboardURL(t *testing.T) {
 	t.Parallel()
 	paths := fleet.PathsFromRoot(t.TempDir(), 7432)
 	resolved, _, err := loadDaemonConfig(paths)
@@ -325,34 +325,18 @@ func TestDaemonConfigTokensDashboardURLAndTelegramSetup(t *testing.T) {
 	if _, err := buildAuthenticatedDashboardURL(context.Background(), client, resolved); err == nil {
 		t.Fatal("expected error refusing plaintext auth URL for non-loopback host")
 	}
-
-	_ = store.SaveConfig(resolved.ConfigFile, fleet.DefaultConfig())
-	if err := telegramSetup(resolved, "123:tok", 0); err == nil {
-		t.Fatal("expected error for user_id=0")
-	}
-	if err := telegramSetup(resolved, "123:tok", 98765); err != nil {
-		t.Fatalf("telegramSetup: %v", err)
-	}
-	cfg, err := store.LoadConfig(resolved.ConfigFile)
-	if err != nil || !cfg.Telegram.Enabled || cfg.Telegram.AllowedUserID == nil || *cfg.Telegram.AllowedUserID != 98765 {
-		t.Fatalf("unexpected saved telegram config: %+v err=%v", cfg.Telegram, err)
-	}
-	secrets, err := store.LoadSecrets(resolved.SecretsFile)
-	if err != nil || secrets.Values[cfg.Telegram.TokenSecret] != "123:tok" {
-		t.Fatalf("unexpected saved telegram secret: err=%v", err)
-	}
 }
 
 func TestTransportsDoNotImportStore(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command("go", "list", "-f", `{{range .Imports}}{{.}}{{"\n"}}{{end}}`, "github.com/mbriggs/fleet/internal/web", "github.com/mbriggs/fleet/internal/telegram")
+	cmd := exec.Command("go", "list", "-f", `{{range .Imports}}{{.}}{{"\n"}}{{end}}`, "github.com/mbriggs/fleet/internal/web")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go list failed: %v\n%s", err, string(out))
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		if strings.TrimSpace(line) == "github.com/mbriggs/fleet/internal/store" {
-			t.Fatalf("architectural violation: internal/web or internal/telegram directly imports internal/store")
+			t.Fatalf("architectural violation: internal/web directly imports internal/store")
 		}
 	}
 }
