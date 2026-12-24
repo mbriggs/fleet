@@ -158,7 +158,7 @@ func startLabel(_ from: Date, isPast: Bool, loadedFrom: Date?) -> String {
 /// How much time the timeline shows.
 struct SpanPicker: View {
     var timeline: Timeline
-    var height = 21.0
+    var height = 22.0
 
     /// The keys that lead to it from the span on screen, which move one at a time.
     private func step(to span: Span) -> String {
@@ -167,27 +167,17 @@ struct SpanPicker: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Span.allCases) { span in
-                let on = timeline.span == span
-                Button { timeline.span = span } label: {
-                    Text(span.label).font(.fleet(12, 560)).foregroundStyle(on ? Theme.ground : Theme.muted)
-                        .frame(width: height < 30 ? 40 : 48, height: height).background(on ? Theme.text : .clear).contentShape(.rect)
-                }
-                .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
-                .accessibilityLabel("Show \(Int(span.rawValue)) \(span == .hour ? "hour" : "hours")")
-                .help("Show \(Int(span.rawValue)) \(span == .hour ? "hour" : "hours")" + step(to: span))
-            }
+        Segments(options: Span.allCases, picked: timeline.span, height: height) { timeline.span = $0 } label: { span, _ in
+            let name = "Show \(Int(span.rawValue)) \(span == .hour ? "hour" : "hours")"
+            Text(span.label).font(.fleet(12, 560)).frame(width: height < 30 ? 42 : 48).accessibilityLabel(name).help(name + step(to: span))
         }
-        .clipShape(.rect(cornerRadius: 4))
-        .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.rule) }
     }
 }
 
 extension View {
     /// The strip the timeline's controls and times sit on, set apart from the tracks below it.
     func timelineBand() -> some View {
-        frame(height: 28).padding(.vertical, 4).overlay(alignment: .bottom) { Theme.rule.frame(height: 1) }
+        frame(height: 28).padding(.vertical, 4)
     }
 }
 
@@ -397,6 +387,8 @@ private struct Marks {
                 parts = [0...frame.minX, frame.maxX...max(axis.width, frame.maxX)]
             }
         }
+        // A track with nothing on it stays empty.
+        if boxes.isEmpty, quiet.isEmpty, failures.isEmpty, track.questions.isEmpty { return }
         for part in parts { line.addRect(CGRect(x: part.lowerBound, y: mid - 0.5, width: part.upperBound - part.lowerBound, height: 1)) }
         for clip in failures {
             failed.addRect(Marks.failure(clip.to, clip.band, axis, mid: mid, scale: scale))

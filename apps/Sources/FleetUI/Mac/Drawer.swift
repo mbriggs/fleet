@@ -15,9 +15,9 @@ struct Drawer: View {
             HStack(spacing: 4) {
                 Spacer()
                 PaneButton(symbol: "square.and.pencil", label: "New thread (\(Shortcut.newThread.keys))", ink: Theme.text) { state.overlay = .newThread }
-                PaneButton(symbol: "sidebar.left", label: "Hide threads (\(Shortcut.drawer.keys))", ink: Theme.muted) { state.showsList = false }
+                PaneButton(symbol: "sidebar.left", label: "Hide sidebar (\(Shortcut.drawer.keys))", ink: Theme.muted) { state.showsList = false }
             }
-            .padding(.trailing, 8).frame(height: 36).padding(.bottom, 8)
+            .padding(.trailing, 8).frame(height: 52)
             Button { state.overlay = .search } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").font(.system(size: 11))
@@ -52,9 +52,7 @@ struct Drawer: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .frame(width: Self.width)
-        // A tint on the window's glass. Its own would be a second blur as tall as the window.
-        .background(Theme.veil).clipShape(.rect(cornerRadius: Pane.corner))
-        .overlay { RoundedRectangle(cornerRadius: Pane.corner).strokeBorder(Theme.text.opacity(0.08)) }
+        .overlay(alignment: .trailing) { Theme.text.opacity(0.1).frame(width: 1).ignoresSafeArea() }
     }
 
     private func quiet(_ text: String) -> some View { Text(text).font(.fleet(13)).foregroundStyle(Theme.muted).padding(.horizontal, 10) }
@@ -82,7 +80,7 @@ struct Drawer: View {
     @ViewBuilder private var closed: some View {
         Button { state.showsClosed.toggle() } label: {
             HStack(spacing: 6) {
-                Text("Closed threads").font(.fleet(13, 640))
+                Text("Closed threads").font(.fleet(12, 600))
                 Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).rotationEffect(.degrees(state.showsClosed ? 90 : 0)).accessibilityHidden(true)
             }
             .foregroundStyle(state.showsClosed ? Theme.text : Theme.muted).padding(.horizontal, 10).padding(.vertical, 5).contentShape(.rect)
@@ -103,12 +101,12 @@ struct Drawer: View {
 
     private func alert(_ alert: Trouble) -> some View {
         Button { state.open(alert) } label: {
-            HStack(alignment: .top, spacing: 8) {
-                Rectangle().stroke(Theme.failed, lineWidth: 1.5).frame(width: 9, height: 9).frame(width: 16, height: 16).accessibilityHidden(true)
+            HStack(alignment: .top, spacing: 9) {
+                Glyph(alert.agent, size: 16, color: Theme.agent(alert.agent, isOps: isOps(alert.agent))).padding(.top, 1).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: alert.title).font(.fleet(13.5, 500)).foregroundStyle(Theme.text).lineLimit(2)
                     HStack(spacing: 8) {
-                        HStack(spacing: 5) { Glyph(alert.agent, size: 11, color: Theme.agent(alert.agent, isOps: isOps(alert.agent))); Text(verbatim: alert.agent).lineLimit(1) }
+                        HStack(spacing: 6) { Rectangle().stroke(Theme.failed, lineWidth: 1.5).frame(width: 8, height: 8).accessibilityHidden(true); Text(verbatim: alert.agent).lineLimit(1) }
                         Spacer(minLength: 0)
                         if let at = alert.at { Text(age(at, now: now)).fixedSize() }
                     }
@@ -123,12 +121,12 @@ struct Drawer: View {
     }
 
     private func heading(_ title: String) -> some View {
-        Text(title).font(.fleet(13, 640)).foregroundStyle(Theme.text).padding(.horizontal, 10).padding(.bottom, 5)
+        Text(title).font(.fleet(12, 600)).foregroundStyle(Theme.muted).padding(.horizontal, 10).padding(.bottom, 4)
             .accessibilityAddTraits(.isHeader)
     }
 
     private func row(_ item: Item) -> some View {
-        Button { state.show(item) } label: { ItemRow(item: item, now: now, selected: state.selected == item.id && state.page != .summary && state.page != .spend && state.page != .ops, isOps: isOps(item.agent)) }
+        Button { state.show(item) } label: { ItemRow(item: item, now: now, selected: state.selected == item.id && !state.page.isFleetwide, isOps: isOps(item.agent)) }
             // A row that moves between sections would otherwise keep showing what it said in the first.
             .buttonStyle(.plain).id((item.needsYou ? "needs:" : "rest:") + item.id)
             .background(hovered == item.id ? Theme.text.opacity(0.04) : .clear)

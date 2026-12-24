@@ -38,11 +38,10 @@ struct OpsView: View {
             if filter.thread != nil { header } else {
                 VStack(alignment: .leading, spacing: 20) {
                     hero
-                if showsStrip, let ops { OpsStrip(store: store, state: state, ops: ops, entries: latest, isPartial: latest.count == Store.opsLimit, now: now, picked: $picked) { reveal($0) } }
+                    if showsStrip, let ops { OpsStrip(store: store, state: state, ops: ops, entries: latest, isPartial: latest.count == Store.opsLimit, now: now, picked: $picked) { reveal($0) } }
                 }
                 .padding(.bottom, showsStrip ? 10 : 22)
-                // It's deep green by day too, so what's on it takes the colors of the night.
-                .environment(\.colorScheme, .dark).crowned(Theme.hero).zIndex(1)
+                .background { Escape(isOn: state.page == .ops && state.overlay == nil && state.confirming == nil && state.correcting == nil) { state.back() } }.zIndex(1)
                 waiting
             }
             HStack(alignment: .top, spacing: Measure.gutter) {
@@ -170,20 +169,17 @@ struct OpsView: View {
     /// The state of things in a sentence, made like the tops of the summary and spend.
     private var hero: some View {
         Hero(spacing: 6, hasActions: ops != nil) {
-            Button { if let ops { state.openDefinition(of: ops.name) } } label: { Glyph(ops?.name ?? "ops", size: Measure.crest, color: Theme.barOps).contentShape(.rect) }
+            Button { if let ops { state.openDefinition(of: ops.name) } } label: { Glyph(ops?.name ?? "ops", size: Measure.crest, color: Theme.ops).contentShape(.rect) }
                 .buttonStyle(.plain).disabled(ops == nil).help("Open \(ops?.name ?? "Ops")").accessibilityLabel("Open Ops").padding(.top, 5)
         } words: {
             Group {
-                Text(headline).font(.fleet(Measure.headline, 700, width: 88)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                Text(verbatim: checks).font(.fleet(14)).foregroundStyle(Theme.heroMuted)
+                Text(headline).font(.fleet(Measure.headline, 660, width: 94)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                Text(verbatim: checks).font(.fleet(14)).foregroundStyle(Theme.muted)
             }
         } corner: {
-            Group {
-                if let ops { Button("Settings") { state.openDefinition(of: ops.name) }.buttonStyle(FleetButton(look: .outline, ink: Theme.paper)).help("How Ops runs, its limits and its routines") }
-                CloseButton(name: "Ops", escapes: state.confirming == nil && state.correcting == nil, ink: Theme.paper) { state.back() }
-            }
+            if let ops { Button("Settings") { state.openDefinition(of: ops.name) }.buttonStyle(FleetButton(look: .outline)).help("How Ops runs, its limits and its routines") }
         }
-        .foregroundStyle(Theme.paper).padding(.leading, Measure.edge).padding(.trailing, 20).padding(.top, 22)
+        .padding(.leading, Measure.edge).padding(.trailing, 20).padding(.top, 22)
     }
 
     private var headline: String {

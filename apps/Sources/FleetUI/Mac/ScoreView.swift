@@ -128,14 +128,13 @@ struct ScoreView: View {
         HStack(spacing: 0) {
             Button { state.open(routine: routine, of: agent) } label: {
                 Text(verbatim: cleanLine(routine)).font(.fleet(12)).foregroundStyle(Theme.muted).lineLimit(1)
-                    .padding(.leading, 59).padding(.trailing, 10).frame(width: gutter, height: ScoreRow.short, alignment: .leading).contentShape(.rect)
+                    .padding(.leading, 61).padding(.trailing, 10).frame(width: gutter, height: ScoreRow.short, alignment: .leading).contentShape(.rect)
             }
             .buttonStyle(.plain).accessibilityHint("Opens this routine")
             TrackView(track: tracks.track(ScoreRow(agent: agent, routine: routine), store.snapshot, now), from: from, to: to, scale: TrackView.routine, isOps: isOps(agent))
                 .equatable().accessibilityHidden(true)
         }
-        .padding(.trailing, margin).frame(height: ScoreRow.short).background(isOps(agent) ? Theme.ops.opacity(0.1) : .clear)
-        .overlay(alignment: .bottom) { Theme.rule.opacity(0.35).frame(height: 1) }
+        .padding(.trailing, margin).frame(height: ScoreRow.short)
     }
 
     private func lane(_ agent: String, _ from: Date, _ to: Date) -> some View {
@@ -145,14 +144,14 @@ struct ScoreView: View {
         return HStack(spacing: 0) {
             Button { state.openDefinition(of: agent) } label: {
                 HStack(spacing: 11) {
-                    Glyph(agent, size: 28, color: Theme.agent(agent, isOps: ops))
+                    Glyph(agent, size: 22, color: Theme.agent(agent, isOps: ops))
                     VStack(alignment: .leading, spacing: 0) {
                         Text(agent).font(.fleet(13.5, 640)).foregroundStyle(Theme.text)
                         LaneStatus(store: store, glance: glance, tracks: tracks, agent: agent, now: now)
                     }
                     .lineLimit(1)
                 }
-                .padding(.leading, 20).frame(width: gutter, height: ScoreRow.tall, alignment: .leading).contentShape(.rect)
+                .padding(.leading, Measure.edge).frame(width: gutter, height: ScoreRow.tall, alignment: .leading).contentShape(.rect)
             }
             .buttonStyle(.plain).help("Open \(agent)" + (selected ? " (\(Shortcut.definition.keys))" : ""))
             .accessibilityElement(children: .combine)
@@ -167,9 +166,7 @@ struct ScoreView: View {
         }
         .padding(.trailing, margin)
         .frame(height: ScoreRow.tall)
-        .background(ops ? Theme.ops.opacity(selected ? 0.26 : 0.1) : selected ? Theme.selected : .clear)
-        .overlay(alignment: .top) { if ops { Theme.rule.frame(height: 1) } }
-        .overlay(alignment: .bottom) { Theme.rule.opacity(0.6).frame(height: 1) }
+        .background { RoundedRectangle(cornerRadius: 6).fill(selected ? Theme.text.opacity(0.06) : .clear).padding(.horizontal, 10) }
     }
 }
 
@@ -195,7 +192,7 @@ private struct ScoreHeader: View {
                     .accessibilityLabel("Routine tracks").accessibilityAddTraits(state.showsRoutineTracks ? .isSelected : [])
                 }
             }
-            .padding(.leading, 20).frame(width: gutter, alignment: .leading)
+            .padding(.leading, Measure.edge).frame(width: gutter, alignment: .leading)
             GeometryReader { area in
                 let axis = Axis(from: from, to: to, width: area.size.width)
                 let pointer = (glance.moment.map(axis.x) ?? glance.pointer.map { Double($0.x) }).map { min(max($0, 0), axis.width) }
@@ -281,7 +278,7 @@ private struct Unseen: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .lineLimit(1).padding(.leading, 20).padding(.trailing, margin).frame(height: Unseen.thick).background(Theme.raised).contentShape(.rect)
+                .lineLimit(1).padding(.leading, 20).padding(.trailing, margin).frame(height: Unseen.thick).background(Theme.side).contentShape(.rect)
                 .overlay(alignment: up ? .bottom : .top) { Theme.rule.frame(height: 1) }
             }
             .buttonStyle(.plain).accessibilityHint(up ? "Scrolls up to it" : "Scrolls down to it")

@@ -127,7 +127,7 @@ final class Keyboard {
         if shortcut == .save { return online && state.canSave() }
         guard state.overlay == nil else { return false }
         // These act on an agent or run that the Ops page doesn't show.
-        if [.ops, .summary, .spend].contains(state.page), [.hold, .nextAgent, .previousAgent, .earlierRun, .laterRun].contains(shortcut) { return false }
+        if state.page.isFleetwide, [.hold, .nextAgent, .previousAgent, .earlierRun, .laterRun].contains(shortcut) { return false }
         let run = state.current(), agent = state.agent
         return switch shortcut {
         case .oldest: !store.snapshot.questions.isEmpty
@@ -157,8 +157,8 @@ final class Keyboard {
         case .steps: state.openRun != nil
         case .edit: online && state.editable() != nil
         case .find, .memory: store.loaded
-        case .ops: state.page == .ops || (store.loaded && online)
-        case .summary, .spend: store.loaded
+        case .ops: store.loaded && online
+        case .threads, .summary, .spend: store.loaded
         case .faults: online && state.hasFaults()
         case .threadOps: state.page == .ops ? state.opsThread != nil : online && state.page == .work && state.openRun == nil && thread != nil && (thread?.review != nil || store.snapshot.agents.contains(where: \.isOps))
         case .definition: state.lane != nil
@@ -209,9 +209,10 @@ final class Keyboard {
         case .hold: if let agent = state.agent { Task { await store.hold(!agent.isHeld, of: agent.name) } }
         case .log: if let run = state.current() { state.overlay = .log(run) }
         case .newAgent: state.overlay = .newAgent
-        case .ops: state.toggleOps()
-        case .summary: state.toggle(.summary)
-        case .spend: state.toggle(.spend)
+        case .threads: state.choose(.work)
+        case .ops: state.choose(.ops)
+        case .summary: state.choose(.summary)
+        case .spend: state.choose(.spend)
         case .faults: state.overlay = .faults
         case .threadOps: state.toggleOps(thread: state.page == .ops ? state.opsThread : thread?.id)
         case .correct: if let thread { state.overlay = .correct(thread) }
@@ -285,7 +286,7 @@ struct FleetCommands: Commands {
             Button("Redo") { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }.keyboardShortcut("z", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .sidebar) {
-            MenuItems(keyboard, [[.definition, .memory, .ops, .summary, .spend, .faults], [.drawer, .closed, .onlyAgent], [.timeline, .tracks, .wider, .narrower], [.taller, .shorter, .fit], [.earlier, .later, .latest], [.refresh], []])
+            MenuItems(keyboard, [[.threads, .summary, .spend, .ops], [.definition, .memory, .faults], [.drawer, .closed, .onlyAgent], [.timeline, .tracks, .wider, .narrower], [.taller, .shorter, .fit], [.earlier, .later, .latest], [.refresh], []])
         }
         CommandMenu("Go") { MenuItems(keyboard, [[.goBack, .goForward], [.search, .find], [.oldest, .alert, .nextItem, .previousItem], [.nextAgent, .previousAgent], [.earlierRun, .laterRun]]) }
         CommandMenu("Thread") { MenuItems(keyboard, [[.reply, .ownAnswer], [.verify, .dismiss], [.pullRequest], [.correct, .threadOps]]) }
@@ -327,9 +328,6 @@ private struct MenuItems: View {
         case .stop: "Stop Run…"
         case .newRoutine: "New Routine…"
         case .runLater: "Run Once Later…"
-        case .ops: state.page == .ops && state.opsThread == nil ? "Close Ops" : "Ops"
-        case .spend: state.page == .spend ? "Close Spend" : "Spend"
-        case .summary: state.page == .summary ? "Close Daily Summary" : "Daily Summary"
         case .threadOps: state.page == .ops && state.opsThread != nil ? "Close Ops on This Thread" : "What Ops Did on This Thread"
         case .correct: "Correct Ops…"
         case .alert: "First Alert"
@@ -350,7 +348,7 @@ private struct MenuItems: View {
         case .definition: state.page == .definition ? "Close Agent" : "Open Agent"
         case .memory: state.page == .memory ? "Close Notes" : "Show Notes"
         case .hold: keyboard.state.agent?.isHeld == true ? "Resume Schedules" : "Pause Schedules"
-        case .drawer: state.showsList ? "Hide Threads" : "Show Threads"
+        case .drawer: state.showsList ? "Hide Sidebar" : "Show Sidebar"
         case .timeline: state.showsTimeline ? "Hide Timeline" : "Show Timeline"
         default: shortcut.rawValue.capitalized
         }

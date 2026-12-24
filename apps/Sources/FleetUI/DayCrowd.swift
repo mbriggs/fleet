@@ -81,15 +81,19 @@ struct DayCrowd: View {
                     ZStack(alignment: .topLeading) {
                         ForEach(crowd.cells.filter { $0.column == hour }) { cell in
                             let box = flip(cell.box, height)
+                            let waits = cell.run.isParked || asking.contains(cell.run.id)
+                            // Yellow alone would be lost on a white page. Two of them must still read as two.
+                            let edge = crowd.side < 14 ? 1.0 : 1.5
+                            if waits { Theme.yellow.frame(width: box.width + 2 * edge, height: box.height + 2 * edge).offset(x: box.minX - edge, y: box.minY - edge) }
                             Glyph(cell.run.agentId, size: crowd.side, color: color(cell.run, isOps.contains(cell.run.agentId), asking)).offset(x: box.minX, y: box.minY)
                         }
-                        if let more = crowd.more[hour] { Text("+\(more)").font(.time(11)).foregroundStyle(Theme.paper).fixedSize().offset(x: Double(hour) * width / Double(Self.hours)) }
+                        if let more = crowd.more[hour] { Text("+\(more)").font(.time(11)).foregroundStyle(Theme.text).fixedSize().offset(x: Double(hour) * width / Double(Self.hours)) }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .offset(y: landed || still ? 0 : -26).opacity(landed || still ? 1 : 0)
                     .animation(landed && !still ? .spring(duration: 0.42, bounce: 0.28).delay(Double(hour) * 0.02) : nil, value: landed)
                 }
-                if let found { Rectangle().strokeBorder(Theme.paper, lineWidth: 1.5).frame(width: crowd.side + 8, height: crowd.side + 8).offset(x: found.box.minX - 4, y: height - found.box.maxY - 4) }
+                if let found { Rectangle().strokeBorder(Theme.text, lineWidth: 1.5).frame(width: crowd.side + 8, height: crowd.side + 8).offset(x: found.box.minX - 4, y: height - found.box.maxY - 4) }
                 Color.clear.contentShape(.rect)
                     .onContinuousHover { if case .active(let at) = $0 { pointer = at } else { pointer = nil } }
                     .onTapGesture { at in if let hit = crowd.cells.first(where: { flip($0.box, height).insetBy(dx: -2, dy: -2).contains(at) }) { state.open(hit.run) } else {
@@ -102,11 +106,11 @@ struct DayCrowd: View {
             }
             .frame(height: height)
             VStack(alignment: .leading, spacing: 5) {
-                Theme.heroRule.frame(height: 1)
+                Theme.rule.frame(height: 1)
                 hours(from)
             }
             Group { if let found { Text(verbatim: words(found.run, asking)).lineLimit(1) } else { count(Array(runs), asking, isOps) } }
-                .font(.fleet(13.5, 520)).monospacedDigit().foregroundStyle(Theme.paper).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 9)
+                .font(.fleet(13.5, 520)).monospacedDigit().foregroundStyle(Theme.text).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 9)
         }
         .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
         // Once they're spread out, so they only fall and never slide.
@@ -117,7 +121,7 @@ struct DayCrowd: View {
     private func flip(_ box: CGRect, _ height: Double) -> CGRect { CGRect(x: box.minX, y: height - box.maxY, width: box.width, height: box.height) }
 
     private func color(_ run: Session, _ isOps: Bool, _ asking: Set<String>) -> Color {
-        run.isParked || asking.contains(run.id) ? Theme.yellow : run.failed ? Theme.heroFailed : run.isExecuting ? Theme.heroWorking : isOps ? Theme.barOps.opacity(0.72) : Theme.paper.opacity(0.62)
+        run.isParked || asking.contains(run.id) ? Theme.ink : run.failed ? Theme.failed : run.isExecuting ? Theme.working : isOps ? Theme.ops : Theme.done
     }
 
     private func hours(_ from: Date) -> some View {
@@ -127,11 +131,11 @@ struct DayCrowd: View {
                 let at = from + Double(index) * 3600, hour = Calendar.current.component(.hour, from: at)
                 // The last label is now, so it needs the room before it.
                 if hour % every == 0, index < Self.hours - 2 {
-                    Text(hour == 0 ? at.formatted(.dateTime.weekday(width > 640 ? .wide : .abbreviated)) : clock(at)).font(hour == 0 ? .fleet(12, 640) : .time(11)).foregroundStyle(hour == 0 ? Theme.paper : Theme.heroMuted)
+                    Text(hour == 0 ? at.formatted(.dateTime.weekday(width > 640 ? .wide : .abbreviated)) : clock(at)).font(hour == 0 ? .fleet(12, 640) : .time(11)).foregroundStyle(hour == 0 ? Theme.text : Theme.muted)
                         .fixedSize().offset(x: Double(index) * width / Double(Self.hours))
                 }
             }
-            Text("Now").font(.fleet(12, 640)).foregroundStyle(Theme.heroNow).fixedSize().frame(maxWidth: .infinity, alignment: .trailing)
+            Text("Now").font(.fleet(12, 640)).foregroundStyle(Theme.nowText).fixedSize().frame(maxWidth: .infinity, alignment: .trailing)
         }
         .frame(maxWidth: .infinity, alignment: .leading).frame(height: 16)
     }
@@ -148,13 +152,13 @@ struct DayCrowd: View {
         let skips = store.snapshot.skips.values.reduce(0) { $0 + $1.count { $0.start >= now - 24 * 3600 } }
         let done = others.filter { !$0.failed && !$0.isExecuting }, byOps = done.count { ops.contains($0.agentId) }
         return Wrap(spacing: 16) {
-            Text("\(done.count - byOps) finished")
-            if byOps > 0 { Text("\(byOps) by Ops").foregroundStyle(Theme.barOps) }
-            if failed > 0 { Text("\(failed) failed").foregroundStyle(Theme.heroFailed) }
-            if waiting > 0 { Text("\(waiting) waiting for you").foregroundStyle(Theme.yellow) }
-            if working > 0 { Text("\(working) working").foregroundStyle(Theme.heroWorking) }
-            if skips > 0 { Text("\(counted(skips, "check", "checks")) found nothing to do").foregroundStyle(Theme.heroMuted) }
-            if let from = store.loadedFrom, from > now - 24 * 3600 { Text("Runs before \(clock(from)) aren’t loaded").foregroundStyle(Theme.heroMuted) }
+            Text("\(done.count - byOps) finished").foregroundStyle(Theme.done)
+            if byOps > 0 { Text("\(byOps) by Ops").foregroundStyle(Theme.ops) }
+            if failed > 0 { Text("\(failed) failed").foregroundStyle(Theme.failed) }
+            if waiting > 0 { HStack(spacing: 6) { WaitingMark(); Text("\(waiting) waiting for you") } }
+            if working > 0 { Text("\(working) working").foregroundStyle(Theme.working) }
+            if skips > 0 { Text("\(counted(skips, "check", "checks")) found nothing to do").foregroundStyle(Theme.muted) }
+            if let from = store.loadedFrom, from > now - 24 * 3600 { Text("Runs before \(clock(from)) aren’t loaded").foregroundStyle(Theme.muted) }
         }
     }
 }

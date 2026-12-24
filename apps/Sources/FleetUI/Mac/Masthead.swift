@@ -3,8 +3,8 @@ import FleetKit
 import SwiftUI
 
 extension View {
-    /// Glass for a small group of controls over the page.
-    fileprivate func floating() -> some View { frame(height: 36).background(Theme.veil, in: .capsule).glassEffect(.regular, in: .capsule) }
+    /// Holds a small group of controls together.
+    fileprivate func grouped() -> some View { frame(height: 34).background(Theme.text.opacity(0.05), in: .capsule) }
 }
 
 struct Masthead: View {
@@ -12,60 +12,71 @@ struct Masthead: View {
     @Bindable var state: WindowState
     var now: Date
     var leading: Double
+    /// Too narrow for the words on the switch.
+    var isTight: Bool
 
     var body: some View {
         HStack(spacing: 8) {
             if !state.showsList {
-                PaneButton(symbol: "sidebar.left", label: "Show threads (\(Shortcut.drawer.keys))", ink: Theme.muted) { state.showsList = true }.padding(.horizontal, 4).floating()
+                PaneButton(symbol: "sidebar.left", label: "Show sidebar (\(Shortcut.drawer.keys))", ink: Theme.muted) { state.showsList = true }.padding(.horizontal, 4).grouped().padding(.trailing, 8)
             }
-            // These pages are about every agent, so naming the one you came from would mislead.
-            if state.page != .ops, state.page != .summary, state.page != .spend {
-                HStack(spacing: 10) {
-                    if let agent = state.lane { title(agent) }
-                    // Agents share some notes, so this stays without one.
-                    if store.loaded {
-                        PaneButton(symbol: "note.text", label: "Notes (\(Shortcut.memory.keys))", ink: state.page == .memory ? Theme.text : Theme.muted) { state.toggle(.memory) }
-                            .accessibilityAddTraits(state.page == .memory ? .isSelected : [])
-                    }
-                }
-                .padding(.leading, state.lane == nil ? 4 : 12).padding(.trailing, 6).floating()
-            }
+            // The other pages are about every agent, so naming the one you came from would mislead.
+            if !state.page.isFleetwide, let agent = state.lane { title(agent) }
             Spacer(minLength: 0)
             if !state.showsList, !store.snapshot.questions.isEmpty { badge }
-            // None of these is about the agent on the left, so they sit apart.
-            if store.loaded {
-                HStack(spacing: 6) {
-                    if store.summary != nil || store.snapshot.agents.contains(where: \.isOps) { SummaryButton(store: store, state: state) }
-                    let onSpend = state.page == .spend, ink = onSpend ? Theme.text : Theme.muted
-                    BarButton(title: "Spend", ink: ink) { state.toggle(.spend) } mark: { Image(systemName: "chart.bar").font(.system(size: 12, weight: .medium)).foregroundStyle(ink) }
-                        .tip(.spend, onSpend ? "Close spend" : "What runs cost").accessibilityAddTraits(onSpend ? .isSelected : [])
-                    if let ops = store.snapshot.agents.first(where: \.isOps)?.name {
-                        let on = state.page == .ops, now = LaneState(store.snapshot, agent: ops, now: now)
-                        BarButton(title: "Ops", ink: on ? Theme.text : Theme.ops) { state.toggleOps() } mark: {
-                            HStack(spacing: 7) {
-                                // It has no track of its own on the timeline, so this is where its trouble shows.
-                                if now.tone == .waiting || now.tone == .failed { ToneMark(tone: now.tone) }
-                                Glyph(ops, size: 16, color: Theme.ops)
-                            }
-                        }
-                        .tip(.ops, on ? "Close Ops" : now.tone == .waiting || now.tone == .failed ? "Ops: " + now.text : "What Ops decided and did").accessibilityAddTraits(on ? .isSelected : []).accessibilityValue(now.text)
-                    }
-                }
-                .padding(.horizontal, 8).floating()
+            if store.loaded { pages }
+            // They keep their places on pages without them, so the switch never moves.
+            HStack(spacing: 2) {
+                // Agents share some notes, so this stays without one.
+                PaneButton(symbol: "note.text", label: "Notes (\(Shortcut.memory.keys))", ink: state.page == .memory ? Theme.text : Theme.muted) { state.toggle(.memory) }
+                    .background(state.page == .memory ? Theme.text.opacity(0.1) : .clear, in: .capsule).accessibilityAddTraits(state.page == .memory ? .isSelected : []).disabled(!store.loaded)
+                PaneButton(symbol: "rectangle.topthird.inset.filled", label: (state.showsTimeline ? "Hide timeline" : "Show timeline") + " (\(Shortcut.timeline.keys))",
+                           ink: state.showsTimeline ? Theme.text : Theme.muted) { state.showsTimeline.toggle() }.disabled(!state.hasTimeline).opacity(state.hasTimeline ? 1 : 0.35)
             }
-            // Keeps its place on pages without a timeline, so the buttons beside it never move.
-            PaneButton(symbol: "rectangle.topthird.inset.filled", label: (state.showsTimeline ? "Hide timeline" : "Show timeline") + " (\(Shortcut.timeline.keys))",
-                       ink: state.showsTimeline ? Theme.text : Theme.muted) { state.showsTimeline.toggle() }.padding(.horizontal, 4).floating().shown(state.hasTimeline)
+            .padding(.horizontal, 5).grouped()
         }
         .padding(.leading, leading).padding(.trailing, 12).frame(height: 52)
+        .background { Theme.side.ignoresSafeArea() }
+        .overlay(alignment: .bottom) { if state.page != .work || !state.showsTimeline { Theme.rule.frame(height: 1) } }
     }
+
+    /// Where you are: at the threads, with the agents and notes behind them, or on a page about every agent.
+    private var pages: some View {
+        let ops = store.snapshot.agents.first(where: \.isOps)?.name
+        let options: [Page] = [.work] + (store.summary != nil || ops != nil || state.page == .summary ? [.summary] : []) + [.spend] + (ops != nil || state.page == .ops ? [.ops] : [])
+        return Segments(options: options, picked: state.page.isFleetwide ? state.page : .work, height: 28, hasGround: false) { state.choose($0) } label: { page, on in
+            let isUnread = page == .summary && store.summary?.isUnread == true
+            // Ops has no track of its own on the timeline, so this is where its trouble shows.
+            let trouble = page == .ops ? ops.map { LaneState(store.snapshot, agent: $0, now: now) }.flatMap { $0.tone == .waiting || $0.tone == .failed ? $0 : nil } : nil
+            HStack(spacing: 7) {
+                if let trouble { ToneMark(tone: trouble.tone) }
+                Group {
+                    switch page {
+                    case .summary: Image(systemName: "sun.horizon")
+                    case .spend: Image(systemName: "chart.bar")
+                    case .ops: Glyph(ops ?? "ops", size: 15, color: Theme.ops)
+                    default: Image(systemName: "text.bubble")
+                    }
+                }
+                .font(.system(size: 12, weight: .medium))
+                .overlay(alignment: .topTrailing) { if isUnread { Circle().fill(Theme.ops).frame(width: 6, height: 6).offset(x: 4, y: -2) } }
+                if !isTight { Text(name(page)) }
+            }
+            .padding(.horizontal, 11).accessibilityElement(children: .ignore).accessibilityLabel(name(page)).accessibilityValue(isUnread ? "Something new" : trouble?.text ?? "")
+            .tip(shortcut(page), trouble.map { "Ops: " + $0.text } ?? about(page))
+        }
+        .padding(.horizontal, 4).grouped()
+    }
+
+    private func name(_ page: Page) -> String { page == .summary ? "Summary" : page == .spend ? "Spend" : page == .ops ? "Ops" : "Threads" }
+    private func shortcut(_ page: Page) -> Shortcut { page == .summary ? .summary : page == .spend ? .spend : page == .ops ? .ops : .threads }
+    private func about(_ page: Page) -> String { page == .summary ? "What happened in the last day" : page == .spend ? "What runs cost" : page == .ops ? "What Ops decided and did" : "The thread you were on" }
 
     private var badge: some View {
         Button { state.show(store.snapshot.items.first) } label: {
             Text(counted(store.snapshot.questions.count, "question", "questions")).font(.fleet(13, 640))
                 .foregroundStyle(Theme.ink).padding(.horizontal, 10).frame(height: 26)
-                // A plain background would stretch up behind the title bar.
-                .background(Theme.yellow, ignoresSafeAreaEdges: [])
+                .background(Theme.yellow, in: .capsule)
         }
         .buttonStyle(.plain).tip(.oldest, "Go to the oldest question").lineLimit(1).fixedSize()
     }
@@ -76,7 +87,7 @@ struct Masthead: View {
         return HStack(spacing: 0) {
             Button { state.toggle(.definition) } label: {
                 HStack(spacing: 10) {
-                    Glyph(agent, size: 21, color: Theme.agent(agent, isOps: state.agent?.isOps == true))
+                    Glyph(agent, size: 18, color: Theme.agent(agent, isOps: state.agent?.isOps == true))
                     Text(verbatim: agent).font(.fleet(15, 640)).foregroundStyle(Theme.text)
                     if !store.unsaved(of: agent).isEmpty { Circle().fill(Theme.now).frame(width: 7, height: 7).help("Unsaved changes").accessibilityLabel("Unsaved changes") }
                 }
@@ -84,7 +95,7 @@ struct Masthead: View {
             }
             .buttonStyle(.plain).tip(.definition, "\(on ? "Close" : "Open") \(agent)").accessibilityAddTraits(on ? .isSelected : [])
             chooser(agent)
-            condition(now).padding(.leading, 8)
+            if !isTight { condition(now).padding(.leading, 8) }
         }
         .lineLimit(1).fixedSize()
     }

@@ -1056,6 +1056,33 @@ struct StoreTests {
         #expect(snapshot.lanes == ["api", "ops"])
     }
 
+    /// One of them takes another's place, so Escape never leads from one to the next.
+    @Test func thePagesAboutEveryAgentAreOneSwitch() async {
+        let (store, _, _) = await open()
+        let state = WindowState(store: store)
+        state.openDefinition(of: "api")
+        for page in [Page.summary, .spend, .ops, .ops] { state.choose(page); #expect(state.page == page) }
+        state.back()
+        #expect(state.page == .definition && state.lane == "api")
+        state.choose(.summary)
+        state.choose(.work) // past the agent, to the threads
+        #expect(state.page == .work)
+        state.goBack()
+        #expect(state.page == .summary)
+        state.toggleOps(thread: "thr_1")
+        state.choose(.ops) // widens to everything
+        #expect(state.page == .ops && state.opsThread == nil)
+        // An agent opened from one of them isn't a way back to it once you've picked another.
+        state.choose(.work)
+        state.choose(.summary)
+        state.openDefinition(of: "api")
+        state.choose(.spend)
+        state.choose(.summary)
+        state.toggleOps()
+        state.back()
+        #expect(state.page == .work)
+    }
+
     /// Its form would otherwise still take ⌘↩ and Escape from out of sight.
     @Test func leavingOpsClosesACorrection() async {
         let (store, _, _) = await open()

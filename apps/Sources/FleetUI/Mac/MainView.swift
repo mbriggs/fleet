@@ -30,12 +30,13 @@ public struct MainView: View {
                 let list = state.showsList && store.loaded
                 ZStack(alignment: .topLeading) {
                     VStack(spacing: 0) {
-                        if store.loaded { loaded(now: context.date, height: area.size.height - 86 - Pane.gap) } else { Starting(store: store) }
+                        if store.loaded { loaded(now: context.date, height: area.size.height - 88) } else { Starting(store: store) }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).padding([.trailing, .bottom], Pane.gap)
-                    .safeAreaInset(edge: .top, spacing: 0) { Masthead(store: store, state: state, now: context.date, leading: list ? Pane.gap : leading) }
-                    .padding(.leading, list ? Drawer.width + Pane.gap * 2 : Pane.gap)
-                    if list { Drawer(store: store, state: state, now: context.date).padding(8).transition(.move(edge: .leading)) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .safeAreaInset(edge: .top, spacing: 0) { Masthead(store: store, state: state, now: context.date, leading: list ? Measure.edge : leading, isTight: area.size.width - (list ? Drawer.width : 0) < 1040) }
+                    .background { Theme.ground.ignoresSafeArea() }
+                    .padding(.leading, list ? Drawer.width : 0)
+                    if list { Drawer(store: store, state: state, now: context.date).background { Theme.side.ignoresSafeArea() }.transition(.move(edge: .leading)) }
                 }
                 .animation(still ? nil : .snappy(duration: 0.22), value: list)
                 .animation(still ? nil : .snappy(duration: 0.22), value: state.showsTimeline)
@@ -43,9 +44,6 @@ public struct MainView: View {
         }
         .disabled(state.overlay != nil).accessibilityHidden(state.overlay != nil)
         .environment(\.openURL, OpenURLAction(handler: follow))
-        // The window is clear, so this shows what's behind it. Regular glass, because clear glass barely blurs
-        // while the window is in front, and text behind then runs into the list.
-        .background { Theme.sheet.glassEffect(.regular, in: .rect).ignoresSafeArea() }
         .overlay { Panels(store: store, state: state) }
         .onAppear { state.isOpen = true }
         .onDisappear { state.isOpen = false }
@@ -56,35 +54,39 @@ public struct MainView: View {
         let asking = if case .question(let question)? = state.shown { state.opened == nil || state.opened?.id == question.sessionId } else { false }
         let reviewing = if case .thread(let thread)? = state.shown, state.opened == nil { thread.opsVerdict != nil } else { false }
         let banners = (store.offline != nil || state.hasFaults() ? 1 : 0) + (state.lane.map { store.problems[Store.key(nil, of: $0)] != nil } == true ? 1 : 0)
-        let split = Split(content: ScoreRow.all(store, state).map(\.height).reduce(0, +), area: height - SplitHandle.thick - Double(banners) * (34 + Pane.gap), roomy: asking ? 530 : reviewing ? 420 : 310, tight: asking ? 420 : 240)
+        let split = Split(content: ScoreRow.all(store, state).map(\.height).reduce(0, +), area: height - SplitHandle.thick - Double(banners) * 38, roomy: asking ? 530 : reviewing ? 420 : 310, tight: asking ? 420 : 240)
         let _ = state.split = split
-        if let offline = store.offline {
-            Banner(text: offline + " Reconnecting. What you see may be out of date.")
-        } else if state.hasFaults() {
-            FaultBanner(store: store, state: state)
+        let joined = state.page == .work && state.showsTimeline
+        VStack(spacing: 0) {
+            if let offline = store.offline {
+                Banner(text: offline + " Reconnecting. What you see may be out of date.")
+            } else if state.hasFaults() {
+                FaultBanner(store: store, state: state)
+            }
+            if let agent = state.lane, let notice = store.problems[Store.key(nil, of: agent)] { Banner(text: agent + ": " + notice.text) }
         }
-        if let agent = state.lane, let notice = store.problems[Store.key(nil, of: agent)] { Banner(text: agent + ": " + notice.text) }
+        .padding(.top, banners > 0 && !joined ? 8 : 0).background(joined ? Theme.side : .clear)
         // What a document covers stays as it was, down to where you'd scrolled. Turned off, it can't take a key or a click.
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) { work(now: now, split: split) }.shown(state.page == .work)
             if let agent = state.lane, state.keeps(.definition) {
-                DefinitionView(store: store, state: state, agent: agent, now: now).background(alignment: .top) { Glow(store: store, state: state) }.pane().id("definition:" + agent).shown(state.page == .definition)
+                DefinitionView(store: store, state: state, agent: agent, now: now).id("definition:" + agent).shown(state.page == .definition)
             }
             if state.keeps(.ops) {
-                OpsView(store: store, state: state, thread: state.opsThread, now: now).pane().id(state.opsThread).shown(state.page == .ops)
+                OpsView(store: store, state: state, thread: state.opsThread, now: now).id(state.opsThread).shown(state.page == .ops)
             }
-            if state.keeps(.spend) { SpendView(store: store, state: state, now: now).pane().shown(state.page == .spend) }
-            if state.keeps(.summary) { SummaryView(store: store, state: state, now: now).pane().shown(state.page == .summary) }
+            if state.keeps(.spend) { SpendView(store: store, state: state, now: now).shown(state.page == .spend) }
+            if state.keeps(.summary) { SummaryView(store: store, state: state, now: now).shown(state.page == .summary) }
             if state.keeps(.memory) {
-                Document(title: "Notes", state: state, store: store) { MemoryView(store: store, state: state, agent: state.lane ?? "", now: now) }.background(alignment: .top) { Glow(store: store, state: state) }.pane().id("memory:" + (state.lane ?? "")).shown(state.page == .memory)
+                Document(title: "Notes", state: state, store: store) { MemoryView(store: store, state: state, agent: state.lane ?? "", now: now) }.id("memory:" + (state.lane ?? "")).shown(state.page == .memory)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder private func work(now: Date, split: Split) -> some View {
-        if state.showsTimeline { ScoreView(store: store, state: state, now: now, split: split).pane(); SplitHandle(state: state) }
-        VStack(spacing: 0) { conversation(now: now, split: split) }.background(alignment: .top) { Glow(store: store, state: state) }.pane()
+        if state.showsTimeline { VStack(spacing: 0) { ScoreView(store: store, state: state, now: now, split: split); SplitHandle(state: state) }.background(Theme.side) }
+        VStack(spacing: 0) { conversation(now: now, split: split) }
     }
 
     @ViewBuilder private func conversation(now: Date, split: Split) -> some View {
@@ -127,7 +129,6 @@ private struct Document<Content: View>: View {
                 .buttonStyle(.plain).keyboardShortcut(state.confirming == nil && state.correcting == nil ? .cancelAction : nil).help("Close (Esc)").accessibilityLabel("Close \(title)")
             }
             .padding(.leading, 28).padding(.trailing, 16).frame(height: 38)
-            .overlay(alignment: .bottom) { Theme.rule.opacity(0.6).frame(height: 1) }
             content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
