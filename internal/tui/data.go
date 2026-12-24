@@ -198,14 +198,8 @@ func healthProblems(h api.HealthResponse) []string {
 	for _, c := range h.OpsChecks {
 		out = append(out, "Ops: "+cleanLine(c.Detail))
 	}
-	if h.Telegram.State == fleet.TelegramDegraded {
-		out = append(out, "Telegram is failing")
-	}
 	if h.TrippedCircuits > 0 {
 		out = append(out, count(h.TrippedCircuits, "schedule", "schedules")+" stopped after failures")
-	}
-	if h.FailedNotifications > 0 {
-		out = append(out, count(h.FailedNotifications, "notification", "notifications")+" not delivered")
 	}
 	return out
 }

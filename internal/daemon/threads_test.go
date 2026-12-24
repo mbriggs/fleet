@@ -14,7 +14,7 @@ import (
 
 func TestThreadScopedBriefingTurnPostsAndIsolation(t *testing.T) {
 	ctx := t.Context()
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	paths := d.paths
 
 	repoDir := filepath.Join(t.TempDir(), "app-repo")
@@ -126,7 +126,7 @@ func TestThreadScopedBriefingTurnPostsAndIsolation(t *testing.T) {
 
 func TestThreadReplyProtectsPendingToolApprovalAndCoalescesWhileBusy(t *testing.T) {
 	ctx := t.Context()
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	paths := d.paths
 
 	gateFile := filepath.Join(t.TempDir(), "release")
@@ -212,7 +212,7 @@ func TestThreadReplyProtectsPendingToolApprovalAndCoalescesWhileBusy(t *testing.
 
 func TestMonitorReportSyncsKeyedThreadAndExplicitArtifactLink(t *testing.T) {
 	ctx := t.Context()
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	paths := d.paths
 
 	dir := filepath.Join(paths.AgentsDir, "gs")
@@ -272,7 +272,7 @@ func TestMonitorReportSyncsKeyedThreadAndExplicitArtifactLink(t *testing.T) {
 
 func TestThreadReusesDirtyLaneAcrossReplies(t *testing.T) {
 	ctx := t.Context()
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	primaryRepo, _ := setupLaneGitRepo(t)
 
 	dir := filepath.Join(d.paths.AgentsDir, "laned")
@@ -325,7 +325,7 @@ func TestThreadReusesDirtyLaneAcrossReplies(t *testing.T) {
 // A routine's report opens most threads, and the thread has to say what the routine was told to do. A
 // question the operator answered belongs in the conversation, but not in every thread its run reported on.
 func TestThreadDetailSaysWhatStartedItAndWhatWasAnswered(t *testing.T) {
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx, op := t.Context(), fleet.OperatorCaller()
 	routine := fleet.RoutineID("patrol")
 	snap := fleet.ExecutionSnapshot{RoutineID: &routine, Harness: fleet.HarnessScript, WorkspacePolicy: fleet.WorkspaceReadonly, Delivery: fleet.DeliveryReport, Permissions: fleet.PermissionReadOnly, Notify: fleet.NotifyQuiet, Guardrails: fleet.DefaultGuardrails()}

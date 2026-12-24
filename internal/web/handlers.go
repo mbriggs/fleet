@@ -188,22 +188,20 @@ func (h handlers) apiHealth(w http.ResponseWriter, r *http.Request) {
 	urlHost := fleet.FormatURLHost(cfg.BindHost)
 	started := summary.StartedAt
 	writeJSON(w, http.StatusOK, api.HealthResponse{
-		Version:             fleet.Version,
-		DashboardURL:        "http://" + urlHost + ":" + strconv.Itoa(int(port)),
-		AgentsCount:         summary.AgentsCount,
-		RunningSessions:     summary.RunningSessions,
-		ParkedSessions:      summary.ParkedSessions,
-		PendingQuestions:    summary.PendingQuestions,
-		StartedAt:           &started,
-		UptimeSecs:          summary.UptimeSecs,
-		InterruptedOnBoot:   summary.InterruptedOnBoot,
-		TrippedCircuits:     summary.TrippedCircuits,
-		FailedNotifications: summary.FailedNotifications,
-		Telegram:            summary.Telegram,
-		Scheduler:           summary.Scheduler,
-		OpsWatchdog:         summary.OpsWatchdog,
-		OpsChecks:           summary.OpsChecks,
-		MacOSNotifications:  h.d.Config().MacOSNotifications,
+		Version:            fleet.Version,
+		DashboardURL:       "http://" + urlHost + ":" + strconv.Itoa(int(port)),
+		AgentsCount:        summary.AgentsCount,
+		RunningSessions:    summary.RunningSessions,
+		ParkedSessions:     summary.ParkedSessions,
+		PendingQuestions:   summary.PendingQuestions,
+		StartedAt:          &started,
+		UptimeSecs:         summary.UptimeSecs,
+		InterruptedOnBoot:  summary.InterruptedOnBoot,
+		TrippedCircuits:    summary.TrippedCircuits,
+		Scheduler:          summary.Scheduler,
+		OpsWatchdog:        summary.OpsWatchdog,
+		OpsChecks:          summary.OpsChecks,
+		MacOSNotifications: h.d.Config().MacOSNotifications,
 	})
 }
 

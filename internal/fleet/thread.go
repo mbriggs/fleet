@@ -138,25 +138,6 @@ func ParseThreadPostKind(raw string) (ThreadPostKind, error) {
 	return "", InvalidInput(fmt.Sprintf("unknown thread post kind '%s'", raw))
 }
 
-// TelegramMessageKind classifies an outbound Telegram message chunk for reply routing.
-type TelegramMessageKind string
-
-const (
-	TelegramMsgQuestion     TelegramMessageKind = "question"
-	TelegramMsgApproval     TelegramMessageKind = "approval"
-	TelegramMsgThreadReply  TelegramMessageKind = "thread_reply"
-	TelegramMsgNotification TelegramMessageKind = "notification"
-)
-
-func ParseTelegramMessageKind(raw string) (TelegramMessageKind, error) {
-	val := TelegramMessageKind(strings.ToLower(strings.TrimSpace(raw)))
-	switch val {
-	case TelegramMsgQuestion, TelegramMsgApproval, TelegramMsgThreadReply, TelegramMsgNotification:
-		return val, nil
-	}
-	return "", InvalidInput(fmt.Sprintf("unknown telegram message kind '%s'", raw))
-}
-
 // ThreadRecord is one persisted durable thread row owned by a single agent.
 type ThreadRecord struct {
 	ID             ThreadID          `json:"id"`
@@ -201,17 +182,6 @@ type ThreadSummary struct {
 	LatestPostBody   *string          `json:"latest_post_body,omitempty"`
 	LatestPostAt     *Timestamp       `json:"latest_post_at,omitempty"`
 	PRURL            *string          `json:"pr_url,omitempty"`
-}
-
-// TelegramMessageRecord maps an outbound Telegram message chunk ID back to its
-// Fleet thread, post, or pending question for deterministic reply routing.
-type TelegramMessageRecord struct {
-	MessageID  string              `json:"message_id"`
-	ThreadID   *ThreadID           `json:"thread_id,omitempty"`
-	QuestionID *QuestionID         `json:"question_id,omitempty"`
-	PostID     *int64              `json:"post_id,omitempty"`
-	Kind       TelegramMessageKind `json:"kind"`
-	CreatedAt  Timestamp           `json:"created_at"`
 }
 
 // ThreadFilter scopes thread listing queries across store, daemon, and transports.

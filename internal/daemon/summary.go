@@ -104,16 +104,11 @@ func (d *Daemon) DeliverSummaryAt(ctx context.Context, now time.Time) error {
 	if age := now.Round(0).Sub(s.CreatedAt.Time); age < summaryGrace || age > summaryStale {
 		return nil
 	}
-	notif, queued, err := d.db.QueueSummary(ctx, *s, fleet.NewTimestamp(now), d.newNotification(nil, &s.AgentID, fleet.NotifySourceSummary, s.Body))
+	notif, queued, err := d.db.QueueSummary(ctx, *s, fleet.NewTimestamp(now), newNotification(nil, &s.AgentID, fleet.NotifySourceSummary, s.Body))
 	if err != nil || !queued {
 		return err
 	}
 	d.announceNotification(ctx, notif)
-	// With nowhere else to send it, this Mac is the only place left.
-	if cfg := d.Config(); d.channel() == nil && !cfg.Telegram.Enabled && !cfg.MacOSNotifications {
-		first, _, _ := strings.Cut(s.Body, "\n")
-		SendMacOSNotification(ctx, "Fleet daily summary", strings.TrimLeft(first, "# "))
-	}
 	d.emit(fleet.DomainEvent{Type: fleet.DomainChanged, Scope: fleet.ScopeHealth})
 	return nil
 }

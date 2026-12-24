@@ -2,12 +2,10 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -19,47 +17,11 @@ import (
 	"github.com/mbriggs/fleet/internal/store"
 )
 
-type stubOutbound struct {
-	mu       sync.Mutex
-	failNext bool
-	sentQIDs []fleet.QuestionID
-	extID    string
-}
-
-func (s *stubOutbound) SendNotification(_ context.Context, _ *fleet.AgentID, _ string) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.failNext {
-		return nil, errors.New("outbound send failed")
-	}
-	return []string{s.extID}, nil
-}
-
-func (s *stubOutbound) SendQuestion(_ context.Context, qid fleet.QuestionID, _ *fleet.AgentID, _ string, _ []string) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sentQIDs = append(s.sentQIDs, qid)
-	if s.failNext {
-		return nil, errors.New("outbound question failed")
-	}
-	return []string{s.extID}, nil
-}
-
-func (s *stubOutbound) SendReply(_ context.Context, _ string) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.failNext {
-		return nil, errors.New("outbound reply failed")
-	}
-	return []string{s.extID}, nil
-}
-
 func TestDaemonConversationArtifactsQuestionsAndCancel(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	paths := fleet.PathsFromRoot(t.TempDir(), 0)
-	out := &stubOutbound{extID: "tg-42"}
-	d, err := Boot(ctx, paths, fleet.DefaultConfig(), out)
+	d, err := Boot(ctx, paths, fleet.DefaultConfig())
 	if err != nil {
 		t.Fatalf("Boot: %v", err)
 	}
@@ -106,7 +68,7 @@ func TestDaemonConversationArtifactsQuestionsAndCancel(t *testing.T) {
 	}
 
 	// Question scoping: operator + owning agent allowed; other agent forbidden.
-	if q, err := d.GetQuestion(ctx, fleet.OperatorCaller(), askOut.QuestionID); err != nil || q == nil || q.ExternalID == nil || *q.ExternalID != "tg-42" {
+	if q, err := d.GetQuestion(ctx, fleet.OperatorCaller(), askOut.QuestionID); err != nil || q == nil {
 		t.Fatalf("GetQuestion operator: q=%+v err=%v", q, err)
 	}
 	if q, err := d.GetQuestion(ctx, workerCaller, askOut.QuestionID); err != nil || q == nil {
@@ -114,14 +76,6 @@ func TestDaemonConversationArtifactsQuestionsAndCancel(t *testing.T) {
 	}
 	if _, err := d.GetQuestion(ctx, otherCaller, askOut.QuestionID); !fleet.IsKind(err, fleet.ErrForbidden) {
 		t.Fatalf("expected forbidden for other agent GetQuestion, got %v", err)
-	}
-
-	// Outbound delivery error path records failure cleanly.
-	out.mu.Lock()
-	out.failNext = true
-	out.mu.Unlock()
-	if _, err := d.Ask(ctx, fleet.OperatorCaller(), "Fail delivery?", nil, &zeroWait); err != nil {
-		t.Fatalf("Ask with failed outbound: %v", err)
 	}
 
 	// GetConversation authorization and full merge.
@@ -195,7 +149,7 @@ func TestDaemonPauseCircuitCalibrateAndRoutineSource(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	paths := fleet.PathsFromRoot(t.TempDir(), 0)
-	d, err := Boot(ctx, paths, fleet.DefaultConfig(), nil)
+	d, err := Boot(ctx, paths, fleet.DefaultConfig())
 	if err != nil {
 		t.Fatalf("Boot: %v", err)
 	}
@@ -281,7 +235,7 @@ func TestDaemonOverlapQueueApprovalsAndGuardrails(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	paths := fleet.PathsFromRoot(t.TempDir(), 0)
-	d, err := Boot(ctx, paths, fleet.DefaultConfig(), nil)
+	d, err := Boot(ctx, paths, fleet.DefaultConfig())
 	if err != nil {
 		t.Fatalf("Boot: %v", err)
 	}
@@ -410,8 +364,7 @@ func TestDaemonOneShotsDoctorPruneEnvAndReapOrphan(t *testing.T) {
 	paths := fleet.PathsFromRoot(filepath.Join(tmp, "home"), 0)
 
 	cfg := fleet.DefaultConfig()
-	cfg.Telegram.Enabled = true
-	d, err := Boot(ctx, paths, cfg, nil)
+	d, err := Boot(ctx, paths, cfg)
 	if err != nil {
 		t.Fatalf("Boot: %v", err)
 	}
@@ -442,13 +395,7 @@ func TestDaemonOneShotsDoctorPruneEnvAndReapOrphan(t *testing.T) {
 	}
 	_ = os.WriteFile(paths.SecretsFile, []byte("PRESENT_KEY = \"val\"\n"), 0o600)
 
-	// Doctor checks cover telegram degraded/connected/inactive, repo ok/missing, secrets missing/present.
-	d.ReportTelegramPollError("network down")
-	_, checks, err := d.RunDoctorChecks(ctx, fleet.OperatorCaller())
-	if err != nil || len(checks) == 0 {
-		t.Fatalf("RunDoctorChecks: len=%d err=%v", len(checks), err)
-	}
-	d.ReportTelegramPollOK()
+	// Doctor checks cover repo ok/missing, secrets missing/present.
 	_, checksOK, err := d.RunDoctorChecks(ctx, fleet.OperatorCaller())
 	if err != nil {
 		t.Fatalf("RunDoctorChecks ok: %v", err)
@@ -605,7 +552,7 @@ func TestReportRoutineOnLaneAgentSkipsWorktreeProvision(t *testing.T) {
 		t.Fatalf("write bin/worktree: %v", err)
 	}
 
-	d, err := Boot(ctx, paths, fleet.DefaultConfig(), nil)
+	d, err := Boot(ctx, paths, fleet.DefaultConfig())
 	if err != nil {
 		t.Fatalf("Boot: %v", err)
 	}
@@ -723,7 +670,7 @@ func TestFailedSessionSurfacesHarnessErrorAndTearsDownCleanLane(t *testing.T) {
 	paths := fleet.PathsFromRoot(filepath.Join(tmp, "home"), 0)
 	primaryRepo, _ := setupLaneGitRepo(t)
 
-	d, err := Boot(ctx, paths, fleet.DefaultConfig(), nil)
+	d, err := Boot(ctx, paths, fleet.DefaultConfig())
 	if err != nil {
 		t.Fatalf("Boot: %v", err)
 	}

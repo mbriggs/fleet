@@ -215,7 +215,7 @@ export function renderRoster() {
     wrap.innerHTML = `
       <div class="roster"><div class="empty-box">
         <h2>No agents yet</h2>
-        <p>Create a workspace agent for a repository, a catch-all home workspace, or ops for Telegram. Create one here, or from the terminal:</p>
+        <p>Create a workspace agent for a repository, a catch-all home workspace, or ops to run the others. Create one here, or from the terminal:</p>
         <span class="cmd-chip">fleet agent init my-app --repo ~/src/my-app</span>
       </div></div>`;
     return;
@@ -383,13 +383,6 @@ export function boardAnnouncement() {
       detail: h.ops_watchdog.last_reason || 'ops check-in overdue',
     };
   }
-  if (h?.telegram?.state === 'degraded') {
-    return {
-      tone: 'failed',
-      text: 'Telegram bridge degraded',
-      detail: h.telegram.last_error || '',
-    };
-  }
   const broken = state.agents.filter((a) => agentState(a).key === 'failed');
   if (broken.length) {
     const a = broken[0];
@@ -401,13 +394,6 @@ export function boardAnnouncement() {
       tone: 'failed',
       text: broken.length === 1 ? issue : `${broken.length} agents need attention`,
       detail: a.last_activity_at ? fmtWhen(a.last_activity_at) : '',
-    };
-  }
-  if (h?.failed_notifications > 0) {
-    return {
-      tone: 'failed',
-      text: `${h.failed_notifications} outbound ${plural(h.failed_notifications, 'notification', 'notifications')} failed to deliver`,
-      detail: '',
     };
   }
   const working = state.agents.filter((a) => a.running > 0).length;
@@ -510,7 +496,7 @@ $('btnCancelAgent').addEventListener('click', () => toggleNewAgent(false));
 const templateHints = {
   workspace: 'Give a project its own agent. Set a repository path for Send, Ask and Design handoffs.',
   home: 'A personal workspace for notes, research and tasks across projects.',
-  ops: 'Coordinate the whole fleet from the dashboard and Telegram. Ops can dispatch work and manage other agents’ routines.',
+  ops: 'Coordinate the whole fleet from one place. Ops can dispatch work and manage other agents’ routines.',
 };
 function selectTemplate(template) {
   state.agentTemplate = template;

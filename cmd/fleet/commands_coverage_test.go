@@ -13,56 +13,9 @@ import (
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
-func TestBuildTelegramClientAndInstallFileOps(t *testing.T) {
+func TestInstallFileOps(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	tmp := t.TempDir()
-	secPath := filepath.Join(tmp, "secrets.toml")
-
-	// Disabled returns nil immediately.
-	cfg := fleet.DefaultConfig()
-	if got := buildTelegramClient(ctx, cfg, secPath); got != nil {
-		t.Fatal("expected nil client when telegram disabled")
-	}
-
-	// Enabled without secrets returns nil.
-	cfg.Telegram.Enabled = true
-	if got := buildTelegramClient(ctx, cfg, secPath); got != nil {
-		t.Fatal("expected nil client when token secret missing")
-	}
-
-	// Enabled with valid token + AllowedUserID returns client.
-	_ = os.WriteFile(secPath, []byte("TELEGRAM_BOT_TOKEN = \"123456:ABCDEF_valid_token\"\nTG_UID = \"42\"\nBAD_UID = \"nope\"\n"), 0o600)
-	uid := int64(42)
-	cfg.Telegram.AllowedUserID = &uid
-	if got := buildTelegramClient(ctx, cfg, secPath); got == nil {
-		t.Fatal("expected valid Telegram client with AllowedUserID")
-	}
-
-	// UserIDSecret path: valid numeric ID succeeds, non-numeric fails, missing both fails.
-	cfg.Telegram.AllowedUserID = nil
-	uidKey := "TG_UID"
-	cfg.Telegram.UserIDSecret = &uidKey
-	if got := buildTelegramClient(ctx, cfg, secPath); got == nil {
-		t.Fatal("expected valid Telegram client via UserIDSecret")
-	}
-	badKey := "BAD_UID"
-	cfg.Telegram.UserIDSecret = &badKey
-	if got := buildTelegramClient(ctx, cfg, secPath); got != nil {
-		t.Fatal("expected nil client on non-numeric UserIDSecret")
-	}
-	cfg.Telegram.UserIDSecret = nil
-	if got := buildTelegramClient(ctx, cfg, secPath); got != nil {
-		t.Fatal("expected nil client when neither AllowedUserID nor UserIDSecret is set")
-	}
-
-	// Invalid API base URL fails client initialization cleanly.
-	cfg.Telegram.AllowedUserID = &uid
-	badURL := "http://insecure.example.com"
-	cfg.Telegram.APIBaseURL = &badURL
-	if got := buildTelegramClient(ctx, cfg, secPath); got != nil {
-		t.Fatal("expected nil client for non-HTTPS non-loopback APIBaseURL")
-	}
 
 	// installBinary and removeBinaryAndData (keep + purge) inside isolated fake home.
 	fakeHome := filepath.Join(tmp, "home")
@@ -89,19 +42,6 @@ func TestBuildTelegramClientAndInstallFileOps(t *testing.T) {
 	}
 	if _, err := os.Stat(fleetHome); !os.IsNotExist(err) {
 		t.Fatalf("expected fleetHome deleted on purge, stat err=%v", err)
-	}
-
-	// formatTelegramHealth states.
-	for _, st := range []fleet.TelegramHealthState{
-		{State: fleet.TelegramDisabled},
-		{State: fleet.TelegramConnected, FailedDeliveries: 0},
-		{State: fleet.TelegramConnected, FailedDeliveries: 2},
-		{State: fleet.TelegramDegraded, FailedDeliveries: 1, LastError: "502"},
-		{State: fleet.TelegramHealthKind("other")},
-	} {
-		if formatTelegramHealth(st) == "" {
-			t.Fatalf("empty formatTelegramHealth for %+v", st)
-		}
 	}
 }
 

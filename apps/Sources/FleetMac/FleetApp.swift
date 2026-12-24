@@ -157,6 +157,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     func applicationDidFinishLaunching(_ notification: Notification) {
         store.onQuestions = { [weak self] _, new in self?.changed(new) }
         store.onIncidents = { [weak self] open, new in self?.tell(open, new) }
+        store.onUpdates = { [weak self] in self?.tell($0) }
         store.start()
         keyboard.start()
         let workspace = NSWorkspace.shared.notificationCenter
@@ -264,7 +265,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             // Questions answered elsewhere, even while this app was closed. The list is read after the
             // wait, or a question asked meanwhile would lose its notification.
             let delivered = await center.deliveredNotifications().map(\.request.identifier)
-            let ids = Set(store.snapshot.questions.map(\.id)), old = delivered.filter { !$0.hasPrefix(Delegate.incident) && !ids.contains($0) }
+            let ids = Set(store.snapshot.questions.map(\.id)), old = delivered.filter { !$0.hasPrefix(Delegate.incident) && !$0.hasPrefix(Delegate.update) && !ids.contains($0) }
             center.removeDeliveredNotifications(withIdentifiers: old)
         }
         // Fleet can show its own, and two for each would only teach you to ignore them.
@@ -309,18 +310,55 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         }
     }
 
+    nonisolated private static let update = "update:"
+    /// The message whose notification launched the app, until everything has loaded.
+    private var wantedUpdate: [String: String]?
+
+    /// Tells you what agents and Fleet have to say.
+    private func tell(_ new: [Update]) {
+        if let about = wantedUpdate { wantedUpdate = nil; show(update: about) }
+        guard Bundle.main.bundleIdentifier != nil, !store.alertsItself else { return }
+        for update in new {
+            let content = UNMutableNotificationContent()
+            content.title = update.source == "summary" ? "Your daily summary" : update.agentId ?? "Fleet"
+            content.body = String(plain(update.body).prefix(300))
+            // Kept with it, as it may be clicked long after Fleet stopped listing the message.
+            content.userInfo = ["source": update.source, "run": update.sessionId ?? "", "agent": update.agentId ?? ""]
+            content.sound = .default
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: Delegate.update + update.id, content: content, trigger: nil))
+        }
+    }
+
+    /// Opens what a message is about.
+    private func show(update about: [String: String]) {
+        if about["source"] == "summary" {
+            window.start(at: .summary)
+        } else if about["source"] == "watchdog" {
+            window.start(at: .ops)
+        } else if let run = about["run"], !run.isEmpty {
+            window.follow(run: run) { _ in }
+        } else if let agent = about["agent"], !agent.isEmpty {
+            window.turn(to: agent)
+        }
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        await MainActor.run { NSApp.isActive ? [] : [.banner, .sound] }
+        // A question, a failure or a finished run appears in what you're looking at. What an agent sends you doesn't.
+        let isMessage = ["agent", "watchdog"].contains(notification.request.content.userInfo["source"] as? String)
+        return await MainActor.run { NSApp.isActive && !isMessage ? [] : [.banner, .sound] }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let id = response.notification.request.identifier
+        let about = response.notification.request.content.userInfo as? [String: String] ?? [:]
         await MainActor.run {
             window.overlay = nil
             window.showActivity()
             if id.hasPrefix(Delegate.incident) {
                 let id = String(id.dropFirst(Delegate.incident.count))
                 if store.loaded { show(incident: id, store.incidentsNow) } else { wantedIncident = id }
+            } else if id.hasPrefix(Delegate.update) {
+                if store.loaded { show(update: about) } else { wantedUpdate = about }
             } else { show(question: id) }
             showMain()
         }

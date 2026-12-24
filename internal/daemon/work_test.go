@@ -37,7 +37,7 @@ func workSession(t *testing.T, d *Daemon, agent fleet.AgentID, trigger fleet.Tri
 }
 
 func TestWorkOwnershipAndResolution(t *testing.T) {
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := t.Context()
 	op := fleet.OperatorCaller()
 	gs := workSession(t, d, "gs", fleet.TriggerSchedule)
@@ -97,7 +97,7 @@ func TestWorkOwnershipAndResolution(t *testing.T) {
 }
 
 func TestCollectorHealth(t *testing.T) {
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := t.Context()
 	op := fleet.OperatorCaller()
 	rid := fleet.RoutineID("patrol")
@@ -142,7 +142,7 @@ func TestCollectorHealth(t *testing.T) {
 func TestExpiryOnlyAfterLastQuestionAndNeverAfterAnswer(t *testing.T) {
 	cfg := fleet.DefaultConfig()
 	cfg.QuestionTTLMinutes = map[string]uint32{" ops:patrol ": 1}
-	d := bootTestDaemon(t, cfg, nil)
+	d := bootTestDaemon(t, cfg)
 	ctx := context.Background()
 	for _, trigger := range []fleet.TriggerKind{fleet.TriggerManual, fleet.TriggerMessage, fleet.TriggerOneShot, fleet.TriggerSchedule} {
 		s := workSession(t, d, "ops", trigger)
@@ -200,7 +200,7 @@ func TestDoctorRejectsNonExecutableWorktree(t *testing.T) {
 func TestExpiringLanePreservesUnfinishedChanges(t *testing.T) {
 	cfg := fleet.DefaultConfig()
 	cfg.QuestionTTLMinutes = map[string]uint32{"ops:patrol": 60}
-	d := bootTestDaemon(t, cfg, nil)
+	d := bootTestDaemon(t, cfg)
 	ctx := t.Context()
 	repo := t.TempDir()
 	git := func(args ...string) {
@@ -257,18 +257,18 @@ func TestExpiringLanePreservesUnfinishedChanges(t *testing.T) {
 func TestBootValidatesPolicyTargets(t *testing.T) {
 	cfg := fleet.DefaultConfig()
 	cfg.CoverageMaxAgeMinutes = map[string]uint32{"gs-web": 10}
-	if _, err := Boot(t.Context(), fleet.Paths{}, cfg, nil); err == nil || !strings.Contains(err.Error(), "coverage_max_age_minutes") {
+	if _, err := Boot(t.Context(), fleet.Paths{}, cfg); err == nil || !strings.Contains(err.Error(), "coverage_max_age_minutes") {
 		t.Fatalf("invalid target: %v", err)
 	}
 	cfg.CoverageMaxAgeMinutes = map[string]uint32{" gs:web ": 10}
-	d := bootTestDaemon(t, cfg, nil)
+	d := bootTestDaemon(t, cfg)
 	if d.Config().CoverageMaxAgeMinutes["gs:web"] != 10 || cfg.CoverageMaxAgeMinutes[" gs:web "] != 10 {
 		t.Fatal("boot should canonicalize an independent config")
 	}
 }
 
 func TestRetryParkedAnswerAfterCapacityReturns(t *testing.T) {
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := t.Context()
 	s := workSession(t, d, "ops", fleet.TriggerSchedule)
 	q, err := d.db.CreateQuestion(ctx, store.NewQuestion{ID: fleet.NewQuestionID(), SessionID: &s.ID, Body: "Proceed?"})
@@ -308,7 +308,7 @@ func TestRetryParkedAnswerAfterCapacityReturns(t *testing.T) {
 }
 
 func TestOverlappingWorkAndStandaloneOutcome(t *testing.T) {
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := t.Context()
 	earlier := workSession(t, d, "gs", fleet.TriggerManual)
 	latest := workSession(t, d, "gs", fleet.TriggerManual)
@@ -343,7 +343,7 @@ func TestOverlappingWorkAndStandaloneOutcome(t *testing.T) {
 }
 
 func TestRoutineAlertRecovery(t *testing.T) {
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := t.Context()
 	run := func(outcome, coverage string) fleet.SessionID {
 		t.Helper()
@@ -410,7 +410,7 @@ func TestRoutineAlertRecovery(t *testing.T) {
 }
 
 func TestAnswerCommittedAtCapacity(t *testing.T) {
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := t.Context()
 	s := workSession(t, d, "gs", fleet.TriggerSchedule)
 	q, err := d.db.CreateQuestion(ctx, store.NewQuestion{ID: fleet.NewQuestionID(), SessionID: &s.ID, Body: "Proceed?"})
@@ -462,7 +462,7 @@ func TestAnswerCommittedAtCapacity(t *testing.T) {
 }
 
 func TestScheduledModelPrompt(t *testing.T) {
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	caller := fleet.OperatorCaller()
 	h := fleet.HarnessCodex
 	if _, err := d.CreateAgent(caller, CreateAgentInput{Name: "ops", Template: fleet.TemplateOps, Harness: &h}); err != nil {

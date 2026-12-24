@@ -10,7 +10,7 @@ When `FLEET_RUN_ID` is set, the CLI automatically connects to `agent.sock` using
 ## Choose how to communicate
 
 - For an authorized time-sensitive warning, use `fleet notify '<message>'` immediately. Give the impact, urgency and next action. Keep internal diagnostics and refusal details out of the summary. Fleet can forward it automatically with `notify: always`. Never use `fleet ask` for permission to warn.
-- Check `fleet notifications --since 24h --json` for delivery and prior alerts. If approval blocks sending, respect the refusal. Report the unsent warning locally under a stable work key and finish without waiting. Recheck the risk and delivery before following up.
+- Check `fleet notifications --since 24h --json` for prior alerts. If approval blocks sending, respect the refusal. Report the unsent warning locally under a stable work key and finish without waiting. Recheck the risk before following up.
 - For a decision that must precede action, use `fleet ask '<question>' --option '<A>' --option '<B>'`. An inline answer exits 0. On `PARKED` (exit 75) stop immediately. Fleet resumes the session with the answer.
 - Keep healthy no-ops quiet. For actionable changes, write to the operator in a few natural sentences. Say what changed for them, what you checked or did, and what happens next. Ask only for a decision they need to make. Leave labels, raw errors and superseded forecasts in Fleet. Only promise a follow-up that is scheduled.
 
@@ -49,6 +49,6 @@ When running as `ops`, inspect fleet-wide work and verify delivery independently
 
 For each incident pause, track the failed stage, next safe check and evidence required to resume. Confirm recovery against the affected routine. A healthy daemon alone proves nothing about a paused job.
 
-- `fleet status --json` inspects uptime, Telegram and scheduler state, tripped circuits, failed notification deliveries, and `ops` watchdog status.
-- `fleet doctor --json` checks daemon PATH, harnesses, repo directories, Telegram health, and missing declared secrets.
-- `fleet notifications [--since 24h] [--agent <name>] [--json]` lists notifications already sent (with `source` and `delivery_status`) so you don't repeat deterministic daemon alerts and can spot failed outbound deliveries.
+- `fleet status --json` inspects uptime, scheduler state, tripped circuits, and `ops` watchdog status.
+- `fleet doctor --json` checks daemon PATH, harnesses, repo directories, and missing declared secrets.
+- `fleet notifications [--since 24h] [--agent <name>] [--json]` lists notifications already sent (with `source`) so you don't repeat deterministic daemon alerts.

@@ -49,9 +49,6 @@ func (f *memoryFleet) Get(_ context.Context, path string, dst any) error {
 	case "/api/work":
 		val = f.work
 	case "/api/health":
-		if f.health.Telegram.State == "" {
-			f.health.Telegram = fleet.TelegramHealthDisabled()
-		}
 		val = f.health
 	case "/api/agents":
 		repo := "/src/gs"
@@ -600,8 +597,8 @@ func TestQuietScreenStillReportsMonitorsAndOutages(t *testing.T) {
 	s.shows("Monitors still need attention")
 	s.shows("1 monitor alert")
 
-	s = open(t, &memoryFleet{health: api.HealthResponse{Telegram: fleet.TelegramHealthState{State: fleet.TelegramDegraded}}}, 120)
-	s.shows("Telegram is failing")
+	s = open(t, &memoryFleet{health: api.HealthResponse{TrippedCircuits: 1}}, 120)
+	s.shows("1 schedule stopped after failures")
 	s.shows("1 Fleet problem")
 
 	s = open(t, &memoryFleet{down: errors.New("daemon stopped")}, 60)

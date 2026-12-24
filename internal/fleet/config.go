@@ -16,7 +16,6 @@ const (
 	DefaultAskInlineWaitSecs      uint64 = 45
 	DefaultApprovalInlineWaitSecs uint64 = 120
 	DefaultConversationIdleMins   uint64 = 720
-	DefaultTelegramTokenSecret           = "TELEGRAM_BOT_TOKEN" //nolint:gosec // G101: secret key name, not a credential value
 )
 
 // Paths holds resolved filesystem locations and listen port for one fleet instance.
@@ -187,7 +186,6 @@ type Config struct {
 	ApprovalInlineWaitSecs  uint64               `toml:"approval_inline_wait_secs" json:"approval_inline_wait_secs"`
 	ConversationIdleMinutes uint64               `toml:"conversation_idle_minutes" json:"conversation_idle_minutes"`
 	MacOSNotifications      bool                 `toml:"macos_notifications" json:"macos_notifications"`
-	Telegram                TelegramConfig       `toml:"telegram" json:"telegram"`
 	Watchdog                WatchdogConfig       `toml:"watchdog" json:"watchdog"`
 }
 
@@ -195,14 +193,6 @@ type Config struct {
 type Readiness struct {
 	Binaries   []string `toml:"binaries" json:"binaries"`
 	MinFreeGiB uint32   `toml:"min_free_gib" json:"min_free_gib"`
-}
-
-type TelegramConfig struct {
-	Enabled       bool    `toml:"enabled" json:"enabled"`
-	AllowedUserID *int64  `toml:"allowed_user_id,omitempty" json:"allowed_user_id,omitempty"`
-	UserIDSecret  *string `toml:"user_id_secret,omitempty" json:"user_id_secret,omitempty"`
-	TokenSecret   string  `toml:"token_secret" json:"token_secret"`
-	APIBaseURL    *string `toml:"api_base_url,omitempty" json:"api_base_url,omitempty"`
 }
 
 type WatchdogConfig struct {
@@ -231,9 +221,6 @@ func DefaultConfig() Config {
 		AskInlineWaitSecs:       DefaultAskInlineWaitSecs,
 		ApprovalInlineWaitSecs:  DefaultApprovalInlineWaitSecs,
 		ConversationIdleMinutes: DefaultConversationIdleMins,
-		Telegram: TelegramConfig{
-			TokenSecret: DefaultTelegramTokenSecret,
-		},
 		Watchdog: WatchdogConfig{
 			Enabled:         true,
 			MaxSilenceSecs:  DefaultWatchdogMaxSilenceSecs,

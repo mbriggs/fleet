@@ -274,25 +274,8 @@ func TestSessionStatusAndEventJSONParity(t *testing.T) {
 	}
 }
 
-func TestTelegramHealthAndDurations(t *testing.T) {
+func TestDurations(t *testing.T) {
 	t.Parallel()
-
-	now := Now()
-	st := TelegramHealthDisabled()
-	st.RecordPollOK(now)
-	if st.IsDegraded() {
-		t.Fatal("expected connected")
-	}
-	st.RecordDeliveryFailure("403 blocked")
-	st.RecordPollOK(now)
-	if !st.IsDegraded() || st.FailedDeliveries != 1 {
-		t.Fatalf("poll ok must not clear delivery error: %+v", st)
-	}
-	st.RecordDeliveryOK()
-	if st.IsDegraded() {
-		t.Fatalf("delivery ok should recover: %+v", st)
-	}
-
 	if secs, err := ParseDurationSecs("12h"); err != nil || secs != 43200 {
 		t.Fatalf("ParseDurationSecs(12h) = %d %v", secs, err)
 	}

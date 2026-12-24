@@ -25,7 +25,6 @@ type NewSession struct {
 	WorkspaceMode fleet.ResolvedWorkspaceMode
 	Prompt        string
 	LogPath       string
-	ReplyChannel  *string
 	OneShotID     *fleet.OneShotID
 }
 
@@ -119,12 +118,6 @@ func (d *Database) FindExecutingConversationSession(ctx context.Context, agentID
 		return nil, err
 	}
 	return &rec, nil
-}
-
-// SetSessionReplyChannel sets the outbound reply channel on an existing session (e.g., "telegram").
-func (d *Database) SetSessionReplyChannel(ctx context.Context, id fleet.SessionID, channel *string) error {
-	_, err := d.db.ExecContext(ctx, "UPDATE sessions SET reply_channel = ? WHERE id = ?", channel, string(id))
-	return sqlErr(err)
 }
 
 func scanInterruptedSessions(ctx context.Context, tx *sql.Tx, query string) ([]InterruptedSession, error) {
@@ -240,8 +233,8 @@ func (d *Database) insertSession(ctx context.Context, req NewSession, policy ses
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, agent_id, routine_id, thread_id, trigger_kind, handoff_mode, status, snapshot_json,
-			harness, model, workdir, lane_branch, workspace_mode, prompt, log_path, reply_channel, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			harness, model, workdir, lane_branch, workspace_mode, prompt, log_path, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		string(req.ID),
 		string(req.AgentID),
@@ -258,7 +251,6 @@ func (d *Database) insertSession(ctx context.Context, req NewSession, policy ses
 		string(req.WorkspaceMode),
 		req.Prompt,
 		req.LogPath,
-		req.ReplyChannel,
 		createdAt,
 	); err != nil {
 		return fleet.SessionRecord{}, sqlErr(err)
@@ -300,7 +292,6 @@ func (d *Database) insertSession(ctx context.Context, req NewSession, policy ses
 		WorkspaceMode: req.WorkspaceMode,
 		Prompt:        req.Prompt,
 		LogPath:       req.LogPath,
-		ReplyChannel:  req.ReplyChannel,
 		CreatedAt:     createdAt,
 	}, nil
 }
@@ -785,13 +776,13 @@ func querySessions(ctx context.Context, q queryer, sqlStr string, args ...any) (
 
 func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 	var (
-		idStr, agentStr, triggerStr, statusStr, snapRaw, harnessStr, workdir, wsModeStr, prompt, logPath, createdStr          string
-		routineStr, threadStr, handoffStr, modelStr, nativeStr, laneStr, summaryStr, errStr, prStr, feedbackStr, replyChanStr sql.NullString
-		startedStr, finishedStr                                                                                               sql.NullString
-		pgid, exitCode, rating                                                                                                sql.NullInt32
-		inputTokens, outputTokens, turns                                                                                      int64
-		costUSD                                                                                                               sql.NullFloat64
-		durationMS, postCheck                                                                                                 sql.NullInt64
+		idStr, agentStr, triggerStr, statusStr, snapRaw, harnessStr, workdir, wsModeStr, prompt, logPath, createdStr string
+		routineStr, threadStr, handoffStr, modelStr, nativeStr, laneStr, summaryStr, errStr, prStr, feedbackStr      sql.NullString
+		startedStr, finishedStr                                                                                      sql.NullString
+		pgid, exitCode, rating                                                                                       sql.NullInt32
+		inputTokens, outputTokens, turns                                                                             int64
+		costUSD                                                                                                      sql.NullFloat64
+		durationMS, postCheck                                                                                        sql.NullInt64
 	)
 	var outcome, detail string
 	if err := s.Scan(
@@ -799,7 +790,7 @@ func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 		&harnessStr, &modelStr, &nativeStr, &workdir, &laneStr, &wsModeStr, &pgid,
 		&prompt, &summaryStr, &errStr, &exitCode,
 		&inputTokens, &outputTokens, &costUSD, &turns, &durationMS,
-		&postCheck, &prStr, &rating, &feedbackStr, &logPath, &replyChanStr, &createdStr, &startedStr, &finishedStr, &outcome, &detail,
+		&postCheck, &prStr, &rating, &feedbackStr, &logPath, &createdStr, &startedStr, &finishedStr, &outcome, &detail,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return fleet.SessionRecord{}, sql.ErrNoRows
@@ -910,7 +901,6 @@ func scanSession(s rowScanner) (fleet.SessionRecord, error) {
 		Rating:          nullInt32Ptr(rating),
 		FeedbackNote:    nullStrPtr(feedbackStr),
 		LogPath:         logPath,
-		ReplyChannel:    nullStrPtr(replyChanStr),
 		CreatedAt:       createdAt,
 		StartedAt:       startedAt,
 		FinishedAt:      finishedAt,

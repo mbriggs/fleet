@@ -42,10 +42,9 @@ func (d *Database) UpdateSummary(ctx context.Context, s fleet.DailySummary, olde
 func (d *Database) LatestSummary(ctx context.Context) (*fleet.DailySummary, error) {
 	var s fleet.DailySummary
 	var created, updated string
-	var seen, queued, delivered sql.NullString
-	err := d.db.QueryRowContext(ctx, `SELECT s.day,s.agent_id,s.session_id,s.body,s.created_at,s.updated_at,s.seen_at,s.queued_at,
- CASE WHEN n.delivery_status='delivered' THEN s.queued_at END
- FROM daily_summaries s LEFT JOIN notifications n ON n.id=s.notification_id ORDER BY s.day DESC LIMIT 1`).Scan(&s.Day, &s.AgentID, &s.SessionID, &s.Body, &created, &updated, &seen, &queued, &delivered)
+	var seen, queued sql.NullString
+	err := d.db.QueryRowContext(ctx, `SELECT s.day,s.agent_id,s.session_id,s.body,s.created_at,s.updated_at,s.seen_at,s.queued_at
+ FROM daily_summaries s ORDER BY s.day DESC LIMIT 1`).Scan(&s.Day, &s.AgentID, &s.SessionID, &s.Body, &created, &updated, &seen, &queued)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -58,7 +57,7 @@ func (d *Database) LatestSummary(ctx context.Context) (*fleet.DailySummary, erro
 	if s.UpdatedAt, err = fleet.ParseTimestamp(updated); err != nil {
 		return nil, err
 	}
-	for raw, dst := range map[*sql.NullString]**fleet.Timestamp{&seen: &s.SeenAt, &queued: &s.QueuedAt, &delivered: &s.DeliveredAt} {
+	for raw, dst := range map[*sql.NullString]**fleet.Timestamp{&seen: &s.SeenAt, &queued: &s.QueuedAt} {
 		if raw.Valid && raw.String != "" {
 			ts, err := fleet.ParseTimestamp(raw.String)
 			if err != nil {
@@ -105,12 +104,4 @@ func (d *Database) QueueSummary(ctx context.Context, s fleet.DailySummary, at fl
 		return fleet.NotificationRecord{}, false, sqlErr(err)
 	}
 	return notif, true, nil
-}
-
-// ClearOutdatedSummaryDeliveries stops retries for summaries that have been read or are no longer news.
-func (d *Database) ClearOutdatedSummaryDeliveries(ctx context.Context, oldest fleet.Timestamp) error {
-	_, err := d.db.ExecContext(ctx, `UPDATE notifications SET next_delivery_at=NULL, delivery_status='local_only'
- WHERE source='summary' AND next_delivery_at IS NOT NULL
- AND id IN (SELECT notification_id FROM daily_summaries WHERE seen_at IS NOT NULL OR created_at<?)`, oldest)
-	return sqlErr(err)
 }

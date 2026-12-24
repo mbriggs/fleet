@@ -18,7 +18,7 @@ import (
 func bootTestDaemon(t *testing.T) *daemon.Daemon {
 	t.Helper()
 	paths := fleet.PathsFromRoot(t.TempDir(), 0)
-	d, err := daemon.Boot(context.Background(), paths, fleet.DefaultConfig(), nil)
+	d, err := daemon.Boot(context.Background(), paths, fleet.DefaultConfig())
 	if err != nil {
 		t.Fatalf("Boot: %v", err)
 	}

@@ -276,7 +276,7 @@ func TestThreadLifecycleCASUpsertAndDerivedSummary(t *testing.T) {
 	}
 }
 
-func TestThreadPendingMessagesAndTelegramChunkRouting(t *testing.T) {
+func TestThreadPendingMessages(t *testing.T) {
 	ctx := t.Context()
 	db, err := OpenInMemoryDB()
 	if err != nil {
@@ -288,11 +288,10 @@ func TestThreadPendingMessagesAndTelegramChunkRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch := "telegram"
-	if _, err := db.EnqueueThreadPendingMessage(ctx, "gs", thr.ID, "first follow-up", &ch, nil); err != nil {
+	if _, err := db.EnqueueThreadPendingMessage(ctx, "gs", thr.ID, "first follow-up", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.EnqueueThreadPendingMessage(ctx, "gs", thr.ID, "second follow-up", nil, nil); err != nil {
+	if _, err := db.EnqueueThreadPendingMessage(ctx, "gs", thr.ID, "second follow-up", nil); err != nil {
 		t.Fatal(err)
 	}
 	waiting, err := db.ListThreadsWithPendingMessages(ctx)
@@ -305,31 +304,5 @@ func TestThreadPendingMessagesAndTelegramChunkRouting(t *testing.T) {
 	}
 	if again, err := db.ClaimThreadPendingMessages(ctx, thr.ID); err != nil || len(again) != 0 {
 		t.Fatalf("expected empty claim after drain: %+v %v", again, err)
-	}
-
-	// Multi-chunk Telegram messages must all resolve back to the same thread/question, tolerating retry duplicates.
-	qid := fleet.NewQuestionID()
-	if _, err := db.CreateQuestion(ctx, NewQuestion{ID: qid, Body: "Choose strategy?"}); err != nil {
-		t.Fatal(err)
-	}
-	chunks := []fleet.TelegramMessageRecord{
-		{MessageID: "tg-101", ThreadID: &thr.ID, QuestionID: &qid, Kind: fleet.TelegramMsgQuestion},
-		{MessageID: "tg-102", ThreadID: &thr.ID, QuestionID: &qid, Kind: fleet.TelegramMsgQuestion},
-	}
-	if err := db.RecordTelegramMessages(ctx, chunks); err != nil {
-		t.Fatal(err)
-	}
-	// Idempotent duplicate retry must succeed without error.
-	if err := db.RecordTelegramMessages(ctx, chunks); err != nil {
-		t.Fatalf("duplicate RecordTelegramMessages should be idempotent: %v", err)
-	}
-	for _, msgID := range []string{"tg-101", "tg-102"} {
-		rec, err := db.LookupTelegramMessage(ctx, msgID)
-		if err != nil || rec == nil || rec.ThreadID == nil || *rec.ThreadID != thr.ID || rec.QuestionID == nil || *rec.QuestionID != qid {
-			t.Fatalf("LookupTelegramMessage(%q) = %+v, %v", msgID, rec, err)
-		}
-	}
-	if missing, err := db.LookupTelegramMessage(ctx, "tg-999"); err != nil || missing != nil {
-		t.Fatalf("expected nil for missing telegram message, got %+v, %v", missing, err)
 	}
 }

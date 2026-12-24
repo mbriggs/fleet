@@ -21,35 +21,24 @@ func wsPtr(w fleet.WorkspacePolicy) *fleet.WorkspacePolicy  { return &w }
 func delivPtr(d fleet.DeliveryPolicy) *fleet.DeliveryPolicy { return &d }
 func u64Ptr(v uint64) *uint64                               { return &v }
 
-type mockOutbound struct {
-	fail atomic.Bool
-}
-
-func (m *mockOutbound) SendNotification(_ context.Context, _ *fleet.AgentID, _ string) ([]string, error) {
-	if m.fail.Load() {
-		return nil, fleet.InternalErr("simulated telegram 502", nil)
+// told lists what Fleet has told the operator, oldest first.
+func told(t *testing.T, d *Daemon) []string {
+	t.Helper()
+	rows, err := d.db.ListNotifications(t.Context(), nil, nil, 500)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return []string{"tg-msg-1"}, nil
-}
-
-func (m *mockOutbound) SendQuestion(_ context.Context, _ fleet.QuestionID, _ *fleet.AgentID, _ string, _ []string) ([]string, error) {
-	if m.fail.Load() {
-		return nil, fleet.InternalErr("simulated telegram 502", nil)
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[len(rows)-1-i] = row.Body
 	}
-	return []string{"tg-q-1"}, nil
+	return out
 }
 
-func (m *mockOutbound) SendReply(_ context.Context, _ string) ([]string, error) {
-	if m.fail.Load() {
-		return nil, fleet.InternalErr("simulated telegram 502", nil)
-	}
-	return []string{"tg-r-1"}, nil
-}
-
-func bootTestDaemon(t *testing.T, cfg fleet.Config, out Outbound) *Daemon {
+func bootTestDaemon(t *testing.T, cfg fleet.Config) *Daemon {
 	t.Helper()
 	paths := fleet.PathsFromRoot(t.TempDir(), 0)
-	d, err := Boot(context.Background(), paths, cfg, out)
+	d, err := Boot(context.Background(), paths, cfg)
 	if err != nil {
 		t.Fatalf("Boot: %v", err)
 	}
@@ -161,10 +150,10 @@ func TestRunSupervisedCancelOverridesParkAndReapsGrandchildren(t *testing.T) {
 
 func TestDaemonInstanceLockAndAuthScoping(t *testing.T) {
 	t.Parallel()
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 
 	// Second boot against same home fails with Conflict on daemon.lock.
-	if _, err := Boot(context.Background(), d.Paths(), fleet.DefaultConfig(), nil); !fleet.IsKind(err, fleet.ErrConflict) {
+	if _, err := Boot(context.Background(), d.Paths(), fleet.DefaultConfig()); !fleet.IsKind(err, fleet.ErrConflict) {
 		t.Fatalf("expected conflict on second Boot, got %v", err)
 	}
 
@@ -232,7 +221,7 @@ func TestDaemonInstanceLockAndAuthScoping(t *testing.T) {
 
 func TestDaemonScriptApprovalAndAskParkAutoResume(t *testing.T) {
 	t.Parallel()
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := context.Background()
 	op := fleet.OperatorCaller()
 
@@ -352,7 +341,7 @@ func TestDaemonScriptApprovalAndAskParkAutoResume(t *testing.T) {
 
 func TestDaemonConcurrentSessionCap(t *testing.T) {
 	t.Parallel()
-	d := bootTestDaemon(t, fleet.DefaultConfig(), nil)
+	d := bootTestDaemon(t, fleet.DefaultConfig())
 	ctx := context.Background()
 	op := fleet.OperatorCaller()
 
@@ -397,8 +386,7 @@ func TestDaemonWatchdogBackoffAndSchedulerMasterPause(t *testing.T) {
 	cfg.Watchdog.MaxSilenceSecs = 3600
 	cfg.Watchdog.BaseBackoffSecs = 1800
 	cfg.Watchdog.MaxBackoffSecs = 7200
-	out := &mockOutbound{}
-	d := bootTestDaemon(t, cfg, out)
+	d := bootTestDaemon(t, cfg)
 	ctx := context.Background()
 	op := fleet.OperatorCaller()
 
@@ -418,16 +406,14 @@ func TestDaemonWatchdogBackoffAndSchedulerMasterPause(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Past 1h silence -> fires alert #1 with simulated Telegram failure marking health degraded.
-	out.fail.Store(true)
+	// Past 1h silence -> fires alert #1.
 	t1 := time.Now().UTC().Add(65 * time.Minute)
 	fired, err := d.EvaluateOpsWatchdogAt(ctx, t1)
 	if err != nil || !fired {
 		t.Fatalf("expected watchdog alert #1, fired=%v err=%v", fired, err)
 	}
-	health, err := d.HealthSummary(ctx, op)
-	if err != nil || !health.Telegram.IsDegraded() || health.FailedNotifications != 1 {
-		t.Fatalf("expected degraded telegram + 1 failed notification, got %+v err=%v", health, err)
+	if got := told(t, d); len(got) != 1 {
+		t.Fatalf("told %v, want one alert", got)
 	}
 
 	// Within 30m backoff -> suppressed.
@@ -463,14 +449,9 @@ func TestDaemonWatchdogBackoffAndSchedulerMasterPause(t *testing.T) {
 	}
 
 	// After ops completes check-in, watchdog recovers and clears alerts.
-	out.fail.Store(false)
 	recovered, err := d.EvaluateOpsWatchdogAt(ctx, time.Now().UTC().Add(1*time.Second))
 	if err != nil || !recovered {
 		t.Fatalf("expected watchdog recovery notification, recovered=%v err=%v", recovered, err)
-	}
-	health2, err := d.HealthSummary(ctx, op)
-	if err != nil || health2.Telegram.IsDegraded() {
-		t.Fatalf("expected telegram health recovered after delivery ok, got %+v err=%v", health2.Telegram, err)
 	}
 }
 
@@ -491,7 +472,7 @@ func TestReadRawLogTailTruncatesCleanlyOnUTF8(t *testing.T) {
 func TestFailurePatrolCoalescesAndDoesNotRecurse(t *testing.T) {
 	cfg := fleet.DefaultConfig()
 	cfg.PatrolOnFailure = true
-	d := bootTestDaemon(t, cfg, &mockOutbound{})
+	d := bootTestDaemon(t, cfg)
 	ctx := context.Background()
 	op := fleet.OperatorCaller()
 	if _, err := d.CreateAgent(op, CreateAgentInput{Name: "ops", Template: fleet.TemplateOps, Harness: harnessPtr(fleet.HarnessScript)}); err != nil {
@@ -545,7 +526,7 @@ func TestLaneReadinessUsesDaemonPath(t *testing.T) {
 func TestExpiredPatrolRejectsLateAnswers(t *testing.T) {
 	cfg := fleet.DefaultConfig()
 	cfg.QuestionTTLMinutes = map[string]uint32{"ops:patrol": 60}
-	d := bootTestDaemon(t, cfg, nil)
+	d := bootTestDaemon(t, cfg)
 	db := d.db
 	ctx := context.Background()
 	rid := fleet.RoutineID("patrol")

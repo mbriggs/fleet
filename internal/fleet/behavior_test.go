@@ -276,12 +276,11 @@ func TestBriefingTailClippingToolCollapsingIndexAndNotifications(t *testing.T) {
 		},
 		RecentNotifications: []NotificationRecord{
 			{
-				ID:             NewNotificationID(),
-				AgentID:        &otherAgent,
-				Source:         NotifySourceDaemon,
-				DeliveryStatus: DeliveryFailed,
-				Body:           "Already alerted about disk usage",
-				CreatedAt:      NewTimestamp(time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)),
+				ID:        NewNotificationID(),
+				AgentID:   &otherAgent,
+				Source:    NotifySourceDaemon,
+				Body:      "Already alerted about disk usage",
+				CreatedAt: NewTimestamp(time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)),
 			},
 		},
 		RecentSessions: []SessionWithEvents{{
@@ -297,7 +296,6 @@ func TestBriefingTailClippingToolCollapsingIndexAndNotifications(t *testing.T) {
 		"`agents/my-app/progress-auth.md` (512 B)",
 		"## Already reported to the user",
 		"Already alerted about disk usage",
-		"delivery failed",
 		"agent ran 25 tools (Read: /tmp/f0.go, …, Read: /tmp/f24.go)",
 		"you: spoken-msg-0",
 		"you: spoken-msg-19",

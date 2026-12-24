@@ -77,11 +77,6 @@ func (d *Daemon) dispatchCompletionNotification(
 	summary *string,
 	errMsg *string,
 ) {
-	if routineID == nil {
-		if s, found, err := d.db.GetSession(ctx, sid); err == nil && found && s.ReplyChannel != nil && *s.ReplyChannel == replyChannelTelegram {
-			return // The conversation already has a durable reply.
-		}
-	}
 	sidCopy := sid
 	aidCopy := aid
 	target := formatNotificationTarget(aid, routineID)
@@ -98,9 +93,6 @@ func (d *Daemon) dispatchCompletionNotification(
 func (d *Daemon) assembleRuntimeContext(ctx context.Context, session fleet.SessionRecord, lease *workspace.Lease, opening sessionOpening) string {
 	var b strings.Builder
 	b.WriteString(buildBaseRuntimeContext(session.AgentID, session.Snapshot, lease))
-	if session.ReplyChannel != nil && *session.ReplyChannel == replyChannelTelegram {
-		b.WriteString("\nYour final answer goes directly to this Telegram chat. Do not repeat it with fleet notify.\n")
-	}
 
 	if trimmed := strings.TrimSpace(session.Snapshot.Instructions); trimmed != "" {
 		switch session.Trigger {
@@ -328,7 +320,7 @@ func buildBaseRuntimeContext(agentID fleet.AgentID, snap fleet.ExecutionSnapshot
 	fmt.Fprintf(&b, "Fleet agent %s. %s\n%s\n", agentID, laneHint, deliveryHint)
 	fmt.Fprintf(&b, "Fleet memory (%s) supports fleet memory list|show|append|write|search within your access. Keep decisions in Fleet and measurements in fleet metric record.\n", snap.MemoryAccess.Effective())
 	b.WriteString("Use fleet schedule add <agent>[:<routine>] --at +30m for an authorized one-shot follow-up.\n")
-	b.WriteString("Write Telegram messages like a teammate. Answer directly, say what you checked or did and what happens next. Skip headings, status labels and raw errors. Only promise scheduled follow-up. Where alerts are authorized, use fleet notify for actionable changes. For urgent warnings send impact, urgency and next action immediately. Keep diagnostics local. If refused, record the unsent warning locally and finish without waiting. Never use fleet ask for warnings.\n")
+	b.WriteString("Write messages like a teammate. Answer directly, say what you checked or did and what happens next. Skip headings, status labels and raw errors. Only promise scheduled follow-up. Where alerts are authorized, use fleet notify for actionable changes. For urgent warnings send impact, urgency and next action immediately. Keep diagnostics local. If refused, record the unsent warning locally and finish without waiting. Never use fleet ask for warnings.\n")
 	b.WriteString("Use fleet ask for a decision that must precede action. If it prints PARKED (exit 75), stop immediately.\n")
 	if slices.Contains(snap.Capabilities, fleet.CapDispatchAgents) {
 		b.WriteString("For Ops dispatches, schedule changes, pauses, memory writes, metrics and artifacts supply --why '<reason and supporting evidence>' on each fleet command. Review decisions use their own reasoning argument. Use fleet ops log --json to inspect past decisions and corrections.\n")

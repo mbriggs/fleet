@@ -7,8 +7,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -16,7 +14,6 @@ import (
 	"github.com/mbriggs/fleet/internal/daemon"
 	"github.com/mbriggs/fleet/internal/fleet"
 	"github.com/mbriggs/fleet/internal/store"
-	"github.com/mbriggs/fleet/internal/telegram"
 	"github.com/mbriggs/fleet/internal/web"
 )
 
@@ -34,22 +31,9 @@ func runDaemonForever(paths fleet.Paths) error {
 		return err
 	}
 
-	// Resolving Telegram's secrets can wait on 1Password or a Keychain prompt, so do it
-	// after the daemon is serving.
-	var outbound daemon.Outbound
-	var newTelegram func() *telegram.Client
-	if cfg.Telegram.Enabled {
-		outbound = daemon.OutboundPending
-		newTelegram = func() *telegram.Client {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			return buildTelegramClient(ctx, cfg, resolvedPaths.SecretsFile)
-		}
-	}
-
 	// Boot Daemon FIRST so daemon.lock is held exclusively before initializing
 	// web.token/web.cookie or touching listener sockets.
-	d, err := daemon.Boot(context.Background(), resolvedPaths, cfg, outbound)
+	d, err := daemon.Boot(context.Background(), resolvedPaths, cfg)
 	if err != nil {
 		return err
 	}
@@ -67,7 +51,7 @@ func runDaemonForever(paths fleet.Paths) error {
 		return err
 	}
 
-	wg := spawnSubsystems(resolvedPaths, cfg, webToken, cookieSecret, d, listeners, newTelegram)
+	wg := spawnSubsystems(resolvedPaths, cfg, webToken, cookieSecret, d, listeners)
 
 	urlHost := fleet.FormatURLHost(cfg.BindHost)
 	slog.Info("fleet daemon started",
@@ -155,7 +139,6 @@ func spawnSubsystems(
 	cookieSecret string,
 	d *daemon.Daemon,
 	listeners boundListeners,
-	newTelegram func() *telegram.Client,
 ) *sync.WaitGroup {
 	ctx := d.ShutdownContext()
 	adminHandler := web.BuildAdminSocketHandler(d)
@@ -193,94 +176,7 @@ func spawnSubsystems(
 		d.RunSchedulerLoop()
 	}()
 
-	if newTelegram != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			runTelegram(ctx, d, newTelegram, telegramSlowStart)
-		}()
-	}
 	return &wg
-}
-
-// telegramSlowStart is how long secrets may take before Fleet asks for help. It exceeds the
-// 1Password timeout, after which only a Keychain prompt can still be waiting.
-const telegramSlowStart = 30 * time.Second
-
-// runTelegram connects Telegram and polls it until shutdown. A Keychain prompt can hold
-// newClient indefinitely and cannot be cancelled, so shutdown abandons it.
-func runTelegram(ctx context.Context, d *daemon.Daemon, newClient func() *telegram.Client, slow time.Duration) {
-	ready := make(chan *telegram.Client, 1)
-	go func() { ready <- newClient() }()
-	timer := time.NewTimer(slow)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			const msg = "Telegram is waiting for its secrets. Approve the macOS Keychain prompt for fleet."
-			slog.Warn(msg)
-			daemon.SendMacOSNotification(ctx, "fleet", msg)
-		case client := <-ready:
-			if client == nil {
-				d.ReportTelegramInitError("Telegram enabled in config.toml but client failed to initialize (check secrets.toml)")
-				return
-			}
-			d.ConnectOutbound(telegram.NewOutbound(client))
-			telegram.RunPollingLoop(client, d)
-			return
-		}
-	}
-}
-
-func buildTelegramClient(ctx context.Context, cfg fleet.Config, secretsPath string) *telegram.Client {
-	if !cfg.Telegram.Enabled {
-		return nil
-	}
-	secrets, err := store.LoadSecrets(secretsPath)
-	if err != nil {
-		slog.Warn("failed to load secrets for Telegram", "error", err)
-		return nil
-	}
-	keys := []string{cfg.Telegram.TokenSecret}
-	if cfg.Telegram.UserIDSecret != nil && strings.TrimSpace(*cfg.Telegram.UserIDSecret) != "" {
-		keys = append(keys, *cfg.Telegram.UserIDSecret)
-	}
-	resolved, err := secrets.ResolveNames(ctx, keys, cfg.DaemonPath)
-	if err != nil {
-		slog.Warn("could not resolve Telegram secrets", "error", err)
-		return nil
-	}
-	token, ok := resolved[cfg.Telegram.TokenSecret]
-	if !ok || strings.TrimSpace(token) == "" {
-		return nil
-	}
-
-	var allowedUserID int64
-	if cfg.Telegram.AllowedUserID != nil {
-		allowedUserID = *cfg.Telegram.AllowedUserID
-	} else if cfg.Telegram.UserIDSecret != nil {
-		rawID := strings.TrimSpace(resolved[*cfg.Telegram.UserIDSecret])
-		parsed, parseErr := strconv.ParseInt(rawID, 10, 64)
-		if parseErr != nil {
-			return nil
-		}
-		allowedUserID = parsed
-	} else {
-		return nil
-	}
-
-	apiBase := ""
-	if cfg.Telegram.APIBaseURL != nil {
-		apiBase = *cfg.Telegram.APIBaseURL
-	}
-	client, err := telegram.NewClient(token, allowedUserID, apiBase)
-	if err != nil {
-		slog.Warn("could not initialize Telegram client", "error", err)
-		return nil
-	}
-	return client
 }
 
 func waitForShutdownSignal() {

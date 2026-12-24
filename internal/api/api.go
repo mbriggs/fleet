@@ -14,21 +14,19 @@ type ErrorResponse struct {
 }
 
 type HealthResponse struct {
-	Version             string                    `json:"version"`
-	DashboardURL        string                    `json:"dashboard_url"`
-	AgentsCount         int                       `json:"agents_count"`
-	RunningSessions     int                       `json:"running_sessions"`
-	ParkedSessions      int                       `json:"parked_sessions"`
-	PendingQuestions    int                       `json:"pending_questions"`
-	StartedAt           *fleet.Timestamp          `json:"started_at"`
-	UptimeSecs          uint64                    `json:"uptime_secs"`
-	InterruptedOnBoot   int                       `json:"interrupted_on_boot"`
-	TrippedCircuits     int                       `json:"tripped_circuits"`
-	FailedNotifications int                       `json:"failed_notifications"`
-	Telegram            fleet.TelegramHealthState `json:"telegram"`
-	Scheduler           fleet.SchedulerHealth     `json:"scheduler"`
-	OpsWatchdog         *fleet.OpsWatchdogState   `json:"ops_watchdog"`
-	OpsChecks           []fleet.OpsCheck          `json:"ops_checks"`
+	Version           string                  `json:"version"`
+	DashboardURL      string                  `json:"dashboard_url"`
+	AgentsCount       int                     `json:"agents_count"`
+	RunningSessions   int                     `json:"running_sessions"`
+	ParkedSessions    int                     `json:"parked_sessions"`
+	PendingQuestions  int                     `json:"pending_questions"`
+	StartedAt         *fleet.Timestamp        `json:"started_at"`
+	UptimeSecs        uint64                  `json:"uptime_secs"`
+	InterruptedOnBoot int                     `json:"interrupted_on_boot"`
+	TrippedCircuits   int                     `json:"tripped_circuits"`
+	Scheduler         fleet.SchedulerHealth   `json:"scheduler"`
+	OpsWatchdog       *fleet.OpsWatchdogState `json:"ops_watchdog"`
+	OpsChecks         []fleet.OpsCheck        `json:"ops_checks"`
 	// MacOSNotifications says that Fleet itself shows alerts on this Mac, so an app needn't.
 	MacOSNotifications bool `json:"macos_notifications"`
 }
@@ -134,7 +132,6 @@ type SessionEventDTO struct {
 	CreatedAt   fleet.Timestamp `json:"created_at"`
 }
 
-// QuestionDTO intentionally omits external_id so Telegram message IDs never leak onto the wire.
 type QuestionDTO struct {
 	ID         fleet.QuestionID     `json:"id"`
 	SessionID  *fleet.SessionID     `json:"session_id"`
@@ -147,16 +144,13 @@ type QuestionDTO struct {
 	AnsweredAt *fleet.Timestamp     `json:"answered_at"`
 }
 
-// NotificationDTO intentionally omits external_id so Telegram message IDs never leak onto the wire.
 type NotificationDTO struct {
-	ID             fleet.NotificationID     `json:"id"`
-	SessionID      *fleet.SessionID         `json:"session_id"`
-	AgentID        *fleet.AgentID           `json:"agent_id"`
-	Source         fleet.NotificationSource `json:"source"`
-	DeliveryStatus fleet.DeliveryStatus     `json:"delivery_status"`
-	DeliveryError  *string                  `json:"delivery_error"`
-	Body           string                   `json:"body"`
-	CreatedAt      fleet.Timestamp          `json:"created_at"`
+	ID        fleet.NotificationID     `json:"id"`
+	SessionID *fleet.SessionID         `json:"session_id"`
+	AgentID   *fleet.AgentID           `json:"agent_id"`
+	Source    fleet.NotificationSource `json:"source"`
+	Body      string                   `json:"body"`
+	CreatedAt fleet.Timestamp          `json:"created_at"`
 }
 
 type ConversationSessionDTO struct {
@@ -457,14 +451,12 @@ func ToQuestionDTO(q fleet.QuestionRecord) QuestionDTO {
 
 func ToNotificationDTO(n fleet.NotificationRecord) NotificationDTO {
 	return NotificationDTO{
-		ID:             n.ID,
-		SessionID:      n.SessionID,
-		AgentID:        n.AgentID,
-		Source:         n.Source,
-		DeliveryStatus: n.DeliveryStatus,
-		DeliveryError:  n.DeliveryError,
-		Body:           n.Body,
-		CreatedAt:      n.CreatedAt,
+		ID:        n.ID,
+		SessionID: n.SessionID,
+		AgentID:   n.AgentID,
+		Source:    n.Source,
+		Body:      n.Body,
+		CreatedAt: n.CreatedAt,
 	}
 }
 

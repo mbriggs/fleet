@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
@@ -19,25 +18,21 @@ import (
 )
 
 const (
-	sessionColumns       = "id, agent_id, routine_id, thread_id, trigger_kind, handoff_mode, status, snapshot_json, harness, model, native_session_id, workdir, lane_branch, workspace_mode, pgid, prompt, summary, error, exit_code, input_tokens, output_tokens, cost_usd, turns, duration_ms, post_check_passed, pr_url, rating, feedback_note, log_path, reply_channel, created_at, started_at, finished_at, outcome, outcome_detail"
-	questionColumns      = "id, session_id, agent_id, status, body, options_json, answer, external_id, delivery_status, delivery_attempts, next_delivery_at, delivery_error, approval_json, created_at, answered_at"
-	notificationColumns  = "id, session_id, agent_id, source, delivery_status, delivery_attempts, next_delivery_at, delivery_error, body, external_id, created_at"
-	outboundReplyColumns = "id, session_id, agent_id, body, delivery_status, delivery_attempts, next_delivery_at, delivery_error, external_id, created_at"
-	runtimeColumns       = "agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at"
-	oneShotColumns       = "id, agent_id, routine_id, prompt_override, run_at, status, session_id, created_at"
-
-	failedNotificationsWindow = 24 * time.Hour
+	sessionColumns      = "id, agent_id, routine_id, thread_id, trigger_kind, handoff_mode, status, snapshot_json, harness, model, native_session_id, workdir, lane_branch, workspace_mode, pgid, prompt, summary, error, exit_code, input_tokens, output_tokens, cost_usd, turns, duration_ms, post_check_passed, pr_url, rating, feedback_note, log_path, created_at, started_at, finished_at, outcome, outcome_detail"
+	questionColumns     = "id, session_id, agent_id, status, body, options_json, answer, approval_json, created_at, answered_at"
+	notificationColumns = "id, session_id, agent_id, source, body, created_at"
+	runtimeColumns      = "agent_id, routine_id, schedule_state, consecutive_failures, tripped_error, last_scheduled_at, updated_at"
+	oneShotColumns      = "id, agent_id, routine_id, prompt_override, run_at, status, session_id, created_at"
 )
 
 // HealthDBCounts holds lightweight health counters fetched in a single read pass.
 type HealthDBCounts struct {
-	RunningSessions     int
-	ParkedSessions      int
-	PendingQuestions    int
-	TrippedCircuits     int
-	FailedNotifications int
-	LastOpsCompletedAt  *fleet.Timestamp
-	WatchdogState       *fleet.OpsWatchdogState
+	RunningSessions    int
+	ParkedSessions     int
+	PendingQuestions   int
+	TrippedCircuits    int
+	LastOpsCompletedAt *fleet.Timestamp
+	WatchdogState      *fleet.OpsWatchdogState
 }
 
 // Database owns the single-connection WAL SQLite pool and exposes typed persistence methods.
@@ -130,26 +125,6 @@ func (d *Database) Close() error {
 		return nil
 	}
 	return d.db.Close()
-}
-
-func (d *Database) GetTelegramOffset(ctx context.Context) (int64, error) {
-	var offset int64
-	err := d.db.QueryRowContext(ctx, "SELECT last_update_id FROM telegram_state WHERE id = 1").Scan(&offset)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, sqlErr(err)
-	}
-	return offset, nil
-}
-
-func (d *Database) SetTelegramOffset(ctx context.Context, offset int64) error {
-	_, err := d.db.ExecContext(ctx, `
-		INSERT INTO telegram_state (id, last_update_id) VALUES (1, ?)
-		ON CONFLICT(id) DO UPDATE SET last_update_id = MAX(last_update_id, excluded.last_update_id)
-	`, offset)
-	return sqlErr(err)
 }
 
 func (d *Database) GetOpsWatchdogState(ctx context.Context) (*fleet.OpsWatchdogState, error) {
@@ -263,26 +238,17 @@ func (d *Database) CollectHealthCounts(ctx context.Context, opsAgentID *fleet.Ag
 			lastOps = &ts
 		}
 	}
-	failedSince := fleet.NewTimestamp(time.Now().UTC().Add(-failedNotificationsWindow))
-	failedNotifs, err := queryCount(ctx, d.db,
-		"SELECT COUNT(*) FROM notifications WHERE delivery_status = 'failed' AND created_at >= ?",
-		failedSince,
-	)
-	if err != nil {
-		return HealthDBCounts{}, err
-	}
 	wdState, err := d.GetOpsWatchdogState(ctx)
 	if err != nil {
 		return HealthDBCounts{}, err
 	}
 	return HealthDBCounts{
-		RunningSessions:     running,
-		ParkedSessions:      parked,
-		PendingQuestions:    pendingQuestions,
-		TrippedCircuits:     trippedCircuits,
-		FailedNotifications: failedNotifs,
-		LastOpsCompletedAt:  lastOps,
-		WatchdogState:       wdState,
+		RunningSessions:    running,
+		ParkedSessions:     parked,
+		PendingQuestions:   pendingQuestions,
+		TrippedCircuits:    trippedCircuits,
+		LastOpsCompletedAt: lastOps,
+		WatchdogState:      wdState,
 	}, nil
 }
 
@@ -295,9 +261,9 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func queryCount(ctx context.Context, q queryer, sqlStr string, args ...any) (int, error) {
+func queryCount(ctx context.Context, q queryer, sqlStr string) (int, error) {
 	var cnt int64
-	if err := q.QueryRowContext(ctx, sqlStr, args...).Scan(&cnt); err != nil {
+	if err := q.QueryRowContext(ctx, sqlStr).Scan(&cnt); err != nil {
 		return 0, sqlErr(err)
 	}
 	return int(max(cnt, 0)), nil

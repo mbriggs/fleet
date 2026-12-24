@@ -9,7 +9,7 @@ test('agent updates sit between quiet checks and after the last skipped run', as
     questions: [], notifications: [],
   }));
   sessions[2].notifications = [
-    { session_id: null, created_at: at('20:40'), body: 'Telegram update' },
+    { session_id: null, created_at: at('20:40'), body: 'Agent update' },
     { session_id: null, created_at: at('18:39'), body: 'Earlier alert' },
   ];
   const detail = await fleet.api('/api/agents/ops');
@@ -19,7 +19,7 @@ test('agent updates sit between quiet checks and after the last skipped run', as
   await openAgent(page, fleet, 'ops');
   await expect(page.locator('#convInner > .session')).toHaveCount(3);
   await expect(page.locator('#convInner > .session, #convInner > .msg')).toHaveText([
-    /Skipped/, /Earlier alert/, /Skipped/, /Skipped/, /Telegram update/,
+    /Skipped/, /Earlier alert/, /Skipped/, /Skipped/, /Agent update/,
   ]);
   await expect(page.locator('.session .msg')).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });

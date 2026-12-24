@@ -74,8 +74,7 @@ struct SummaryView: View {
     private var standing: String {
         guard let summary = store.summary else { return next ?? "What happened in the last day, in a minute" }
         let name = cleanLine(summary.agentId), day = dayName(summary.updatedAt)
-        let sent = summary.deliveredAt.map { ", sent to you at " + clock($0) } ?? ""
-        return (summary.updatedAt.timeIntervalSince(summary.createdAt) > 60 ? "Updated" : "Written") + " by \(name) " + (day.isEmpty ? "today" : day.lowercased() == "yesterday" ? "yesterday" : "on " + day) + " at " + clock(summary.updatedAt) + sent
+        return (summary.updatedAt.timeIntervalSince(summary.createdAt) > 60 ? "Updated" : "Written") + " by \(name) " + (day.isEmpty ? "today" : day.lowercased() == "yesterday" ? "yesterday" : "on " + day) + " at " + clock(summary.updatedAt)
     }
 
     private var next: String? { routine?.nextRunAt.map { "The first one comes " + (Calendar.current.isDate($0, inSameDayAs: now) ? "today" : "on " + $0.formatted(.dateTime.weekday(.wide))) + " at " + clock($0) } }

@@ -399,18 +399,6 @@ func (id *OneShotID) UnmarshalText(text []byte) error {
 	return nil
 }
 
-type OutboundReplyID string
-
-func NewOutboundReplyID() OutboundReplyID { return OutboundReplyID(uuid.NewString()) }
-
-func ParseOutboundReplyID(raw string) (OutboundReplyID, error) {
-	s, err := validateOpaqueID(raw, "outbound reply id")
-	return OutboundReplyID(s), err
-}
-
-func (id OutboundReplyID) String() string { return string(id) }
-func (id OutboundReplyID) Short() string  { return shortID(string(id)) }
-
 // RelMemoryPath is a validated relative Markdown path under $FLEET_HOME/memory/.
 type RelMemoryPath string
 

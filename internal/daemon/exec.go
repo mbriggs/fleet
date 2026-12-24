@@ -88,7 +88,6 @@ func (d *Daemon) runSessionLifecycle(session fleet.SessionRecord, overlap fleet.
 	d.maybeResumeQueuedAnswer(session.ID, finalStatus, qa)
 	if finalStatus != fleet.StatusParked {
 		if finalRec, found, err := d.db.GetSession(dbCtx, session.ID); err == nil && found {
-			d.enqueueAndDeliverSessionReply(dbCtx, finalRec)
 			if needsFailurePatrol(finalRec) {
 				if err := d.queueFailurePatrol(dbCtx, session.AgentID); err != nil {
 					slog.Warn("queue failure patrol", "error", err)

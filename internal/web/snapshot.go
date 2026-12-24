@@ -58,7 +58,6 @@ func (h handlers) snapshot(ctx context.Context, caller fleet.Caller, now time.Ti
 	out.Health = api.SnapshotHealth{
 		Version:            fleet.Version,
 		TrippedCircuits:    health.TrippedCircuits,
-		Telegram:           api.SnapshotTelegram{State: health.Telegram.State},
 		OpsChecks:          health.OpsChecks,
 		MacOSNotifications: h.d.Config().MacOSNotifications,
 	}
@@ -97,17 +96,11 @@ func (h handlers) snapshot(ctx context.Context, caller fleet.Caller, now time.Ti
 		return out, err
 	}
 
-	if health.FailedNotifications > 0 {
-		sent, err := h.d.ListNotifications(ctx, caller, nil, &yesterday, 500)
-		if err != nil {
-			return out, err
-		}
-		for _, n := range sent {
-			if n.DeliveryStatus == fleet.DeliveryFailed {
-				out.Undelivered = append(out.Undelivered, api.ToNotificationDTO(n))
-			}
-		}
+	updates, err := h.d.ListNotifications(ctx, caller, nil, &yesterday, api.SnapshotUpdates)
+	if err != nil {
+		return out, err
 	}
+	out.Updates = mapped(updates, api.ToNotificationDTO)
 	return out, nil
 }
 

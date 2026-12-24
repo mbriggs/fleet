@@ -2,53 +2,13 @@ package api
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
-func TestLiveEventStripsExternalIDAndProjectsAllEventKinds(t *testing.T) {
+func TestLiveEventProjectsAllEventKinds(t *testing.T) {
 	t.Parallel()
-	ext := "telegram-secret-msg-42"
-	q := fleet.QuestionRecord{
-		ID:         "q-1",
-		Status:     fleet.QuestionPending,
-		Body:       "ship?",
-		Options:    []string{"yes"},
-		ExternalID: &ext,
-		CreatedAt:  fleet.Now(),
-	}
-	rawQ, err := MarshalLiveEvent(fleet.DomainEvent{
-		Type:     fleet.DomainQuestionCreated,
-		Question: &q,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(rawQ), "external_id") || strings.Contains(string(rawQ), ext) {
-		t.Fatalf("QuestionCreated leaked external_id: %s", rawQ)
-	}
-
-	n := fleet.NotificationRecord{
-		ID:             "n-1",
-		Source:         fleet.NotifySourceAgent,
-		DeliveryStatus: fleet.DeliveryDelivered,
-		Body:           "done",
-		ExternalID:     &ext,
-		CreatedAt:      fleet.Now(),
-	}
-	rawN, err := MarshalLiveEvent(fleet.DomainEvent{
-		Type:         fleet.DomainNotificationCreated,
-		Notification: &n,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(rawN), "external_id") || strings.Contains(string(rawN), ext) {
-		t.Fatalf("NotificationCreated leaked external_id: %s", rawN)
-	}
-
 	// Verify all SessionEventKind variants project with expected payload_json presence.
 	tid := "t1"
 	pre := int64(12000)

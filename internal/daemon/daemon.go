@@ -6,29 +6,14 @@ import (
 	"log/slog"
 	"os"
 	"sync"
-	"sync/atomic"
 
 	"github.com/mbriggs/fleet/internal/fleet"
 	"github.com/mbriggs/fleet/internal/store"
 	"github.com/mbriggs/fleet/internal/workspace"
 )
 
-// Outbound is the narrow outbound channel interface (implemented by internal/telegram.Outbound).
-// Each send returns every delivered external chunk ID so multi-chunk messages remain reply-routable.
-type Outbound interface {
-	SendNotification(ctx context.Context, agentID *fleet.AgentID, body string) ([]string, error)
-	SendQuestion(ctx context.Context, questionID fleet.QuestionID, agentID *fleet.AgentID, body string, options []string) ([]string, error)
-	SendReply(ctx context.Context, body string) ([]string, error)
-}
-
-type outboundPending struct{ Outbound }
-
-// OutboundPending tells Boot that the channel is still being set up. Messages queue as
-// pending, without using up delivery attempts, until ConnectOutbound supplies it.
-var OutboundPending Outbound = outboundPending{}
-
 // Daemon is the single authoritative capability facade owning every domain invariant,
-// session actor, and persistence transition. Transports (web, telegram, CLI) call only Daemon.
+// session actor, and persistence transition. Transports (web, CLI) call only Daemon.
 type Daemon struct {
 	paths      fleet.Paths
 	configMu   sync.RWMutex
@@ -38,9 +23,6 @@ type Daemon struct {
 	memory     *store.MemoryStore
 	workspaces *workspace.Manager
 	events     *EventBus
-	outbound   atomic.Pointer[Outbound]
-	connecting atomic.Bool // outbound is expected but not ready
-	delivering sync.Map    // typed outbox row IDs currently being sent
 	reg        *sessionRegistry
 	telemetry  *daemonTelemetry
 	opsClock   opsCheckClock
@@ -53,7 +35,7 @@ type Daemon struct {
 
 // Boot acquires the exclusive instance lock on $FLEET_HOME/daemon.lock, opens SQLite,
 // syncs memory FTS, recovers interrupted sessions + reaps verified orphan PGIDs.
-func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config, outbound Outbound) (*Daemon, error) {
+func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config) (*Daemon, error) {
 	if err := cfg.ValidateReliability(); err != nil {
 		return nil, err
 	}
@@ -96,20 +78,6 @@ func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config, outbound Out
 	}
 
 	startedAt := fleet.Now()
-	var initTG fleet.TelegramHealthState
-	connecting := outbound == OutboundPending
-	switch {
-	case connecting:
-		outbound = nil
-		initTG = fleet.TelegramHealthInitFailed(telegramConnectingMessage)
-	case outbound != nil:
-		initTG = fleet.TelegramHealthConnected(nil, 0)
-	case cfg.Telegram.Enabled:
-		initTG = fleet.TelegramHealthInitFailed("Telegram enabled in config.toml but client failed to initialize (check secrets.toml)")
-	default:
-		initTG = fleet.TelegramHealthDisabled()
-	}
-
 	sCtx, sCancel := context.WithCancel(context.Background())
 	d := &Daemon{
 		paths:          paths,
@@ -120,15 +88,10 @@ func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config, outbound Out
 		workspaces:     workspace.NewManager(),
 		events:         newEventBus(),
 		reg:            newSessionRegistry(),
-		telemetry:      newDaemonTelemetry(startedAt, len(interrupted), initTG),
+		telemetry:      newDaemonTelemetry(startedAt, len(interrupted)),
 		shutdownCtx:    sCtx,
 		shutdownCancel: sCancel,
 		lockFile:       lockFile,
-	}
-
-	d.connecting.Store(connecting)
-	if outbound != nil {
-		d.outbound.Store(&outbound)
 	}
 
 	if len(interrupted) > 0 {
@@ -141,25 +104,6 @@ func Boot(ctx context.Context, paths fleet.Paths, cfg fleet.Config, outbound Out
 		})
 	}
 	return d, nil
-}
-
-// ConnectOutbound supplies the channel promised by OutboundPending. Queued messages go out
-// on the next outbox flush.
-func (d *Daemon) ConnectOutbound(outbound Outbound) {
-	d.outbound.Store(&outbound)
-	d.connecting.Store(false)
-	d.updateTelemetry(func(t *daemonTelemetry) bool {
-		t.telegram = fleet.TelegramHealthConnected(nil, 0)
-		return true
-	})
-}
-
-// channel returns the outbound channel, or nil when none is ready.
-func (d *Daemon) channel() Outbound {
-	if p := d.outbound.Load(); p != nil {
-		return *p
-	}
-	return nil
 }
 
 func (d *Daemon) Paths() fleet.Paths { return d.paths }
@@ -238,12 +182,4 @@ func (d *Daemon) IssueWebAuthNonce(caller fleet.Caller) (string, error) {
 // ConsumeWebAuthNonce consumes a single-use browser auth nonce if valid and unexpired.
 func (d *Daemon) ConsumeWebAuthNonce(nonce string) bool {
 	return d.reg.consumeWebAuthNonce(nonce)
-}
-
-func (d *Daemon) GetTelegramOffset(ctx context.Context) (int64, error) {
-	return d.db.GetTelegramOffset(ctx)
-}
-
-func (d *Daemon) SetTelegramOffset(ctx context.Context, offset int64) error {
-	return d.db.SetTelegramOffset(ctx, offset)
 }
