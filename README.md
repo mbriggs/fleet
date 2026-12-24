@@ -344,7 +344,11 @@ Fleet listens only on this Mac. To reach the dashboard from your phone, put [Tai
    fleet open --remote
    ```
 
-Anyone who logs in has full operator access. Browsers send the login cookie to every port on this Mac's Tailscale name, so don't serve apps you don't trust on its other ports. Run `tailscale serve reset` to remove everything this Mac serves over Tailscale.
+To put the iPhone app on your own phone, add your Apple account in Xcode under Settings > Accounts, connect the phone, turn on Developer Mode there (Settings > Privacy & Security), and run `bin/phone-app install`. It stops opening after a year with a paid developer account, or 7 days with a free one. Running the command again renews it.
+
+The iPhone app signs in with the same link. Copy it on your Mac, then paste it into the app within 30 seconds.
+
+Anyone who logs in has full operator access. Every login shares one secret, so to shut out a lost phone, delete `$FLEET_HOME/web.cookie` and run `fleet restart`. That logs out every browser and phone. Browsers send the login cookie to every port on this Mac's Tailscale name, so don't serve apps you don't trust on its other ports. Run `tailscale serve reset` to remove everything this Mac serves over Tailscale.
 
 ### Connect Telegram
 
@@ -417,6 +421,8 @@ Local checks expect Go 1.27+, `golangci-lint`, `govulncheck`, `biome`, and `shel
 make check        # gofmt, go vet, golangci-lint, mod audit, govulncheck, biome, shellcheck, go test -race, bin/crap
 make crap-report  # Print top CRAP scores without failing the gate
 make e2e          # Playwright dashboard journeys against real fleet daemons
+make mac-test     # Swift tests for both apps, some against a real fleet daemon
+make phone-walks  # The iPhone app in the simulator, folded and open
 bin/verify        # Full landing gate on a clean committed tree; stamps HEAD^{tree}
 ```
 
@@ -430,3 +436,9 @@ cd tests/e2e && npx playwright test -g "parked question"
 ```
 
 To test against a specific binary, set `FLEET_BIN=/path/to/fleet`. Failed runs save a Playwright trace, screenshot, and daemon log under `tests/e2e/test-results/`.
+
+### App tests
+
+`make mac-test` runs the Swift tests that the Mac and iPhone apps share. `DaemonTests.swift` runs the apps' networking against a real daemon, which `bin/test-daemon` starts in a temporary directory. Without `FLEET_BIN` those tests are skipped, so a bare `swift test` still works.
+
+`make phone-walks` goes through the iPhone app in a simulated iPhone Duo of its own, named "Fleet checks". To run a single walk, use `bin/phone-walks testBackLeadsTheWayYouCame`. `bin/verify` skips the walks when they have already passed on the same app.

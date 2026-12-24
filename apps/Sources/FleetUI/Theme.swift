@@ -102,6 +102,7 @@ enum Archivo {
     private static var made: [Key: Font] = [:]
 
     static func font(_ size: Double, weight: Double, width: Double) -> Font {
+        let size = TypeSize.of(size)
         let key = Key(size: size, weight: weight, width: width)
         if let font = made[key] { return font }
         guard let base else { return .system(size: size, weight: weight >= 600 ? .semibold : .regular) }
@@ -122,12 +123,25 @@ extension Bundle {
     }()
 }
 
+/// Sizes are the Mac's. A phone is read from closer but touched, and follows the size you chose for all its apps.
+enum TypeSize {
+    @MainActor static func of(_ size: Double) -> Double {
+        #if os(macOS)
+        size
+        #else
+        UIFontMetrics.default.scaledValue(for: size * 1.15)
+        #endif
+    }
+}
+
 extension Font {
     @MainActor static func fleet(_ size: Double, _ weight: Double = 400, width: Double = 100) -> Font {
         Archivo.font(size, weight: weight, width: width)
     }
 
-    static func time(_ size: Double) -> Font { .system(size: size, design: .monospaced) }
+    @MainActor static func time(_ size: Double) -> Font { code(size) }
+    @MainActor static func code(_ size: Double, weight: Weight = .regular) -> Font { .system(size: TypeSize.of(size), weight: weight, design: .monospaced) }
+    @MainActor static func prose(_ size: Double, weight: Weight = .regular) -> Font { .system(size: TypeSize.of(size), weight: weight) }
 }
 
 /// The agent's name as mirrored pixels, the same as agentGlyph in the web dashboard.
@@ -207,13 +221,18 @@ struct FleetButton: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let ink = look == .solid && ink == Theme.text ? Theme.accent : ink
+        #if os(macOS)
+        let tall = 0.0
+        #else
+        let tall = 44.0
+        #endif
         return configuration.label
             .font(look == .plain ? .fleet(13, 520) : .fleet(14, 600))
             .multilineTextAlignment(.leading)
             .foregroundStyle(look == .solid ? ground : ink)
             .padding(.horizontal, look == .plain ? 0 : 14)
             .padding(.vertical, look == .plain ? 0 : 8)
-            .frame(maxWidth: stretch ? .infinity : nil, alignment: .leading)
+            .frame(maxWidth: stretch ? .infinity : nil, minHeight: tall, alignment: .leading)
             .background(look == .solid ? ink : ink.opacity(look == .plain ? 0 : configuration.isPressed ? 0.16 : 0.08), in: .rect(cornerRadius: 7))
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.8 : 1)
             .contentShape(.rect)
@@ -243,7 +262,15 @@ struct Wrap: Layout {
             if x > 0, x + size.width > width { (x, y, row) = (0, y + row + spacing, 0) }
             defer { x += size.width + spacing; row = max(row, size.height) }
             return CGRect(origin: CGPoint(x: x, y: y), size: size)
-        }
+        }.centered()
+    }
+}
+
+extension [CGRect] {
+    /// Lines up what's in each row by its middle.
+    fileprivate func centered() -> [CGRect] {
+        let tall = Dictionary(map { ($0.minY, $0.height) }, uniquingKeysWith: Swift.max)
+        return map { $0.offsetBy(dx: 0, dy: (tall[$0.minY]! - $0.height) / 2) }
     }
 }
 
@@ -263,11 +290,11 @@ func clock(_ date: Date) -> String {
     phrases.reduce(into: AttributedString()) { out, phrase in
         var run = AttributedString(phrase.text)
         if phrase.isCode {
-            run.font = .system(size: isProse ? size * 0.85 : size - 1.5, weight: phrase.isBold ? .semibold : .regular, design: .monospaced)
+            run.font = .code(isProse ? size * 0.85 : size - 1.5, weight: phrase.isBold ? .semibold : .regular)
             if !isProse { run.backgroundColor = Theme.muted.opacity(0.13) }
         } else if phrase.isBold {
             // Archivo is variable, so the system can't find its bold by itself.
-            run.font = isProse ? .system(size: size, weight: .semibold) : .fleet(size, weight, width: width)
+            run.font = isProse ? .prose(size, weight: .semibold) : .fleet(size, weight, width: width)
         }
         if let links, let link = phrase.link {
             run.link = link

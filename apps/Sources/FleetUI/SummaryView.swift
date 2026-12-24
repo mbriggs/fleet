@@ -10,6 +10,7 @@ struct SummaryView: View {
     @State private var updates: [Update] = []
     @State private var isWide = true
     @State private var isWidest = false
+    @Environment(\.isNarrow) private var isNarrow
 
     private var ops: Agent? { store.snapshot.agents.first(where: \.isOps) }
     /// The routine that writes it, going by its name.
@@ -86,30 +87,29 @@ struct SummaryView: View {
     private func hero(_ page: SummaryPage?) -> some View {
         let headline = page.map { $0.headline.isEmpty ? "Daily summary" : $0.headline } ?? (routine == nil ? "Ops can tell you about your day" : "There’s no summary yet")
         return VStack(alignment: .leading, spacing: 30) {
-            HStack(alignment: .top, spacing: 20) {
-                Button { if let ops { state.openDefinition(of: ops.name, store) } } label: { Glyph(ops?.name ?? "ops", size: 56, color: Theme.barOps).contentShape(.rect) }
+            Hero(hasActions: store.summary?.sessionId.isEmpty == false) {
+                Button { if let ops { state.openDefinition(of: ops.name) } } label: { Glyph(ops?.name ?? "ops", size: Measure.crest, color: Theme.barOps).contentShape(.rect) }
                     .buttonStyle(.plain).disabled(ops == nil).help("Open \(ops?.name ?? "Ops")").accessibilityLabel("Open Ops").padding(.top, 5)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(message(headline, size: headline.count > 90 ? 25 : 31, bold: 760, width: 88, links: Theme.paper)).font(.fleet(headline.count > 90 ? 25 : 31, 700, width: 88))
+            } words: {
+                Group {
+                    let size = headline.count > 90 ? min(25, Measure.headline) : Measure.headline
+                    Text(message(headline, size: size, bold: 760, width: 88, links: Theme.paper)).font(.fleet(size, 700, width: 88))
                         .lineSpacing(1).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 820, alignment: .leading).accessibilityAddTraits(.isHeader)
                     if let rest = page?.rest, !rest.isEmpty { Text(message(rest, size: 15, links: Theme.paper)).font(.fleet(15)).lineSpacing(4.5).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 660, alignment: .leading) }
                     Text(verbatim: standing).font(.fleet(13.5)).foregroundStyle(Theme.heroMuted)
                 }
                 .textSelection(.enabled)
-                Spacer(minLength: 12)
-                HStack(spacing: 6) {
-                    if let run = store.summary?.sessionId, !run.isEmpty {
-                        Button("Open run") { Task { do { state.open(try await store.session(run), from: store) } catch { store.report((error as? FleetError)?.text ?? "Couldn’t open the run.", "summary") } } }
-                            .buttonStyle(FleetButton(look: .outline, ink: Theme.paper)).help("The run that wrote this")
-                    }
-                    CloseButton(name: "Daily summary", escapes: state.overlay == nil, ink: Theme.paper) { state.back(store) }
+            } corner: {
+                if let run = store.summary?.sessionId, !run.isEmpty {
+                    Button("Open run") { state.follow(run: run) { store.report($0, "summary") } }
+                        .buttonStyle(FleetButton(look: .outline, ink: Theme.paper)).help("The run that wrote this")
                 }
-                .fixedSize()
+                CloseButton(name: "Daily summary", escapes: state.overlay == nil, ink: Theme.paper) { state.back() }
             }
             DayCrowd(store: store, state: state, now: now, isShown: state.page == .summary).padding(.trailing, Measure.edge - 20)
         }
         .foregroundStyle(Theme.paper).padding(.leading, Measure.edge).padding(.trailing, 20).padding(.top, 22).padding(.bottom, 20)
-        .frame(maxWidth: .infinity, alignment: .leading).background(Theme.hero)
+        .frame(maxWidth: .infinity, alignment: .leading).crowned(Theme.hero)
     }
 
     // MARK: What it says
@@ -148,11 +148,14 @@ struct SummaryView: View {
                     ForEach(Array(section.items.enumerated()), id: \.offset) { index, item in
                         if index > 0 { Theme.ink.opacity(0.18).frame(height: 1) }
                         link(item, left) { verb in
-                            HStack(alignment: .center, spacing: 16) {
+                            HStack(alignment: isNarrow ? .top : .center, spacing: 16) {
                                 mark(item, .needsYou, size: 26)
-                                Text(message(item.text, size: 16, links: nil)).font(.fleet(16)).lineSpacing(4.5).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 760, alignment: .leading)
-                                Spacer(minLength: 12)
-                                if let verb { Onward(verb) }
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(message(item.text, size: 16, links: nil)).font(.fleet(16)).lineSpacing(4.5).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 760, alignment: .leading)
+                                    if isNarrow, let verb { Onward(verb) }
+                                }
+                                Spacer(minLength: isNarrow ? 0 : 12)
+                                if !isNarrow, let verb { Onward(verb) }
                             }
                             .padding(.vertical, 5)
                         }
@@ -169,7 +172,7 @@ struct SummaryView: View {
     /// The whole item leads to what it's about, if that's still waiting.
     @ViewBuilder private func link(_ item: SummaryPage.Item, _ left: [Item], @ViewBuilder _ content: (String?) -> some View) -> some View {
         if let waiting = SummaryPage.match(item, left) {
-            Button { state.showActivity(); store.select(waiting) } label: { content(verb(waiting)).contentShape(.rect) }.buttonStyle(InkRow()).help(cleanLine(waiting.title))
+            Button { state.show(waiting) } label: { content(verb(waiting)).contentShape(.rect) }.buttonStyle(InkRow()).help(cleanLine(waiting.title))
         } else { content(nil).textSelection(.enabled) }
     }
 
@@ -197,7 +200,7 @@ struct SummaryView: View {
     /// The agent it's about, in the color of what happened. Without one, a mark of that color.
     @ViewBuilder private func mark(_ item: SummaryPage.Item, _ kind: SummaryPage.Kind, size: Double) -> some View {
         if let agent = item.agent {
-            Button { state.openDefinition(of: agent, store) } label: { Glyph(agent, size: size, color: color(kind)).contentShape(.rect) }.buttonStyle(.plain).help("Open \(agent)").accessibilityLabel("Open \(agent)")
+            Button { state.openDefinition(of: agent) } label: { Glyph(agent, size: size, color: color(kind)).contentShape(.rect) }.buttonStyle(.plain).help("Open \(agent)").accessibilityLabel("Open \(agent)")
         } else {
             Group { if kind == .needsYou { Diamond().fill(Theme.ink) } else { Rectangle().fill(color(kind)) } }
                 .frame(width: kind == .needsYou ? 14 : 10, height: kind == .needsYou ? 14 : 10).frame(width: size, height: size).accessibilityHidden(true)
@@ -220,7 +223,7 @@ struct SummaryView: View {
         if let routine {
             VStack(alignment: .leading, spacing: 12) {
                 Text("\(cleanLine(routine.name)) writes it.").font(.fleet(15))
-                if let ops { Button("Open routine") { state.open(routine: routine.name, of: ops.name, store) }.buttonStyle(FleetButton(look: .outline)).help("When it runs and what it’s told") }
+                if let ops { Button("Open routine") { state.open(routine: routine.name, of: ops.name) }.buttonStyle(FleetButton(look: .outline)).help("When it runs and what it’s told") }
             }
         } else {
             VStack(alignment: .leading, spacing: 14) {
@@ -245,7 +248,7 @@ struct SummaryButton: View {
 
     var body: some View {
         let isUnread = store.summary?.isUnread ?? false, on = state.page == .summary
-        BarButton(title: "Summary", ink: on || isUnread ? Theme.text : Theme.muted) { state.toggle(.summary, store) } mark: {
+        BarButton(title: "Summary", ink: on || isUnread ? Theme.text : Theme.muted) { state.toggle(.summary) } mark: {
             Image(systemName: "sun.horizon").font(.system(size: 13, weight: .medium)).foregroundStyle(on ? Theme.text : isUnread ? Theme.ops : Theme.muted)
                 .overlay(alignment: .topTrailing) { if isUnread { Circle().fill(Theme.ops).frame(width: 7, height: 7).offset(x: 4, y: -3) } }
         }

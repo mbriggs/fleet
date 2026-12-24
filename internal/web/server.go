@@ -35,6 +35,7 @@ func operatorAPIMux(d *daemon.Daemon) *http.ServeMux {
 	mux.HandleFunc("POST /api/auth/nonce", h.apiIssueAuthNonce)
 	mux.HandleFunc("GET /api/doctor", h.apiDoctor)
 	mux.HandleFunc("GET /api/live", h.apiLiveWS)
+	mux.HandleFunc("GET /api/snapshot", h.apiSnapshot)
 
 	mux.HandleFunc("GET /api/agents", h.apiListAgents)
 	mux.HandleFunc("POST /api/agents", h.apiCreateAgent)

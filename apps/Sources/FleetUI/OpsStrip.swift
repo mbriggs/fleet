@@ -24,12 +24,12 @@ struct OpsStrip: View {
     private var row: ScoreRow { ScoreRow(agent: ops.name, routine: "") }
 
     var body: some View {
-        let to = min(state.until ?? now, now), from = to - state.span.seconds
+        let shown = state.timeline.axis(now, width: 1), from = shown.from, to = shown.to
         let track = Track(store.snapshot, agent: ops.name, now: now)
         let missing = [store.loadedFrom, isPartial ? entries.last?.at : nil].compactMap { $0 }.max()
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                SpanPicker(state: state).frame(height: 28).padding(.vertical, 4)
+                SpanPicker(timeline: state.timeline).frame(height: 28).padding(.vertical, 4)
                 Text("What it did").font(.fleet(13.5, 640)).frame(height: Self.tall)
                 Text("Checks").font(.fleet(12.5)).foregroundStyle(Theme.muted).frame(height: ScoreRow.short)
             }
@@ -39,7 +39,7 @@ struct OpsStrip: View {
                 let found = pointer.flatMap { find($0, axis, marks, track) }
                 let at = moment.map { min(max(axis.x($0), 0), axis.width) }
                 VStack(spacing: 0) {
-                    TimeLabels(state: state, axis: axis, start: startLabel(from, isPast: state.until != nil, loadedFrom: missing), pointer: at ?? pointer.map { min(max($0.x, 0), axis.width) }, moment: moment).frame(height: 28).padding(.vertical, 4)
+                    TimeLabels(axis: axis, isPast: state.timeline.isPast, start: startLabel(from, isPast: state.until != nil, loadedFrom: missing), pointer: at ?? pointer.map { min(max($0.x, 0), axis.width) }, moment: moment).frame(height: 28).padding(.vertical, 4)
                     ZStack(alignment: .topLeading) {
                         Theme.rule.frame(height: 1).offset(y: Self.tall / 2)
                         ForEach(marks, id: \.entry.id) { mark in OpsMark(store: store, entry: mark.entry).position(mark.at) }
@@ -67,7 +67,7 @@ struct OpsStrip: View {
         .frame(height: 36 + Self.tall + ScoreRow.short + 6, alignment: .top)
         #if os(macOS)
         .background(SidewaysScroll(isOn: state.page == .ops && state.overlay == nil) { points, width in
-            state.pan(by: -points / max(width - gutter - margin, 1) * state.span.seconds, store)
+            state.pan(by: -points / max(width - gutter - margin, 1) * state.span.seconds)
         })
         #endif
         // What it points at goes over the list.
@@ -114,8 +114,7 @@ struct OpsStrip: View {
     private func open(_ found: Found?) {
         switch found {
         case .entry(let id): reveal(id)
-        case .run(.run(let id)): if let run = store.snapshot.session(id, of: ops.name) { state.open(run, from: store) }
-        case .run(.question(let id)): if let question = store.snapshot.questions.first(where: { $0.id == id }) { state.showActivity(); state.pick(question, store) }
+        case .run(let mark): mark.visit(store.snapshot, of: ops.name) { state.open($0) } question: { state.show(.question($0)) }
         case nil: break
         }
     }

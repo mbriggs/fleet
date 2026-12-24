@@ -13,6 +13,7 @@ struct SpendView: View {
     @State private var measure = Spend.Measure.cost
     @State private var pointed: Int?
     @State private var isWide = true
+    @Environment(\.isNarrow) private var isNarrow
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,10 +46,11 @@ struct SpendView: View {
     private var hero: some View {
         let span = Spend.days(days, now: now), total = spend?.total(span)
         return VStack(alignment: .leading, spacing: 26) {
-            HStack(alignment: .top, spacing: 20) {
-                Image(systemName: "chart.bar.fill").font(.system(size: 40)).foregroundStyle(Theme.spendBar).frame(width: 56, height: 50).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(total.map { ($0.runs == 0 ? "No spend" : words($0) + (measure == .tokens ? " tokens" : "")) + " in the last \(days) days" } ?? "Spend").font(.fleet(31, 700, width: 88)).monospacedDigit()
+            Hero(hasActions: false) {
+                Image(systemName: "chart.bar.fill").font(.system(size: Measure.crest * 0.71)).foregroundStyle(Theme.spendBar).frame(width: Measure.crest, height: Measure.crest * 0.89).accessibilityHidden(true)
+            } words: {
+                Group {
+                    Text(total.map { ($0.runs == 0 ? "No spend" : words($0) + (measure == .tokens ? " tokens" : "")) + " in the last \(days) days" } ?? "Spend").font(.fleet(Measure.headline, 700, width: 88)).monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                     if let spend, let total {
                         Text((measure == .cost ? short(total.tokens) + " tokens" : dollars(total.cost)) + " over " + counted(total.runs, "run", "runs") + ". Today " + words(spend.total(Spend.days(1, now: now))) + (days == 7 ? "" : ", last 7 days " + words(spend.total(Spend.days(7, now: now)))) + ".")
@@ -56,21 +58,19 @@ struct SpendView: View {
                     }
                     if !isWide { choices.padding(.top, 6) }
                 }
-                Spacer(minLength: 12)
-                HStack(spacing: 8) {
-                    if isWide { choices }
-                    CloseButton(name: "Spend", escapes: state.overlay == nil, ink: Theme.paper) { state.back(store) }
-                }
-                .fixedSize()
+            } corner: {
+                if isWide { choices }
+                CloseButton(name: "Spend", escapes: state.overlay == nil, ink: Theme.paper) { state.back() }
             }
             if let spend, let total, total.runs > 0 { chart(spend, span).padding(.trailing, Measure.edge - 20) }
         }
         .foregroundStyle(Theme.paper).padding(.leading, Measure.edge).padding(.trailing, 20).padding(.top, 22).padding(.bottom, 20)
-        .frame(maxWidth: .infinity, alignment: .leading).background(Theme.spend)
+        .frame(maxWidth: .infinity, alignment: .leading).crowned(Theme.spend)
     }
 
     private var choices: some View {
-        HStack(spacing: 8) {
+        let row = isWide ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(Wrap())
+        return row {
             Choice(options: Spend.Measure.allCases, picked: $measure) { $0.rawValue }.accessibilityLabel("Measure")
             Choice(options: [7, 30, 90], picked: $days) { "\($0) days" }.accessibilityLabel("Days")
         }
@@ -141,9 +141,9 @@ struct SpendView: View {
         return VStack(alignment: .leading, spacing: 14) {
             SectionTitle("By agent")
             ForEach(shares) { agent in
-                let isOps = store.snapshot.agents.contains { $0.isOps && $0.name == agent.id }
+                let isOps = store.snapshot.isOps(agent.id)
                 VStack(alignment: .leading, spacing: 5) {
-                    Button { store.select(lane: agent.id); state.openDefinition(of: agent.id, store) } label: {
+                    Button { state.openDefinition(of: agent.id) } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 9) {
                                 Glyph(agent.id, size: 15, color: Theme.agent(agent.id, isOps: isOps))
@@ -162,7 +162,7 @@ struct SpendView: View {
                         ForEach(agent.parts) { part in
                             let row = HStack(spacing: 9) { Text(verbatim: part.id.isEmpty ? "Without a routine" : part.id).lineLimit(1); numbers(part.total) }.font(.fleet(13)).foregroundStyle(Theme.muted).contentShape(.rect)
                             if store.snapshot.agents.contains(where: { $0.name == agent.id && $0.routines?.contains { $0.name == part.id } == true }) {
-                                Button { state.open(routine: part.id, of: agent.id, store) } label: { row }.buttonStyle(.plain).help("Open \(part.id)")
+                                Button { state.open(routine: part.id, of: agent.id) } label: { row }.buttonStyle(.plain).help("Open \(part.id)")
                             } else { row }
                         }
                         .padding(.leading, 24)
@@ -175,9 +175,10 @@ struct SpendView: View {
     private func numbers(_ total: Spend.Total) -> some View {
         HStack(spacing: 0) {
             Spacer(minLength: 8)
-            Text(counted(total.runs, "run", "runs")).foregroundStyle(Theme.muted).frame(width: 74, alignment: .trailing)
-            Text(short(total.tokens)).foregroundStyle(measure == .tokens ? Theme.text : Theme.muted).frame(width: 74, alignment: .trailing)
-            Text(total.cost > 0 || total.unpriced == 0 ? dollars(total.cost) : "No cost").foregroundStyle(measure == .cost && total.cost > 0 ? Theme.text : Theme.muted).frame(width: 78, alignment: .trailing)
+            // Only what you're measuring by, where there's no room for all three.
+            if !isNarrow { Text(counted(total.runs, "run", "runs")).foregroundStyle(Theme.muted).frame(width: 74, alignment: .trailing) }
+            if !isNarrow || measure == .tokens { Text(short(total.tokens)).foregroundStyle(measure == .tokens ? Theme.text : Theme.muted).frame(width: 74, alignment: .trailing) }
+            if !isNarrow || measure == .cost { Text(total.cost > 0 || total.unpriced == 0 ? dollars(total.cost) : "No cost").foregroundStyle(measure == .cost && total.cost > 0 ? Theme.text : Theme.muted).frame(width: 78, alignment: .trailing) }
         }
         .font(.fleet(13)).monospacedDigit().lineLimit(1)
     }
@@ -187,9 +188,9 @@ struct SpendView: View {
             VStack(alignment: .leading, spacing: 4) {
                 SectionTitle("Most expensive runs").padding(.bottom, 4)
                 ForEach(all.prefix(10)) { run in
-                    Button { Task { do { state.open(try await store.session(run.id), from: store) } catch { problem = (error as? FleetError)?.text ?? "Couldn’t open the run." } } } label: {
+                    Button { state.follow(run: run.id) { problem = $0 } } label: {
                         HStack(spacing: 10) {
-                            Glyph(run.agentId, size: 14, color: Theme.agent(run.agentId, isOps: store.snapshot.agents.contains { $0.isOps && $0.name == run.agentId }))
+                            Glyph(run.agentId, size: 14, color: Theme.agent(run.agentId, isOps: store.snapshot.isOps(run.agentId)))
                             Text(verbatim: cleanLine(!run.title.isEmpty ? run.title : run.routineId.isEmpty ? "Manual run" : run.routineId)).lineLimit(1)
                             Text([dayName(run.createdAt), clock(run.createdAt)].filter { !$0.isEmpty }.joined(separator: " ")).foregroundStyle(Theme.muted).fixedSize()
                             Spacer(minLength: 0)

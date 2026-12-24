@@ -1,14 +1,24 @@
 import Foundation
 
-/// Where a daemon listens, and the token it accepts. They stay together so that one daemon's token
+/// Where a daemon listens, and what it lets you in with. They stay together so that one daemon's secret
 /// is never sent to another.
-public struct Endpoint: Equatable, Sendable {
-    public var url: URL
-    public var token: String
+public struct Endpoint: Codable, Equatable, Sendable {
+    public enum Pass: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+        case token(String)
+        /// The cookie a login link was traded for.
+        case session(String)
 
-    public init(url: URL, token: String) {
+        /// So that no log can hold the secret.
+        public var description: String { "<secret>" }
+        public var debugDescription: String { description }
+    }
+
+    public var url: URL
+    public var pass: Pass
+
+    public init(url: URL, pass: Pass) {
         self.url = url
-        self.token = token
+        self.pass = pass
     }
 
     #if os(macOS)
@@ -21,7 +31,7 @@ public struct Endpoint: Equatable, Sendable {
         guard let token, !token.isEmpty else { throw FleetError.notInstalled }
         let config = (try? String(contentsOf: home.appending(path: "config.toml"), encoding: .utf8)) ?? ""
         let port = environment["FLEET_PORT"].flatMap(UInt16.init) ?? webPort(config) ?? 7420
-        return Endpoint(url: URL(string: "http://127.0.0.1:\(port)")!, token: token)
+        return Endpoint(url: URL(string: "http://127.0.0.1:\(port)")!, pass: .token(token))
     }
     #endif
 
@@ -45,6 +55,9 @@ public enum FleetError: Error, Equatable {
     /// The request may or may not have reached Fleet.
     case unclear(String)
 
+    /// Fleet no longer accepts what this app signs in with.
+    var isSignedOut: Bool { if case .refused(401, _) = self { true } else { false } }
+
     /// True only when Fleet can't have saved anything.
     var nothingSent: Bool {
         switch self {
@@ -56,16 +69,29 @@ public enum FleetError: Error, Equatable {
 
     public var text: String {
         switch self {
+        #if os(macOS)
         case .notInstalled: "Fleet isn't installed on this Mac."
         case .notRunning: "Fleet isn't running."
+        #else
+        case .notInstalled: "This phone isn't connected to Fleet."
+        case .notRunning: "Your Mac can't be reached."
+        #endif
         case .refused(_, let message), .unclear(let message): cleanLine(message)
         }
     }
 }
 
+/// Something Fleet sent, and the tag that says whether it has changed since.
+public struct Tagged<Value: Sendable>: Sendable {
+    public var value: Value
+    public var tag: String?
+}
+
 /// The daemon calls the store makes, so tests can stand in for them.
 public protocol FleetAPI: Sendable {
     func get<T: Decodable & Sendable>(_ path: String) async throws -> T
+    /// Nil if it's still what `tag` came with.
+    func get<T: Decodable & Sendable>(_ path: String, unless tag: String?) async throws -> Tagged<T>?
     @discardableResult func send(_ method: String, _ path: String, _ body: [String: JSON]) async throws -> Data
     /// Yields once when connected, then once for every change. It throws when the connection ends.
     func changes() -> AsyncThrowingStream<Void, any Error>
@@ -124,40 +150,58 @@ public final class Client: FleetAPI {
         config.timeoutIntervalForRequest = 30
         config.urlCache = nil
         config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        #if os(macOS)
+        // It only ever talks to this Mac.
         config.connectionProxyDictionary = [:]
+        #endif
         session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }
+
+    /// A session keeps itself and its connections until told otherwise.
+    deinit { session.finishTasksAndInvalidate() }
 
     private func request(_ path: String) throws -> URLRequest {
         let endpoint = try endpoint()
         guard let url = URL(string: path, relativeTo: endpoint.url) else { throw FleetError.refused(status: 0, message: "Bad address") }
         var request = URLRequest(url: url)
-        request.setValue("Bearer " + endpoint.token, forHTTPHeaderField: "Authorization")
+        switch endpoint.pass {
+        case .token(let token): request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        case .session(let cookie): request.setValue(SignIn.cookie + "=" + cookie, forHTTPHeaderField: "Cookie")
+        }
         return request
     }
 
     public func get<T: Decodable & Sendable>(_ path: String) async throws -> T {
-        try Client.decode(await send(request(path)))
+        try Client.decode(await send(request(path)).0)
+    }
+
+    public func get<T: Decodable & Sendable>(_ path: String, unless tag: String?) async throws -> Tagged<T>? {
+        var request = try request(path)
+        request.setValue(tag, forHTTPHeaderField: "If-None-Match")
+        let (data, response) = try await send(request)
+        return response.statusCode == 304 ? nil : Tagged(value: try Client.decode(data), tag: response.value(forHTTPHeaderField: "ETag"))
     }
 
     @discardableResult public func send(_ method: String, _ path: String, _ body: [String: JSON]) async throws -> Data {
         var request = try request(path)
         request.httpMethod = method
         request.httpBody = try JSONEncoder().encode(body)
-        return try await send(request)
+        return try await send(request).0
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
-        let data: Data, response: URLResponse
+    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let data: Data, reply: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, reply) = try await session.data(for: request)
         } catch let error as URLError where error.code == .cannotConnectToHost {
             throw FleetError.notRunning
         } catch {
             throw FleetError.unclear(error.localizedDescription)
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status < 300 { return data }
+        guard let response = reply as? HTTPURLResponse else { throw FleetError.unclear("Fleet's reply made no sense.") }
+        let status = response.statusCode
+        if status < 300 || status == 304 { return (data, response) }
         struct Failure: Decodable { var error: String }
         let message = (try? JSONDecoder().decode(Failure.self, from: data))?.error ?? "Fleet returned an error (\(status))."
         // Fleet saves an answer before it resumes the agent, so a server error can follow a saved answer.
@@ -179,7 +223,7 @@ public final class Client: FleetAPI {
         AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let work = Task {
                 do {
-                    var request = try request("/api/live")
+                    var request = try request("/api/live?quiet=1")
                     request.url = request.url.flatMap { URL(string: $0.absoluteString.replacing(/^http/, with: "ws")) }
                     let socket = session.webSocketTask(with: request)
                     socket.maximumMessageSize = 32 << 20
@@ -187,12 +231,17 @@ public final class Client: FleetAPI {
                     try await withTaskCancellationHandler {
                         socket.resume()
                         // The daemon subscribes before it accepts, so a reload after this misses nothing.
-                        try await socket.ping()
+                        do { try await socket.ping() } catch {
+                            // Refused is worth telling apart from out of reach, and only the handshake says which.
+                            if (socket.response as? HTTPURLResponse)?.statusCode == 401 { throw FleetError.refused(status: 401, message: "Fleet no longer accepts this login.") }
+                            throw error
+                        }
                         continuation.yield()
                         try await withThrowingTaskGroup(of: Void.self) { group in
                             group.addTask {
                                 while true {
-                                    if Client.matters(try await socket.receive()) { continuation.yield() }
+                                    _ = try await socket.receive()
+                                    continuation.yield()
                                 }
                             }
                             group.addTask {
@@ -216,15 +265,10 @@ public final class Client: FleetAPI {
         }
     }
 
-    /// Agents stream every line they print. None of that is on screen, so it's skipped undecoded.
-    static func matters(_ message: URLSessionWebSocketTask.Message) -> Bool {
-        guard case .string(let text) = message else { return true }
-        return !text.hasPrefix(#"{"type":"session_output""#) && !text.hasPrefix(#"{"type":"metric_recorded""#)
-    }
 }
 
 /// A redirect could carry the token to another address, and the daemon never sends one.
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+final class NoRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? { nil }
 }

@@ -1,3 +1,4 @@
+import FleetKit
 import SwiftUI
 
 /// Every shortcut, so that the menus, tooltips and the list in Help can't disagree.
@@ -138,7 +139,48 @@ struct ShortcutList: View {
     }
 }
 
-/// A panel over the window, which Escape or a click outside closes.
+/// The keys that do what a button does, on the button itself.
+struct Keys: View {
+    var keys: String
+    init(_ keys: String) { self.keys = keys }
+
+    var body: some View {
+        // A phone rarely has them.
+        #if os(macOS)
+        Text(keys).font(.time(11)).opacity(0.75).accessibilityHidden(true)
+        #endif
+    }
+}
+
+/// Whichever panel is open. What it's over turns itself off.
+struct Panels: View {
+    var store: Store
+    var state: WindowState
+
+    var body: some View {
+        switch state.overlay {
+        #if os(macOS)
+        case .search: SearchView(store: store, state: state)
+        #else
+        case .search: EmptyView()
+        #endif
+        case .newThread: NewThread(store: store, state: state)
+        case .shortcuts: ShortcutList(state: state)
+        case .log(let run): LogView(store: store, state: state, run: run)
+        case .edit(let file): EditorPanel(store: store, state: state, file: file)
+        case .runLater(let agent, let routine): RunLater(store: store, state: state, agent: agent, routine: routine)
+        case .newRoutine(let agent): NewRoutine(store: store, state: state, agent: agent)
+        case .newAgent: NewAgent(store: store, state: state)
+        case .deleteAgent(let name): DeleteAgent(store: store, state: state, name: name)
+        case .alert(let alert): AlertPanel(store: store, state: state, alert: alert)
+        case .faults: FaultPanel(store: store, state: state)
+        case .correct(let thread): CorrectOps(store: store, state: state, thread: thread)
+        case nil: EmptyView()
+        }
+    }
+}
+
+/// A panel over the window, which Escape or a click outside closes. A phone shows it as a sheet.
 struct Overlay<Content: View>: View {
     var title: String
     var width: Double
@@ -148,6 +190,7 @@ struct Overlay<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
+        #if os(macOS)
         ZStack(alignment: .top) {
             Color.black.opacity(0.35).contentShape(.rect).onTapGesture(perform: close).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
@@ -165,5 +208,13 @@ struct Overlay<Content: View>: View {
             .shadow(color: .black.opacity(0.3), radius: 24, y: 10).padding(.top, 64).padding([.horizontal, .bottom], 24)
             .accessibilityAddTraits(.isModal)
         }
+        #else
+        NavigationStack {
+            ScrollView { content.frame(maxWidth: .infinity, alignment: .leading) }
+                .scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively).background(Theme.ground)
+                .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark", action: close).tint(Theme.text) } }
+        }
+        #endif
     }
 }

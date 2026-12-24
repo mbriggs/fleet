@@ -17,7 +17,7 @@ struct Field: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.fleet(12.5)).foregroundStyle(Theme.muted).accessibilityHidden(true)
             TextField(text: $text) { Text(prompt).foregroundStyle(Theme.muted) }
-                .textFieldStyle(.plain).font(mono ? .system(size: 13, design: .monospaced) : .fleet(14)).foregroundStyle(Theme.text).focused($focused)
+                .textFieldStyle(.plain).font(mono ? .code(13) : .fleet(14)).foregroundStyle(Theme.text).focused($focused)
                 .padding(.horizontal, 10).frame(height: 32).background(Theme.raised, in: .rect(cornerRadius: 4))
                 .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(focused ? Theme.text : Theme.rule, lineWidth: focused ? 1.6 : 1) }
                 .accessibilityLabel(label)
@@ -84,7 +84,7 @@ struct SubmitButton: View {
     @State private var id = UUID()
 
     var body: some View {
-        let button = Button(action: action) { HStack(spacing: 10) { Text(verb); Text("⌘↩").font(.time(11)).opacity(0.75).accessibilityHidden(true) } }
+        let button = Button(action: action) { HStack(spacing: 10) { Text(verb); Keys("⌘↩") } }
             .buttonStyle(FleetButton(look: .solid)).disabled(!ready).fixedSize().help("\(verb) (⌘↩)")
         #if os(macOS)
         button.onAppear { state.submits.append((id, state.overlay, action)) }.onDisappear { state.submits.removeAll { $0.id == id } }
@@ -172,7 +172,7 @@ struct NewRoutine: View {
             state.routineForms[agent] = nil
             guard state.overlay == .newRoutine(agent) else { return }
             state.overlay = nil
-            state.open(routine: name, of: agent, store)
+            state.open(routine: name, of: agent)
             state.writing = .routine(name, agent: agent)
         }
     }
@@ -224,8 +224,8 @@ struct NewAgent: View {
             state.agentForm = AgentForm()
             guard state.overlay == .newAgent else { return }
             state.overlay = nil
-            state.turn(to: name, store)
-            state.visit(.definition, store)
+            state.turn(to: name)
+            state.visit(.definition)
         }
     }
 
@@ -268,7 +268,7 @@ struct DeleteAgent: View {
                         guard typed == name, await store.deleteAgent(name) else { return }
                         store.forget(name)
                         if state.overlay == .deleteAgent(name) { state.overlay = nil }
-                        if store.lane != name { state.showActivity() }
+                        if state.lane == name { state.leaveAgent() }
                     }
                 }
             }

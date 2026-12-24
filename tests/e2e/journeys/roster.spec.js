@@ -276,13 +276,17 @@ test('the wordmark stays legible while the three logo bars move and settle', asy
   const word = brand.locator('.wordmark');
   const bars = brand.locator('path');
   const before = await word.boundingBox();
+  // Paused from inside the page as it starts, since on a busy machine it's over before a request gets there.
+  await brand.evaluate((el) => {
+    const pause = () => {
+      for (const animation of el.getAnimations({ subtree: true })) animation.pause();
+    };
+    el.addEventListener('animationstart', pause, { once: true });
+  });
   await brand.hover();
   await expect(word).toHaveCSS('color', 'rgb(255, 255, 255)');
   expect(await bars.evaluateAll((paths) => paths.map((p) => getComputedStyle(p).animationDelay)))
     .toEqual(['0s', '0.024s', '0.048s']);
-  await brand.evaluate((el) => {
-    for (const animation of el.getAnimations({ subtree: true })) animation.pause();
-  });
   await page.mouse.move(0, 0);
   await expect(bars.first()).toHaveCSS('animation-name', 'fleet-shift');
   await brand.evaluate((el) => {

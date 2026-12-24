@@ -7,6 +7,8 @@ struct DefinitionView: View {
     var state: WindowState
     var agent: String
     var now: Date
+    /// The screen of a stack this is, where another of them can show the same agent.
+    var step: Place?
     @State private var detail: AgentDetail?
     @State private var updates: [Update] = []
     @State private var charts: [Chart] = []
@@ -15,14 +17,17 @@ struct DefinitionView: View {
     @State private var isWide = true
     @State private var isRoomy = true
     @State private var isWidest = false
+    @Environment(\.isNarrow) private var isNarrow
 
     var body: some View {
         let unsaved = store.unsaved(of: agent)
         VStack(spacing: 0) {
             header
-            Situation(store: store, state: state, agent: agent, now: now)
+            if !isNarrow { Situation(store: store, state: state, agent: agent, now: now) }
             ScrollViewReader { scroll in
                 ScrollView {
+                    // It would cover too much of a small screen if it stayed.
+                    if isNarrow, routine == nil { Situation(store: store, state: state, agent: agent, now: now) }
                     VStack(alignment: .leading, spacing: 24) {
                         if current == nil, let found, found.routines?.contains(where: { $0.nextRunAt != nil }) == true || !(store.snapshot.runs[agent] ?? []).isEmpty { DayStrip(store: store, state: state, agent: found, now: now) }
                         page
@@ -34,7 +39,7 @@ struct DefinitionView: View {
                     // After it's been laid out.
                     Task { scroll.scrollTo(Optional(asked), anchor: .center) }
                 }
-                .onChange(of: state.routine) { Task { scroll.scrollTo("top", anchor: .top) } }
+                .onChange(of: routine) { Task { scroll.scrollTo("top", anchor: .top) } }
             }
             if !unsaved.isEmpty { SaveBar(store: store, state: state, agent: agent, unsaved: unsaved) }
         }
@@ -42,18 +47,25 @@ struct DefinitionView: View {
         .onGeometryChange(for: Bool.self) { $0.size.width >= Measure.wide } action: { isWide = $0 }
         .onGeometryChange(for: Bool.self) { $0.size.width >= 1000 } action: { isRoomy = $0 }
         .onGeometryChange(for: Bool.self) { $0.size.width >= Measure.widest } action: { isWidest = $0 }
-        .task(id: Reload(loads: store.loads, routine: state.routine)) { await load() }
+        .task(id: Reload(loads: state.page == .definition ? store.loads : nil, routine: routine)) { if state.page == .definition { await load() } }
+        .task(id: state.page == .definition ? store.checks : nil) {
+            guard state.page == .definition, let fresh = try? await store.metrics(of: agent), !Task.isCancelled, charts != fresh else { return }
+            charts = fresh
+        }
         .onChange(of: suggestion, initial: true) { state.suggested = suggestion }
         .onDisappear { state.suggested = nil }
     }
 
+    private var routine: String? { if let step { step.routine } else { state.routine } }
+
     private struct Reload: Equatable {
-        var loads: Int
+        /// Nil while another page covers this one.
+        var loads: Int?
         var routine: String?
     }
 
     /// The routine that's open, if it still exists.
-    private var current: Routine? { found?.routines?.first { $0.name == state.routine } }
+    private var current: Routine? { found?.routines?.first { $0.name == routine } }
 
     private var past: [Session] { detail?.sessions?.map(\.session) ?? [] }
 
@@ -70,16 +82,14 @@ struct DefinitionView: View {
         async let own = store.open(.agent(agent))
         // Those with unsaved changes too, so they can't go stale while they're folded away.
         var routines = store.unsaved(of: agent).filter { $0 != .agent(agent) }
-        if let routine = state.routine, found?.routines?.contains(where: { $0.name == routine }) == true, !routines.contains(.routine(routine, agent: agent)) { routines.append(.routine(routine, agent: agent)) }
+        if let routine, found?.routines?.contains(where: { $0.name == routine }) == true, !routines.contains(.routine(routine, agent: agent)) { routines.append(.routine(routine, agent: agent)) }
         for file in routines { await store.open(file) }
         do {
             let fresh = try await store.details(of: agent)
             _ = await own
             if !Task.isCancelled { (detail, problem) = (fresh, nil) }
-            // The rest of the page is worth showing even when these can't load.
-            async let told = store.updates(of: agent), measured = store.metrics(of: agent)
-            if let told = try? await told, !Task.isCancelled, updates != told { updates = told }
-            if let measured = try? await measured, !Task.isCancelled, charts != measured { charts = measured }
+            // The rest of the page is worth showing even when this can't load.
+            if let told = try? await store.updates(of: agent), !Task.isCancelled, updates != told { updates = told }
         } catch { if !Task.isCancelled { problem = (error as? FleetError)?.text ?? "Couldn’t load this agent." } }
     }
 
@@ -92,9 +102,11 @@ struct DefinitionView: View {
                            prompt: "What it’s for", size: 14, bare: true)
             } else { Text(verbatim: found?.description ?? "").font(.fleet(14)).frame(height: 24) }
             HStack(spacing: 18) {
+                #if os(macOS)
                 if threads > 0 { Button(counted(threads, "open thread", "open threads")) { state.list(agent) } }
-                Button("Notes") { state.visit(.memory, store) }.tip(.memory, "What \(agent) remembers")
-                if found?.isOps == true { Button("What Ops did") { state.toggleOps(store) }.tip(.ops, "What Ops decided and did") }
+                #endif
+                Button("Notes") { state.visit(.memory) }.tip(.memory, "What \(agent) remembers")
+                if found?.isOps == true { Button("What Ops did") { state.toggleOps() }.tip(.ops, "What Ops decided and did") }
             }
             .buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).padding(.top, 3)
         } actions: {
@@ -108,7 +120,7 @@ struct DefinitionView: View {
             .disabled(store.offline != nil || store.working.contains(Store.key(nil, of: agent)))
         } corner: {
             menu
-            CloseButton(name: agent, escapes: state.confirming == nil) { state.back(store) }
+            CloseButton(name: agent, escapes: state.confirming == nil) { state.back() }
         }
     }
 
@@ -183,13 +195,13 @@ struct DefinitionView: View {
 
     @ViewBuilder private var adders: some View {
         Button("New routine…") { state.overlay = .newRoutine(agent) }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).disabled(store.offline != nil).tip(.newRoutine, "Add a routine to \(agent)")
-        Button("Run once later…") { state.overlay = .runLater(agent, state.routine) }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).disabled(store.offline != nil).tip(.runLater, "Run \(agent) one time, when you say")
+        Button("Run once later…") { state.overlay = .runLater(agent, routine) }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).disabled(store.offline != nil).tip(.runLater, "Run \(agent) one time, when you say")
     }
 
     private var routines: some View {
         VStack(alignment: .leading, spacing: 0) {
             SectionTitle("Routines") { adders }
-            RoutineList(store: store, state: state, agent: agent, now: now, past: past).padding(.top, 6)
+            RoutineList(store: store, state: state, agent: agent, now: now, past: past, isIndex: isNarrow).padding(.top, 6)
             LaterList(store: store, later: detail?.oneShots ?? [])
         }
     }
@@ -207,7 +219,7 @@ struct DefinitionView: View {
             let asking = Set(store.snapshot.questions.compactMap(\.sessionId))
             let shown = showsAll ? runs : Array(runs.prefix(6))
             VStack(alignment: .leading, spacing: 4) {
-                SectionTitle("Recent runs", cost > 0 ? "\(dollars(cost)) over the last \(runs.count)" : nil) {
+                SectionTitle("Recent runs", cost > 0 && !isNarrow ? "\(dollars(cost)) over the last \(runs.count)" : nil) {
                     if runs.count > 6 { Button(showsAll ? "Show fewer" : "Show all \(runs.count)") { showsAll.toggle() }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)) }
                 }
                 let days = shown.contains { !dayName($0.session.start).isEmpty }
@@ -218,18 +230,18 @@ struct DefinitionView: View {
     }
 
     private func row(_ run: AgentDetail.Run, _ isAsking: Bool, _ hasDays: Bool) -> some View {
-        return Button { state.open(run.session, from: store) } label: {
+        return Button { state.open(run.session) } label: {
             HStack(spacing: 12) {
                 RunMark(run: run.session, isAsking: isAsking, isOps: found?.isOps == true, width: 9).frame(width: 12, alignment: .leading)
                 // One width, so what each run said starts in the same place.
-                Text(verbatim: run.session.routineId ?? store.snapshot.title(of: run.session)).lineLimit(1).frame(width: isRoomy ? 130 : 100, alignment: .leading)
-                if run.session.isTerminal, run.session.said.lowercased() != run.session.result { Text(verbatim: run.session.said).foregroundStyle(Theme.muted).lineLimit(1).help(run.session.said) }
+                Text(verbatim: run.session.routineId ?? store.snapshot.title(of: run.session)).lineLimit(1).frame(width: isNarrow ? nil : isRoomy ? 130 : 100, alignment: .leading)
+                if !isNarrow, run.session.isTerminal, run.session.said.lowercased() != run.session.result { Text(verbatim: run.session.said).foregroundStyle(Theme.muted).lineLimit(1).help(run.session.said) }
                 // A run that went well needs no word for it.
                 if isAsking { if isRoomy { Text("waiting for you").foregroundStyle(Theme.muted).fixedSize() } } else if !["completed", "healthy"].contains(run.session.result) { Text(run.session.result).foregroundStyle(run.session.failed ? Theme.failed : run.session.isExecuting ? Theme.working : Theme.muted).fixedSize() }
                 Spacer(minLength: 0)
                 Group {
                     if isRoomy, let cost = run.cost, cost > 0 { Text(dollars(cost)).fixedSize() }
-                    Text(length(run.session, now: now)).frame(width: 70, alignment: .trailing)
+                    if !isNarrow { Text(length(run.session, now: now)).frame(width: 70, alignment: .trailing) }
                     Text([dayName(run.session.start), clock(run.session.start)].filter { !$0.isEmpty }.joined(separator: " ")).frame(width: hasDays ? 108 : 42, alignment: .trailing)
                 }
                 .foregroundStyle(Theme.muted)
@@ -316,7 +328,7 @@ struct Instructions: View {
             Text("These changed while you were editing").font(.fleet(14, 620)).foregroundStyle(Theme.text)
             Text("Yours aren’t saved. What they say now is below, so you can copy from it.").font(.fleet(13)).foregroundStyle(Theme.muted)
             HStack(spacing: 8) {
-                Button("Save mine over them") { store.resolve(file, keepingMine: true); state.save(store) }.tip(.replace)
+                Button("Save mine over them") { store.resolve(file, keepingMine: true); state.save() }.tip(.replace)
                 Button("Drop mine") { store.resolve(file, keepingMine: false); state.writing = nil }.tip(.useTheirs)
             }
             .buttonStyle(FleetButton(look: .outline)).disabled(store.offline != nil)
@@ -334,7 +346,7 @@ private struct SaveBar: View {
 
     var body: some View {
         let busy = unsaved.contains { store.working.contains(Store.key($0)) }, clashes = unsaved.contains { store.definitions[$0]?.theirs != nil }
-        let hidden = unsaved.first { store.definitions[$0]?.theirs != nil && state.clash(store) == nil }
+        let hidden = unsaved.first { store.definitions[$0]?.theirs != nil && state.clash() == nil }
         let failed = unsaved.compactMap { store.problems[Store.key($0)] }.first
         Group {
             if state.confirming == .discard(.agent(agent)) {
@@ -352,9 +364,9 @@ private struct SaveBar: View {
                         Text(clashes ? (hidden.map { "The instructions of \(short($0)) changed elsewhere." } ?? "Choose which instructions to keep first.") : "Unsaved changes to \(names). Runs that start after you save use them.").font(.fleet(13)).foregroundStyle(Theme.text).lineLimit(2)
                     }
                     Spacer(minLength: 0)
-                    if let hidden { Button("Show them") { state.show(hidden, store) }.buttonStyle(FleetButton(look: .outline)) }
+                    if let hidden { Button("Show them") { state.show(hidden) }.buttonStyle(FleetButton(look: .outline)) }
                     Button("Discard…") { state.confirming = .discard(.agent(agent)) }.buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).disabled(busy)
-                    Button { state.save(store) } label: { HStack(spacing: 10) { Text(busy ? "Saving" : "Save"); Text(Shortcut.save.keys).font(.time(11)).opacity(0.75).accessibilityHidden(true) } }
+                    Button { state.save() } label: { SaveLabel(busy: busy) }
                         .buttonStyle(FleetButton(look: .solid)).disabled(busy || clashes || store.offline != nil).fixedSize().tip(.save, "Save these changes")
                 }
             }

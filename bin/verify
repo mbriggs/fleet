@@ -2,7 +2,7 @@
 # Stamped landing check for fleet.
 # Refuses uncommitted changes, runs gofmt + go vet + golangci-lint + go mod
 # checks + govulncheck + biome + shellcheck + go test -race with coverage +
-# bin/crap + go build + Playwright e2e, and stamps HEAD^{tree} into
+# bin/crap + go build + Playwright e2e + the Mac and iPhone apps, and stamps HEAD^{tree} into
 # $primary/tmp/verify/<run>/verified only when every check passes.
 set -eu
 
@@ -27,6 +27,9 @@ if [ -n "$(git status --porcelain)" ]; then
   echo "bin/verify: commit or discard uncommitted changes before verifying" >&2
   exit 1
 fi
+
+# A Mac that goes to sleep partway fails tests that only wait.
+if [ "$(uname)" = Darwin ]; then caffeinate -is -w $$ & fi
 
 require_tool() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -64,7 +67,7 @@ else
   govulncheck ./...
 fi
 biome lint --error-on-warnings
-shellcheck bin/crap bin/dev bin/mac-app bin/pr-wait bin/verify bin/worktree.lane .claude/hooks/*.sh
+shellcheck bin/crap bin/dev bin/mac-app bin/phone-app bin/phone-walks bin/pr-wait bin/test-daemon bin/verify bin/worktree.lane .claude/hooks/*.sh
 
 mkdir -p "$top/target"
 go test -race -count=1 -covermode=atomic -coverpkg=./... -coverprofile="$top/target/coverage.out" ./...
@@ -78,10 +81,21 @@ fi
 
 # The Mac app needs full Xcode, which not every machine that builds Fleet has.
 if [ "$(uname)" = Darwin ] && xcodebuild -version >/dev/null 2>&1; then
-  swift test --package-path "$top/apps"
+  FLEET_BIN="$top/target/fleet" swift test --package-path "$top/apps"
   "$top/bin/mac-app"
+  "$top/bin/phone-app"
+  # The slowest check, so it's skipped if it has already passed on exactly this app. The Swift tests above cover what
+  # a change to the daemon alone could break between the two.
+  walked=$primary/tmp/phone-walks/$(git rev-parse HEAD:apps HEAD:bin/phone-walks HEAD:bin/test-daemon | git hash-object --stdin)
+  if [ -e "$walked" ]; then
+    echo "bin/verify: the iPhone app hasn't changed since its walks passed"
+  else
+    FLEET_BIN="$top/target/fleet" "$top/bin/phone-walks"
+    mkdir -p "$(dirname "$walked")"
+    : >"$walked"
+  fi
 else
-  echo "bin/verify: skipping the Mac app (Xcode isn't installed)" >&2
+  echo "bin/verify: skipping the Mac and iPhone apps (Xcode isn't installed)" >&2
 fi
 
 stamp_dir="$primary/tmp/verify/$(date +%Y%m%d-%H%M%S)-$$"

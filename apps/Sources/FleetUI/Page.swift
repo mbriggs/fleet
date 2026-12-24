@@ -3,7 +3,15 @@ import SwiftUI
 
 /// The measures every page shares, so that what's in one lines up with what's in the next.
 enum Measure {
-    static let edge = 28.0, mark = 42.0, work = 760.0, gutter = 64.0, rail = 300.0
+    #if os(macOS)
+    static let edge = 28.0, mark = 42.0
+    /// The mark and headline on the colored tops.
+    static let crest = 56.0, headline = 31.0
+    #else
+    static let edge = 20.0, mark = 32.0
+    static let crest = 35.0, headline = 25.0
+    #endif
+    static let work = 760.0, gutter = 64.0, rail = 300.0
     /// The narrowest page with room for a rail beside the work.
     static let wide = 840.0
     /// The narrowest page with room for a third column.
@@ -12,6 +20,11 @@ enum Measure {
     /// The work and the rail both grow with the page, so a big window isn't left half empty.
     static func work(_ isWidest: Bool) -> Double { isWidest ? 800 : work }
     static func rail(_ isWidest: Bool) -> Double { isWidest ? 340 : rail }
+}
+
+extension EnvironmentValues {
+    /// True on a phone while it has room for only one page.
+    @Entry var isNarrow = false
 }
 
 /// Whose page it is and what you can do there.
@@ -25,12 +38,38 @@ struct PageHeader<Under: View, Actions: View, Corner: View>: View {
     var open: (() -> Void)?
     /// Whether the shortcut leads to the same agent, which isn't so while another one is selected.
     var hasKey = true
+    /// A phone puts the actions in a menu, which shouldn't be there when it would open empty.
+    var hasActions = true
     @ViewBuilder var under: Under
     @ViewBuilder var actions: Actions
     @ViewBuilder var corner: Corner
 
     var body: some View {
+        #if os(macOS)
         HStack(alignment: .top, spacing: 16) {
+            words
+            Spacer(minLength: 12)
+            HStack(spacing: 8) { actions }.buttonStyle(FleetButton(look: .outline)).fixedSize().padding(.top, 6)
+            HStack(spacing: 0) { corner }.padding(.top, 6)
+        }
+        .foregroundStyle(Theme.text).padding(.leading, Measure.edge).padding(.trailing, 16).padding(.top, 16).padding(.bottom, 14)
+        .background(isOps ? Theme.ops.opacity(0.13) : .clear)
+        .overlay(alignment: .bottom) { Theme.rule.opacity(0.6).frame(height: 1) }
+        #else
+        // The title gets the width, and the actions go where every phone app has them.
+        HStack(alignment: .top, spacing: 12) { words; Spacer(minLength: 0) }
+            .foregroundStyle(Theme.text).padding(.horizontal, Measure.edge).padding(.top, 6).padding(.bottom, 12)
+            .background { (isOps ? Theme.ops.opacity(0.13) : .clear).ignoresSafeArea(edges: [.top, .horizontal]) }
+            .background(alignment: .bottom) { Theme.rule.opacity(0.6).frame(height: 1).ignoresSafeArea(edges: .horizontal) }
+            .toolbar {
+                if hasActions {
+                    ToolbarOverflowMenu { actions; corner }
+                }
+            }
+        #endif
+    }
+
+    @ViewBuilder private var words: some View {
             if let agent {
                 let glyph = Glyph(agent, size: Measure.mark, color: Theme.agent(agent, isOps: isOps))
                 Group {
@@ -42,13 +81,47 @@ struct PageHeader<Under: View, Actions: View, Corner: View>: View {
                 Text(verbatim: title).font(.fleet(size, 660, width: 94)).lineLimit(2).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                 under
             }
+    }
+}
+
+/// The colored top of a page about every agent.
+struct Hero<Mark: View, Words: View, Corner: View>: View {
+    var spacing = 8.0
+    /// See `PageHeader`.
+    var hasActions = true
+    @ViewBuilder var mark: Mark
+    @ViewBuilder var words: Words
+    @ViewBuilder var corner: Corner
+
+    var body: some View {
+        #if os(macOS)
+        HStack(alignment: .top, spacing: 20) {
+            mark
+            VStack(alignment: .leading, spacing: spacing) { words }
             Spacer(minLength: 12)
-            HStack(spacing: 8) { actions }.buttonStyle(FleetButton(look: .outline)).fixedSize().padding(.top, 6)
-            HStack(spacing: 0) { corner }.padding(.top, 6)
+            HStack(spacing: 8) { corner }.fixedSize()
         }
-        .foregroundStyle(Theme.text).padding(.leading, Measure.edge).padding(.trailing, 16).padding(.top, 16).padding(.bottom, 14)
-        .background(isOps ? Theme.ops.opacity(0.13) : .clear)
-        .overlay(alignment: .bottom) { Theme.rule.opacity(0.6).frame(height: 1) }
+        #else
+        HStack(alignment: .top, spacing: 14) {
+            mark
+            VStack(alignment: .leading, spacing: spacing) { words }
+            Spacer(minLength: 0)
+        }
+        .toolbar {
+            if hasActions { ToolbarOverflowMenu { corner } }
+        }
+        #endif
+    }
+}
+
+extension View {
+    /// Fills the top of a page. On a phone it goes on past the edge of the screen, also while you pull the page down.
+    func crowned(_ color: Color) -> some View {
+        #if os(macOS)
+        background(color)
+        #else
+        background { color.padding(.top, -900).ignoresSafeArea() }
+        #endif
     }
 }
 
@@ -60,10 +133,13 @@ struct CloseButton: View {
     var action: () -> Void
 
     var body: some View {
+        // A phone has its own way back.
+        #if os(macOS)
         Button(action: action) {
             Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(ink).frame(width: 28, height: 32).contentShape(.rect)
         }
         .buttonStyle(.plain).keyboardShortcut(escapes ? .cancelAction : nil).help("Close (Esc)").accessibilityLabel("Close \(name)")
+        #endif
     }
 }
 
@@ -92,10 +168,15 @@ struct MoreMenu<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
+        #if os(iOS)
+        // It's inside the page's own menu there.
+        content
+        #else
         Menu { content } label: {
             Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.muted).frame(width: 30, height: 32).contentShape(.rect)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("More").accessibilityLabel("More for \(name)")
+        #endif
     }
 }
 
@@ -108,14 +189,38 @@ struct Band<Mark: View, Words: View, Action: View>: View {
     @ViewBuilder var words: Words
     @ViewBuilder var action: Action
 
+    @Environment(\.isNarrow) private var isNarrow
+
     var body: some View {
-        HStack(spacing: 16) {
-            mark.frame(width: Measure.mark).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) { words }
-            Spacer(minLength: 12)
-            action.fixedSize()
+        HStack(alignment: isNarrow ? .top : .center, spacing: isNarrow ? 12 : 16) {
+            if isNarrow { mark.frame(width: 16, height: 20).accessibilityHidden(true) } else { mark.frame(width: Measure.mark).accessibilityHidden(true) }
+            // On a folded phone the button would leave the words too little room.
+            let row = isNarrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 0))
+            row {
+                VStack(alignment: .leading, spacing: 2) { words }
+                if !isNarrow { Spacer(minLength: 28) }
+                action.fixedSize()
+            }
+            if isNarrow { Spacer(minLength: 0) }
         }
         .foregroundStyle(ink).padding(.horizontal, Measure.edge).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading).background(color)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// The selected agent's color at the top of its page, fading out before the text.
+struct Glow: View {
+    var store: Store
+    var state: WindowState
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if let agent = state.lane {
+            let color = Theme.agent(agent, isOps: state.agent?.isOps == true)
+            LinearGradient(colors: [color.opacity(scheme == .dark ? 0.12 : 0.13), color.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: 130).allowsHitTesting(false)
+                #if os(iOS)
+                .ignoresSafeArea(edges: [.top, .horizontal])
+                #endif
+        }
     }
 }

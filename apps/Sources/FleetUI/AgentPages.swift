@@ -2,7 +2,10 @@ import FleetKit
 import SwiftUI
 
 /// The work is always there. A document opens over it.
-public enum Page: Sendable { case work, definition, memory, ops, summary, spend }
+public enum Page: Sendable { case work, definition, memory, ops, summary, spend
+    /// Only on a phone. Elsewhere it's part of the window.
+    case monitor
+}
 
 /// Changes when the agent has run again, which is when its notes can have changed.
 private struct Reload: Equatable {
@@ -10,6 +13,7 @@ private struct Reload: Equatable {
     var runs: [Session]
     var file: String?
     var saved: Bool
+    var isOpen: Bool
 }
 
 /// What's scheduled to run a single time.
@@ -106,10 +110,12 @@ struct RoutinePage: View {
         let file = FleetFile.routine(routine.name, agent: agent), key = Store.key(routine.name, of: agent), held = routine.paused || routine.circuitTripped
         let found = store.snapshot.agents.first { $0.name == agent }
         VStack(alignment: .leading, spacing: 18) {
+            #if os(macOS)
             if !hasIndex {
                 Button { state.confirming = nil; state.routine = nil } label: { HStack(spacing: 5) { Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold)); Text(agent) } }
                     .buttonStyle(FleetButton(look: .plain, ink: Theme.muted)).help("Back to \(agent)").accessibilityLabel("Back to \(agent)")
             }
+            #endif
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: cleanLine(routine.name)).font(.fleet(20, 660, width: 94)).accessibilityAddTraits(.isHeader)
@@ -166,9 +172,9 @@ struct RoutineAside: View {
             SectionTitle("Its runs").padding(.bottom, 4)
             if runs.isEmpty { Text("None yet.").font(.fleet(13.5)).foregroundStyle(Theme.muted) }
             ForEach(Array(runs)) { run in
-                Button { state.open(run, from: store) } label: {
+                Button { state.open(run) } label: {
                     HStack(spacing: 10) {
-                        RunMark(run: run, isAsking: asking.contains(run.id), isOps: store.agent?.isOps == true, width: 9).frame(width: 12, alignment: .leading)
+                        RunMark(run: run, isAsking: asking.contains(run.id), isOps: state.agent?.isOps == true, width: 9).frame(width: 12, alignment: .leading)
                         Text([dayName(run.start), clock(run.start)].filter { !$0.isEmpty }.joined(separator: " "))
                         Spacer(minLength: 0)
                         if !["completed", "healthy"].contains(run.result) { Text(run.result).foregroundStyle(run.failed ? Theme.failed : Theme.muted) }
@@ -210,6 +216,11 @@ struct MemoryView: View {
     @State private var hits: [Hit]?
     @State private var searchProblem: String?
     @FocusState private var finding: Bool
+    #if os(macOS)
+    private static let inset = 6.0
+    #else
+    private static let inset = 20.0
+    #endif
 
     /// A search can open any agent's file.
     private var file: MemoryFile {
@@ -218,39 +229,82 @@ struct MemoryView: View {
     }
 
     var body: some View {
+        Group {
+            #if os(iOS)
+            if isNarrow {
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) { finder; chooser.padding(.top, 14).padding(.trailing, Measure.edge) }.padding(.leading, 10).padding(.bottom, 8)
+                    if state.memoryQuery.allSatisfy(\.isWhitespace) { page } else {
+                        ScrollView { LazyVStack(alignment: .leading, spacing: 1) { results }.padding(.horizontal, 10) }
+                    }
+                }
+            } else { columns }
+            #else
+            columns
+            #endif
+        }
+        .onChange(of: file.path) { text = nil }
+        .onChange(of: state.focusing, initial: true) { if state.focusing == .find { finding = true; state.focusing = nil } }
+        .task(id: Reload(agent: agent, runs: store.snapshot.runs[agent] ?? [], file: state.file, saved: state.overlay == nil, isOpen: state.page == .memory)) { if state.page == .memory { await load() } }
+        .task(id: state.memoryQuery) { await search() }
+    }
+
+    #if os(iOS)
+    @Environment(\.isNarrow) private var isNarrow
+
+    /// The files, folded up beside the search.
+    private var chooser: some View {
+        Menu {
+            Section(agent) { ForEach(own) { pick($0) } }
+            Section("Shared") { ForEach(shared) { pick($0) } }
+            if !others.isEmpty { Section("Other agents") { ForEach(others) { pick($0) } } }
+        } label: { Label("Choose a file", systemImage: "folder").labelStyle(.iconOnly).frame(width: 44, height: 44) }
+        .tint(Theme.text)
+    }
+
+    private func pick(_ item: MemoryFile) -> some View {
+        Toggle(own.contains(item) || shared.contains(item) ? name(item) : cleanLine(item.path), isOn: Binding { item.path == file.path } set: { _ in state.file = item.path })
+    }
+    #endif
+
+    private var columns: some View {
         HStack(alignment: .top, spacing: 0) {
             VStack(spacing: 0) {
-                TextField(text: $state.memoryQuery) { Text("Find in notes").foregroundStyle(Theme.muted) }
-                    .textFieldStyle(.plain).font(.fleet(13)).foregroundStyle(Theme.text).focused($finding)
-                    .onKeyPress(.escape) { if state.memoryQuery.isEmpty { finding = false } else { state.memoryQuery = "" }; return .handled }
-                    .onSubmit { if let first = hits?.first { state.file = first.path } }
-                    .padding(.leading, 10).padding(.trailing, 28).frame(height: 28)
-                    .overlay(alignment: .trailing) {
-                        if !state.memoryQuery.isEmpty {
-                            Button { state.memoryQuery = "" } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted).frame(width: 28, height: 28).contentShape(.rect) }
-                                .buttonStyle(.plain).help("Clear (Esc)").accessibilityLabel("Clear search")
-                        }
-                    }
-                    .background(Theme.field, in: .rect(cornerRadius: 6)).padding(.horizontal, 10).padding(.top, 14)
-                    .tip(.find, "Search every agent’s notes")
+                finder
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) { if state.memoryQuery.allSatisfy(\.isWhitespace) { files } else { results } }
                         .padding(.horizontal, 10).padding(.vertical, 14)
                 }
             }
             .frame(width: gutter)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) } else if let text { document(text) }
-                }
-                .padding(.top, 18).padding(.bottom, 24).padding(.trailing, 28).padding(.leading, 6).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .id(file.path)
+            page
         }
-        .onChange(of: file.path) { text = nil }
-        .onChange(of: state.focusing, initial: true) { if state.focusing == .find { finding = true; state.focusing = nil } }
-        .task(id: Reload(agent: agent, runs: store.snapshot.runs[agent] ?? [], file: state.file, saved: state.overlay == nil)) { await load() }
-        .task(id: state.memoryQuery) { await search() }
+    }
+
+    private var page: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) } else if let text { document(text) }
+            }
+            .padding(.top, 18).padding(.bottom, 24).padding(.trailing, Measure.edge).padding(.leading, Self.inset).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .id(file.path)
+    }
+
+    private var finder: some View {
+        TextField(text: $state.memoryQuery) { Text("Find in notes").foregroundStyle(Theme.muted) }
+            .textFieldStyle(.plain).font(.fleet(13)).foregroundStyle(Theme.text).focused($finding)
+            .onKeyPress(.escape) { if state.memoryQuery.isEmpty { finding = false } else { state.memoryQuery = "" }; return .handled }
+            .onSubmit { if let first = hits?.first { state.file = first.path } }
+            .padding(.leading, 10).padding(.trailing, 28).frame(height: 28)
+            .overlay(alignment: .trailing) {
+                if !state.memoryQuery.isEmpty {
+                    Button { state.memoryQuery = "" } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted).frame(width: 28, height: 28).contentShape(.rect) }
+                        .buttonStyle(.plain).help("Clear (Esc)").accessibilityLabel("Clear search")
+                }
+            }
+            .background(Theme.field, in: .rect(cornerRadius: 6)).padding(.horizontal, 10).padding(.top, 14)
+            .tip(.find, "Search every agent’s notes")
     }
 
     @ViewBuilder private func document(_ text: String) -> some View {
@@ -345,7 +399,12 @@ struct MemoryView: View {
 
     private func row(_ path: String, _ title: String, _ snippet: String? = nil) -> some View {
         let on = path == file.path
-        return Button { state.file = path } label: {
+        return Button {
+            state.file = path
+            #if os(iOS)
+            if isNarrow { state.memoryQuery = "" }
+            #endif
+        } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(verbatim: title).font(.fleet(13.5, on ? 580 : 440)).foregroundStyle(Theme.text).lineLimit(1)

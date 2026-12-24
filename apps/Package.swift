@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Fleet",
-    platforms: [.macOS(.v26), .iOS(.v26)],
+    platforms: [.macOS(.v26), .iOS("27.0")],
     products: [
         .library(name: "FleetKit", targets: ["FleetKit"]),
         .library(name: "FleetUI", targets: ["FleetUI"]),

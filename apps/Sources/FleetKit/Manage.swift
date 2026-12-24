@@ -112,9 +112,7 @@ extension Store {
             problems[key] = Notice(text: "Stop what \(name) is running and answer its questions first.", bad: true)
             return false
         }
-        guard await perform(key, "/api/agents/" + escape(name), method: "DELETE") else { return false }
-        if lane == name { forgetLane() }
-        return true
+        return await perform(key, "/api/agents/" + escape(name), method: "DELETE")
     }
 
     /// Runs the agent's own instructions once.
@@ -142,11 +140,6 @@ extension Store {
         let all: [Update] = try await api.get("/api/notifications?" + parts.joined(separator: "&")) ?? []
         // The daily summary has its own page.
         return all.filter { $0.source != "summary" }
-    }
-
-    func missed() async throws -> [Update] {
-        let all: [Update] = try await api.get("/api/notifications?limit=500&since=" + Store.stamp(.now - 24 * 3600)) ?? []
-        return all.filter { $0.undelivered != nil }
     }
 
     public static let runLater = "run later"

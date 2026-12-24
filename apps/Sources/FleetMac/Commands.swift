@@ -52,7 +52,7 @@ final class Keyboard {
         let isBack = event.type == .swipe ? event.deltaX > 0 : event.buttonNumber == 3
         guard isBack || (event.type == .swipe ? event.deltaX < 0 : event.buttonNumber == 4) else { return false }
         // A panel closes first, as Escape would.
-        if state.overlay != nil { if isBack { state.closePanel(store) } } else { run(isBack ? .goBack : .goForward) }
+        if state.overlay != nil { if isBack { state.closePanel() } } else { run(isBack ? .goBack : .goForward) }
         return true
     }
 
@@ -99,11 +99,11 @@ final class Keyboard {
         }
     }
 
-    private var thread: ThreadSummary? { store.detail?.thread }
+    private var thread: ThreadSummary? { state.detail?.thread }
     private var online: Bool { store.offline == nil }
 
     /// The thread on screen, while it can still be closed.
-    private var closable: Item? { if case .thread? = store.shown, state.page == .work, state.openRun == nil, thread != nil, !store.selectionGone, online { store.shown } else { nil } }
+    private var closable: Item? { if case .thread? = state.shown, state.page == .work, state.openRun == nil, thread != nil, !state.selectionGone, online { state.shown } else { nil } }
 
     private var pullRequest: URL? {
         // Only what's on screen, so an open run without one doesn't lead to another thread's.
@@ -112,7 +112,7 @@ final class Keyboard {
     }
 
     /// The open routine, if it's on screen and still exists.
-    private var routine: Routine? { state.page == .definition ? store.agent?.routines?.first { $0.name == state.routine } : nil }
+    private var routine: Routine? { state.page == .definition ? state.agent?.routines?.first { $0.name == state.routine } : nil }
 
     func can(_ shortcut: Shortcut) -> Bool {
         if [.help, .undo].contains(shortcut) { return true }
@@ -120,15 +120,15 @@ final class Keyboard {
         // The editor says when closing it would lose something, so nothing opens over it.
         if [.newThread, .search].contains(shortcut) { return store.loaded && !state.isEditing }
         if [.replace, .useTheirs].contains(shortcut) {
-            guard let file = state.clash(store), online, !store.working.contains(Store.key(file)) else { return false }
+            guard let file = state.clash(), online, !store.working.contains(Store.key(file)) else { return false }
             return shortcut == .replace || store.edits[file].map { $0.theirs?.content != nil } ?? true
         }
         if shortcut == .find, state.isEditing { return true }
-        if shortcut == .save { return online && state.canSave(store) }
+        if shortcut == .save { return online && state.canSave() }
         guard state.overlay == nil else { return false }
         // These act on an agent or run that the Ops page doesn't show.
         if [.ops, .summary, .spend].contains(state.page), [.hold, .nextAgent, .previousAgent, .earlierRun, .laterRun].contains(shortcut) { return false }
-        let run = state.current(store), agent = store.agent
+        let run = state.current(), agent = state.agent
         return switch shortcut {
         case .oldest: !store.snapshot.questions.isEmpty
         case .wider: state.hasTimeline && state.showsTimeline && state.span != Span.allCases.last
@@ -136,17 +136,17 @@ final class Keyboard {
         case .earlier: state.hasTimeline && state.showsTimeline
         case .taller, .shorter, .fit: state.page == .work && state.showsTimeline
         case .later, .latest: state.hasTimeline && state.showsTimeline && state.isPast
-        case .reply: thread?.pendingApprovals == 0 && (state.asked(store) == nil || store.replyDrafts[store.selected ?? ""]?.isEmpty == false)
-        case .ownAnswer: if case .question? = store.shown { true } else { false }
+        case .reply: thread?.pendingApprovals == 0 && (state.asked() == nil || store.replyDrafts[state.selected ?? ""]?.isEmpty == false)
+        case .ownAnswer: if case .question? = state.shown { true } else { false }
         case .verify, .dismiss: closable != nil
         case .pullRequest: pullRequest != nil
         case .stop: online && run?.isExecuting == true
         case .again:
             online && (routine != nil || (state.page == .definition ? agent?.startsAlone == true : run?.canRetry == true))
         case .newRoutine, .runLater: online && agent != nil
-        case .correct: online && state.page == .work && state.openRun == nil && closable != nil && (thread?.opsVerdict ?? thread?.opsNote) != nil && store.pending[store.selected ?? ""] == nil
+        case .correct: online && state.page == .work && state.openRun == nil && closable != nil && (thread?.opsVerdict ?? thread?.opsNote) != nil && store.pending[state.selected ?? ""] == nil
         case .alert: !store.snapshot.alerts.isEmpty
-        case .onlyAgent: store.lane != nil
+        case .onlyAgent: state.lane != nil
         case .tracks: state.page == .work && state.showsTimeline
         case .timeline: state.hasTimeline
         case .holdRoutine: online && routine != nil
@@ -155,13 +155,13 @@ final class Keyboard {
         case .hold: online && agent != nil
         case .log: online && run != nil
         case .steps: state.openRun != nil
-        case .edit: online && state.editable(store) != nil
+        case .edit: online && state.editable() != nil
         case .find, .memory: store.loaded
         case .ops: state.page == .ops || (store.loaded && online)
         case .summary, .spend: store.loaded
-        case .faults: online && state.hasFaults(store)
+        case .faults: online && state.hasFaults()
         case .threadOps: state.page == .ops ? state.opsThread != nil : online && state.page == .work && state.openRun == nil && thread != nil && (thread?.review != nil || store.snapshot.agents.contains(where: \.isOps))
-        case .definition: store.lane != nil
+        case .definition: state.lane != nil
         case .goBack: state.canGoBack
         case .goForward: state.canGoForward
         default: true
@@ -174,15 +174,13 @@ final class Keyboard {
         case .search: state.overlay = .search
         case .help: state.overlay = .shortcuts
         case .oldest:
-            state.showActivity()
-            store.select(store.snapshot.questions.first.map { .question($0) })
-        case .nextItem: state.move(1, store)
-        case .previousItem: state.move(-1, store)
+            state.show(store.snapshot.questions.first.map { .question($0) })
+        case .nextItem: state.move(1)
+        case .previousItem: state.move(-1)
         case .nextAgent, .previousAgent:
-            state.leave()
-            store.moveLane(shortcut == .nextAgent ? 1 : -1)
-        case .earlierRun: state.step(-1, store)
-        case .laterRun: state.step(1, store)
+            state.turn(by: shortcut == .nextAgent ? 1 : -1)
+        case .earlierRun: state.step(-1)
+        case .laterRun: state.step(1)
         case .undo:
             // An answer waiting to be sent comes before typing.
             // An answer isn't in sight behind the editor, though.
@@ -201,49 +199,49 @@ final class Keyboard {
                 store.decide(Decision(item: closable, action: .acceptDismissal(review: review.id)))
             } else if let closable { state.resolve(shortcut == .verify ? "verified" : "dismissed", closable) }
         case .pullRequest: if let pullRequest { NSWorkspace.shared.open(pullRequest) }
-        case .stop: if let run = state.current(store) { state.ask(true, run) }
+        case .stop: if let run = state.current() { state.ask(true, run) }
         case .again:
-            if let agent = store.agent, let routine {
+            if let agent = state.agent, let routine {
                 state.confirming = .routine(routine.name, agent: agent.name)
             } else if state.page == .definition {
-                if let agent = store.agent { state.confirming = .session(agent.name) }
-            } else if let run = state.current(store) { state.ask(false, run) }
-        case .hold: if let agent = store.agent { Task { await store.hold(!agent.isHeld, of: agent.name) } }
-        case .log: if let run = state.current(store) { state.overlay = .log(run) }
+                if let agent = state.agent { state.confirming = .session(agent.name) }
+            } else if let run = state.current() { state.ask(false, run) }
+        case .hold: if let agent = state.agent { Task { await store.hold(!agent.isHeld, of: agent.name) } }
+        case .log: if let run = state.current() { state.overlay = .log(run) }
         case .newAgent: state.overlay = .newAgent
-        case .ops: state.toggleOps(store)
-        case .summary: state.toggle(.summary, store)
-        case .spend: state.toggle(.spend, store)
+        case .ops: state.toggleOps()
+        case .summary: state.toggle(.summary)
+        case .spend: state.toggle(.spend)
         case .faults: state.overlay = .faults
-        case .threadOps: state.toggleOps(thread: state.page == .ops ? state.opsThread : thread?.id, store)
+        case .threadOps: state.toggleOps(thread: state.page == .ops ? state.opsThread : thread?.id)
         case .correct: if let thread { state.overlay = .correct(thread) }
-        case .alert: if let alert = store.snapshot.alerts.first { state.open(alert, store) }
-        case .onlyAgent: state.toggleFilter(store)
+        case .alert: if let alert = store.snapshot.alerts.first { state.open(alert) }
+        case .onlyAgent: state.toggleFilter()
         case .closed: state.showsList = true; state.showsClosed.toggle()
         case .tracks: state.showsRoutineTracks.toggle()
-        case .newRoutine: if let agent = store.agent { state.overlay = .newRoutine(agent.name) }
-        case .runLater: if let agent = store.agent { state.overlay = .runLater(agent.name, routine?.name) }
-        case .holdRoutine: if let routine, let agent = store.lane { Task { await store.hold(!(routine.paused || routine.circuitTripped), routine.name, of: agent) } }
+        case .newRoutine: if let agent = state.agent { state.overlay = .newRoutine(agent.name) }
+        case .runLater: if let agent = state.agent { state.overlay = .runLater(agent.name, routine?.name) }
+        case .holdRoutine: if let routine, let agent = state.lane { Task { await store.hold(!(routine.paused || routine.circuitTripped), routine.name, of: agent) } }
         case .delete:
-            if let routine, let agent = store.lane { state.confirming = .deleteRoutine(routine.name, agent: agent) }
-            else if let agent = store.agent { state.overlay = .deleteAgent(agent.name) }
-        case .limits: if let agent = store.lane { state.suggested.map { store.fill($0, agent) } }
-        case .definition: state.toggle(.definition, store)
-        case .edit: if let file = state.editable(store) { state.edit(file, store) }
-        case .save: state.save(store)
-        case .replace: state.replaceTheirs(store)
-        case .useTheirs: state.useTheirs(store)
-        case .goBack: state.goBack(store)
-        case .goForward: state.goForward(store)
+            if let routine, let agent = state.lane { state.confirming = .deleteRoutine(routine.name, agent: agent) }
+            else if let agent = state.agent { state.overlay = .deleteAgent(agent.name) }
+        case .limits: if let agent = state.lane { state.suggested.map { store.fill($0, agent) } }
+        case .definition: state.toggle(.definition)
+        case .edit: if let file = state.editable() { state.edit(file) }
+        case .save: state.save()
+        case .replace: state.replaceTheirs()
+        case .useTheirs: state.useTheirs()
+        case .goBack: state.goBack()
+        case .goForward: state.goForward()
         case .steps: state.showsSteps.toggle()
         case .find where state.isEditing || (state.page == .definition && (Keyboard.window?.firstResponder as? NSTextView)?.isFieldEditor == false):
             let item = NSMenuItem()
             item.tag = NSTextFinder.Action.showFindInterface.rawValue
             NSApp.sendAction(#selector(NSTextView.performTextFinderAction(_:)), to: Keyboard.window?.firstResponder, from: item)
         case .find:
-            state.visit(.memory, store)
+            state.visit(.memory)
             state.focusing = .find
-        case .memory: state.toggle(.memory, store)
+        case .memory: state.toggle(.memory)
         case .drawer: state.showsList.toggle()
         case .timeline: state.showsTimeline.toggle()
         case .taller: state.resize(1)
@@ -251,8 +249,8 @@ final class Keyboard {
         case .fit: withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .snappy(duration: 0.22)) { state.fit() }
         case .wider: state.zoom(1)
         case .narrower: state.zoom(-1)
-        case .earlier: state.pan(by: -state.span.seconds / 2, store)
-        case .later: state.pan(by: state.span.seconds / 2, store)
+        case .earlier: state.pan(by: -state.span.seconds / 2)
+        case .later: state.pan(by: state.span.seconds / 2)
         case .latest: state.followNow()
         case .refresh: Task { await store.refresh() }
         }
@@ -351,7 +349,7 @@ private struct MenuItems: View {
         case .find: "Find in Notes"
         case .definition: state.page == .definition ? "Close Agent" : "Open Agent"
         case .memory: state.page == .memory ? "Close Notes" : "Show Notes"
-        case .hold: keyboard.store.agent?.isHeld == true ? "Resume Schedules" : "Pause Schedules"
+        case .hold: keyboard.state.agent?.isHeld == true ? "Resume Schedules" : "Pause Schedules"
         case .drawer: state.showsList ? "Hide Threads" : "Show Threads"
         case .timeline: state.showsTimeline ? "Hide Timeline" : "Show Timeline"
         default: shortcut.rawValue.capitalized

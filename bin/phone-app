@@ -1,0 +1,71 @@
+#!/bin/sh
+# Build the iPhone app for the simulator into target/phone. It isn't installed or opened.
+#
+# "bin/phone-app install" signs it for your own iPhone and installs it there instead. That needs your Apple
+# account in Xcode (Settings > Accounts), and the phone connected, unlocked and in Developer Mode. Apple
+# registers the phone and the app under your team. FLEET_TEAM and FLEET_PHONE choose when there are several.
+set -eu
+
+top=$(cd "$(dirname "$0")/.." && pwd -P)
+out=$top/target/phone
+log=$top/target/phone.log
+mkdir -p "$top/target"
+
+build() {
+  if ! xcodebuild -project "$top/apps/FleetPhone.xcodeproj" -scheme FleetPhone -derivedDataPath "$out" "$@" build >"$log" 2>&1; then
+    grep -E 'error:' "$log" | sort -u >&2 || tail -20 "$log" >&2
+    exit 1
+  fi
+}
+
+# Prints the first word of the only line it's given. $1 says what's missing, $2 how to choose.
+only() {
+  found=$(cat)
+  case $(printf '%s\n' "$found" | grep -c .) in
+    0) echo "$1" >&2 && return 1 ;;
+    1) printf '%s\n' "${found%% *}" ;;
+    *) printf 'Set %s to one of these:\n%s\n' "$2" "$found" >&2 && return 1 ;;
+  esac
+}
+
+teams() {
+  defaults export com.apple.dt.Xcode - | python3 -c '
+import plistlib, sys
+found = plistlib.loads(sys.stdin.buffer.read()).get("IDEProvisioningTeamByIdentifier", {})
+teams = {t["teamID"]: t.get("teamName", "") for of in found.values() for t in of}
+print("\n".join(f"{i} {n}" for i, n in teams.items()))'
+}
+
+phones() {
+  list=$(mktemp)
+  trap 'rm -f "$list"' EXIT
+  xcrun devicectl list devices --json-output "$list" >/dev/null
+  python3 -c '
+import json, sys
+for d in json.load(open(sys.argv[1]))["result"]["devices"]:
+    h = d["hardwareProperties"]
+    c = d["connectionProperties"]
+    # Phones this Mac only remembers have no transport.
+    if h.get("reality") == "physical" and h.get("deviceType") == "iPhone" and h.get("udid") and c.get("pairingState") == "paired" and c.get("transportType"):
+        print(h["udid"], d["deviceProperties"].get("name", ""))' "$list"
+}
+
+case ${1-} in
+  '')
+    build -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64
+    echo "built $out/Build/Products/Debug-iphonesimulator/Fleet.app"
+    ;;
+  install)
+    team=${FLEET_TEAM:-$(teams | only 'No Apple account in Xcode. Add yours under Settings > Accounts.' FLEET_TEAM)}
+    phone=${FLEET_PHONE:-$(phones | only 'No iPhone found. Connect it, unlock it and trust this Mac.' FLEET_PHONE)}
+    # An app's identifier can belong to only one team, so yours is part of it.
+    id=com.fleet.phone.$(printf '%s' "$team" | tr '[:upper:]' '[:lower:]')
+    build -configuration Release -destination "id=$phone" -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+      DEVELOPMENT_TEAM="$team" PRODUCT_BUNDLE_IDENTIFIER="$id"
+    xcrun devicectl device install app --device "$phone" "$out/Build/Products/Release-iphoneos/Fleet.app"
+    ;;
+  *)
+    echo "usage: bin/phone-app [install]" >&2
+    exit 2
+    ;;
+esac

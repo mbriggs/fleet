@@ -1,3 +1,4 @@
+#if os(macOS)
 import FleetKit
 import SwiftUI
 
@@ -72,3 +73,4 @@ public struct MenuPanel: View {
         .padding(.horizontal, 10).padding(.vertical, 11)
     }
 }
+#endif

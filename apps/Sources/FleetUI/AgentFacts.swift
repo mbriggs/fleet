@@ -43,7 +43,7 @@ struct UpdateList: View {
                     Notes(text: update.body, lazy: false).fixedSize(horizontal: false, vertical: true)
                     if let why = update.undelivered { NoticeRow(notice: Notice(text: why.isEmpty ? "It couldn’t be delivered." : "It couldn’t be delivered: " + why, bad: true)) }
                     if let run = update.sessionId, !run.isEmpty {
-                        Button("Open run") { Task { do { state.open(try await store.session(run), from: store) } catch { store.report((error as? FleetError)?.text ?? "Couldn’t open the run.", "update:" + update.id) } } }
+                        Button("Open run") { state.follow(run: run) { store.report($0, "update:" + update.id) } }
                             .buttonStyle(FleetButton(look: .plain, ink: Theme.muted))
                         if let notice = store.problems["update:" + update.id] { NoticeRow(notice: notice) }
                     }
