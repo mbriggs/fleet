@@ -205,7 +205,7 @@ struct QuestionText: View {
     }
 }
 
-/// The full-width yellow sheet for a question.
+/// A question, on the yellow that means something waits for you.
 struct QuestionSheet: View {
     var store: Store
     var question: Question
@@ -219,7 +219,13 @@ struct QuestionSheet: View {
 
     var body: some View {
         Capped(limit: limit) { ScrollView { sheet }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.visible) }
+            #if os(macOS)
+            .background(Theme.yellow, in: .rect(cornerRadius: 10)).clipShape(.rect(cornerRadius: 10))
+            // Set in, with what it says still in line with the page.
+            .padding(.horizontal, Measure.edge - 12).padding(.bottom, 4)
+            #else
             .background(Theme.yellow)
+            #endif
             .environment(\.colorScheme, .light)
     }
 
@@ -243,7 +249,11 @@ struct QuestionSheet: View {
             Spacer(minLength: 0)
         }
         .foregroundStyle(Theme.ink)
+        #if os(macOS)
+        .padding(.vertical, 18).padding(.horizontal, 12)
+        #else
         .padding(.vertical, 18).padding(.horizontal, Measure.edge)
+        #endif
     }
 
     private var place: String {

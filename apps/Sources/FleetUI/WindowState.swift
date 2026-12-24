@@ -331,6 +331,23 @@ public final class WindowState {
     /// For a shortcut or button that both opens and closes.
     public func toggle(_ page: Page) { if page == self.page { back() } else { visit(page) } }
 
+    /// Goes to the threads, or to a page about every agent. One of them takes another's place, so going back
+    /// from any of them leads to where you were before the first.
+    public func choose(_ page: Page) {
+        guard page != self.page || (page == .ops && opsThread != nil) else { return }
+        go {
+            (confirming, writing) = (nil, nil)
+            if page != .work {
+                if let first = trail.firstIndex(where: { $0.place.page.isFleetwide }) { trail.removeSubrange(first...) } else if !self.page.isFleetwide { trail.append(spot) }
+                (place.page, place.opsThread) = (page, nil)
+            } else if let at = trail.lastIndex(where: { $0.place.page == .work && exists($0.place) }) {
+                let spot = trail[at]
+                trail.removeSubrange(at...)
+                restore(spot)
+            } else { (place.page, trail) = (.work, []) }
+        }
+    }
+
     /// Closes what's open and shows what was there before it.
     public func back() {
         go {
@@ -525,6 +542,9 @@ public final class WindowState {
     /// Everything Ops did, or what it did on one thread. Opening it as it already is closes it.
     public func toggleOps(thread: String? = nil) {
         if page == .ops, opsThread == thread { back(); return }
+        #if os(macOS)
+        if thread == nil { choose(.ops); return }
+        #endif
         go {
             visit(.ops)
             place.opsThread = thread
@@ -737,5 +757,5 @@ public final class WindowState {
 
 extension Page {
     /// About every agent.
-    var isFleetwide: Bool { self == .ops || self == .summary || self == .spend || self == .monitor }
+    public var isFleetwide: Bool { self == .ops || self == .summary || self == .spend || self == .monitor }
 }

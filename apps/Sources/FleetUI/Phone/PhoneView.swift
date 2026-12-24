@@ -98,7 +98,6 @@ private struct PhonePage: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in hasKeyboard = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in hasKeyboard = false }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
     }
 
     @ViewBuilder private var page: some View {
@@ -110,9 +109,8 @@ private struct PhonePage: View {
                     RunHeader(store: store, state: state, run: run, now: now)
                     RunView(store: store, state: state, run: run, now: now)
                 }
-                .background(alignment: .top) { Glow(store: store, state: state) }
             } else { thread }
-        case .definition: DefinitionView(store: store, state: state, agent: step.place.agent ?? "", now: now, step: step.place).background(alignment: .top) { Glow(store: store, state: state) }.id(step.place.agent)
+        case .definition: DefinitionView(store: store, state: state, agent: step.place.agent ?? "", now: now, step: step.place).id(step.place.agent)
         case .memory: MemoryView(store: store, state: state, agent: step.place.agent ?? "", now: now).id(step.place.agent)
         case .ops: OpsView(store: store, state: state, thread: step.place.opsThread, now: now).id(step.place.opsThread)
         case .summary: SummaryView(store: store, state: state, now: now)
@@ -131,7 +129,6 @@ private struct PhonePage: View {
             }
             if question == nil || !isTyping { ThreadView(store: store, state: state, now: now) }
         }
-        .background(alignment: .top) { Glow(store: store, state: state) }
     }
 }
 

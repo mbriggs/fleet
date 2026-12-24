@@ -57,9 +57,6 @@ private struct CenteredButtons: NSViewRepresentable {
                          NSWindow.didExitFullScreenNotification, NSWindow.didChangeScreenNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(place), name: name, object: window)
             }
-            // The gaps between panes let the desktop through.
-            window.isOpaque = false
-            window.backgroundColor = .clear
             place()
             Keyboard.window = window
         }

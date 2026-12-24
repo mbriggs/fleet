@@ -4,9 +4,9 @@ import SwiftUI
 /// The measures every page shares, so that what's in one lines up with what's in the next.
 enum Measure {
     #if os(macOS)
-    static let edge = 28.0, mark = 42.0
-    /// The mark and headline on the colored tops.
-    static let crest = 56.0, headline = 31.0
+    static let edge = 28.0, mark = 30.0
+    /// The mark and headline on the pages about every agent.
+    static let crest = 34.0, headline = 24.0
     #else
     static let edge = 20.0, mark = 32.0
     static let crest = 35.0, headline = 25.0
@@ -32,7 +32,7 @@ struct PageHeader<Under: View, Actions: View, Corner: View>: View {
     /// The agent whose mark it carries, if it's about one.
     var agent: String?
     var title: String
-    var size = 22.0
+    var size = 20.0
     var isOps = false
     /// Leads to the agent, where the page isn't already its own.
     var open: (() -> Void)?
@@ -53,14 +53,10 @@ struct PageHeader<Under: View, Actions: View, Corner: View>: View {
             HStack(spacing: 0) { corner }.padding(.top, 6)
         }
         .foregroundStyle(Theme.text).padding(.leading, Measure.edge).padding(.trailing, 16).padding(.top, 16).padding(.bottom, 14)
-        .background(isOps ? Theme.ops.opacity(0.13) : .clear)
-        .overlay(alignment: .bottom) { Theme.rule.opacity(0.6).frame(height: 1) }
         #else
         // The title gets the width, and the actions go where every phone app has them.
         HStack(alignment: .top, spacing: 12) { words; Spacer(minLength: 0) }
             .foregroundStyle(Theme.text).padding(.horizontal, Measure.edge).padding(.top, 6).padding(.bottom, 12)
-            .background { (isOps ? Theme.ops.opacity(0.13) : .clear).ignoresSafeArea(edges: [.top, .horizontal]) }
-            .background(alignment: .bottom) { Theme.rule.opacity(0.6).frame(height: 1).ignoresSafeArea(edges: .horizontal) }
             .toolbar {
                 if hasActions {
                     ToolbarOverflowMenu { actions; corner }
@@ -84,7 +80,7 @@ struct PageHeader<Under: View, Actions: View, Corner: View>: View {
     }
 }
 
-/// The colored top of a page about every agent.
+/// The top of a page about every agent.
 struct Hero<Mark: View, Words: View, Corner: View>: View {
     var spacing = 8.0
     /// See `PageHeader`.
@@ -114,14 +110,44 @@ struct Hero<Mark: View, Words: View, Corner: View>: View {
     }
 }
 
-extension View {
-    /// Fills the top of a page. On a phone it goes on past the edge of the screen, also while you pull the page down.
-    func crowned(_ color: Color) -> some View {
+/// Takes Escape for a page that has nothing to close it with.
+struct Escape: View {
+    var isOn: Bool
+    var action: () -> Void
+
+    var body: some View {
         #if os(macOS)
-        background(color)
-        #else
-        background { color.padding(.top, -900).ignoresSafeArea() }
+        if isOn { Button("", action: action).keyboardShortcut(.cancelAction).opacity(0).focusable(false).accessibilityHidden(true) }
         #endif
+    }
+}
+
+/// A few choices side by side, one of them always on.
+struct Segments<Option: Hashable, Label: View>: View {
+    var options: [Option]
+    var picked: Option
+    #if os(macOS)
+    var height = 24.0
+    #else
+    var height = 34.0
+    #endif
+    /// False where they already sit on something.
+    var hasGround = true
+    var pick: (Option) -> Void
+    @ViewBuilder var label: (Option, Bool) -> Label
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.self) { option in
+                let on = option == picked
+                Button { pick(option) } label: {
+                    label(option, on).font(.fleet(12.5, 560)).foregroundStyle(on ? Theme.text : Theme.muted).frame(minHeight: height)
+                        .background(on ? Theme.text.opacity(0.1) : .clear, in: .capsule).contentShape(.rect)
+                }
+                .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .lineLimit(1).fixedSize().background(Theme.text.opacity(hasGround ? 0.05 : 0), in: .capsule).accessibilityElement(children: .contain)
     }
 }
 
@@ -153,12 +179,12 @@ struct Onward: View {
     }
 }
 
-/// Darkens whatever it's on a little, for something large that can be clicked on a colored band.
+/// Marks what the pointer is on, for something large that can be clicked on a colored band.
 struct InkRow: ButtonStyle {
     @State private var pointed = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.multilineTextAlignment(.leading).padding(8).background(Theme.ink.opacity(configuration.isPressed ? 0.12 : pointed ? 0.06 : 0), in: .rect(cornerRadius: 6)).padding(-8).onHover { pointed = $0 }
+        configuration.label.multilineTextAlignment(.leading).padding(8).background(Theme.text.opacity(configuration.isPressed ? 0.12 : pointed ? 0.06 : 0), in: .rect(cornerRadius: 6)).padding(-8).onHover { pointed = $0 }
     }
 }
 
@@ -203,24 +229,8 @@ struct Band<Mark: View, Words: View, Action: View>: View {
             }
             if isNarrow { Spacer(minLength: 0) }
         }
-        .foregroundStyle(ink).padding(.horizontal, Measure.edge).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading).background(color)
+        // Set in, with what it says still in line with the page.
+        .foregroundStyle(ink).padding(.horizontal, 12).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading).background(color, in: .rect(cornerRadius: 10)).padding(.horizontal, Measure.edge - 12)
         .accessibilityElement(children: .contain)
-    }
-}
-
-/// The selected agent's color at the top of its page, fading out before the text.
-struct Glow: View {
-    var store: Store
-    var state: WindowState
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        if let agent = state.lane {
-            let color = Theme.agent(agent, isOps: state.agent?.isOps == true)
-            LinearGradient(colors: [color.opacity(scheme == .dark ? 0.12 : 0.13), color.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: 130).allowsHitTesting(false)
-                #if os(iOS)
-                .ignoresSafeArea(edges: [.top, .horizontal])
-                #endif
-        }
     }
 }

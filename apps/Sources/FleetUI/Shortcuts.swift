@@ -7,12 +7,12 @@ public enum Shortcut: String, CaseIterable, Identifiable, Sendable {
     case nextAgent = "Next agent", previousAgent = "Previous agent", earlierRun = "Earlier run", laterRun = "Later run"
     case answer = "Choose an answer", undo = "Undo an answer before it’s sent", ownAnswer = "Write your own answer"
     case reply = "Reply", verify = "Mark verified", dismiss = "Dismiss", pullRequest = "Open pull request"
-    case ops = "Open or close Ops", threadOps = "What Ops did on this thread", correct = "Correct Ops", alert = "First alert", onlyAgent = "Filter threads to this agent", closed = "Show or hide closed threads", tracks = "Show or hide routine tracks"
+    case ops = "Ops", threadOps = "What Ops did on this thread", correct = "Correct Ops", alert = "First alert", onlyAgent = "Filter threads to this agent", closed = "Show or hide closed threads", tracks = "Show or hide routine tracks"
     case stop = "Stop the run", again = "Retry the run or start the routine", hold = "Pause or resume schedules", log = "Show the raw log", steps = "Show or hide every step"
     case newAgent = "New agent", newRoutine = "New routine", runLater = "Run once, later", delete = "Delete the routine or agent", holdRoutine = "Pause or resume the routine", limits = "Use suggested limits"
     case edit = "Edit", save = "Save", replace = "Save mine over a file that changed", useTheirs = "Drop mine for a file that changed", find = "Find in notes"
-    case memory = "Open or close notes", definition = "Open or close the agent", drawer = "Show or hide threads", timeline = "Show or hide the timeline"
-    case summary = "Open or close the daily summary", faults = "Show what went wrong with Fleet", spend = "Open or close spend"
+    case memory = "Open or close notes", definition = "Open or close the agent", drawer = "Show or hide the sidebar", threads = "Threads", timeline = "Show or hide the timeline"
+    case summary = "Daily summary", faults = "Show what went wrong with Fleet", spend = "Spend"
     case goBack = "Back", goForward = "Forward"
     case wider = "Show more time", narrower = "Show less time", taller = "Make the timeline taller", shorter = "Make the timeline shorter", fit = "Usual timeline height", earlier = "Move the timeline earlier", later = "Move the timeline later", latest = "Follow now on the timeline", refresh = "Refresh", help = "Keyboard shortcuts"
 
@@ -29,7 +29,7 @@ public enum Shortcut: String, CaseIterable, Identifiable, Sendable {
         case .alert: "0"
         case .onlyAgent: "f"
         case .closed: "c"
-        case .tracks: "t"
+        case .tracks, .threads: "t"
         case .newAgent, .newRoutine: "n"
         case .delete: .delete
         case .holdRoutine: "p"
@@ -90,7 +90,7 @@ public enum Shortcut: String, CaseIterable, Identifiable, Sendable {
         ("Threads", [.newThread, .reply, .verify, .dismiss, .pullRequest, .correct, .threadOps]),
         ("Agents and runs", [.stop, .again, .log, .steps, .hold, .nextAgent, .previousAgent, .earlierRun, .laterRun]),
         ("Notes and agents", [.find, .edit, .save, .replace, .useTheirs, .newRoutine, .runLater, .holdRoutine, .newAgent, .limits, .delete]),
-        ("View", [.search, .goBack, .goForward, .nextItem, .previousItem, .definition, .memory, .ops, .summary, .spend, .faults, .drawer, .onlyAgent, .closed, .timeline, .tracks, .wider, .narrower, .taller, .shorter, .fit, .earlier, .later, .latest, .refresh, .help]),
+        ("View", [.search, .goBack, .goForward, .nextItem, .previousItem, .threads, .summary, .spend, .ops, .definition, .memory, .faults, .drawer, .onlyAgent, .closed, .timeline, .tracks, .wider, .narrower, .taller, .shorter, .fit, .earlier, .later, .latest, .refresh, .help]),
     ]
 }
 

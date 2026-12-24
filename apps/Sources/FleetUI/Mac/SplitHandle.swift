@@ -27,8 +27,8 @@ struct SplitHandle: View {
 
     var body: some View {
         let lit = pointed || from != nil
-        Capsule().fill(Theme.text.opacity(lit ? 0.9 : 0.25)).frame(width: 36, height: 3)
-            .frame(maxWidth: .infinity).frame(height: Self.thick).contentShape(.rect)
+        Rectangle().fill(lit ? Theme.muted : Theme.rule).frame(height: 1)
+            .frame(maxWidth: .infinity).frame(height: Self.thick, alignment: .bottom).contentShape(.rect)
             .onHover { pointed = $0 }
             .pointerStyle(.rowResize)
             .onTapGesture(count: 2) { fit() }

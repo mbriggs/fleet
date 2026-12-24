@@ -10,12 +10,9 @@ public enum Theme {
     public static let yellow = Color(hex: 0xFFD52A)
     public static let now = Color(light: 0xE8702A, dark: 0xFF8A3D)
 
-    // One surface. The sidebar and the controls on top are glass over it, and that's what parts them.
+    // The page, and one quiet step from it the sidebar, title bar and timeline around it.
     public static let ground = Color(light: 0xFFFFFF, dark: 0x1E1F1B)
-    // The ground, thinned over glass. Night needs more of it, because a bright desktop glares through near-black.
-    // Day can't go much lower, or small grey text turns muddy over a dark window.
-    public static let sheet = Color(light: 0xFFFFFF, dark: 0x1E1F1B, opacity: (0, 0.6))
-    public static let veil = Color(light: 0xFFFFFF, dark: 0x1E1F1B, opacity: (0.6, 0.8))
+    public static let side = Color(light: 0xF6F6F4, dark: 0x262722)
     public static let raised = Color(light: 0xFFFFFF, dark: 0x292A24)
     public static let selected = Color(light: 0xF1F0EC, dark: 0x2B2C27)
     public static let field = Color(light: 0xF3F2EE, dark: 0x282923)
@@ -47,22 +44,6 @@ public enum Theme {
     public static let waitingEdge = Color(light: 0x181915, dark: 0xFFD52A)
     public static let working = Color(light: 0x154DDA, dark: 0x7FD8FF)
     public static let failed = Color(light: 0xBF3018, dark: 0xFF8A75)
-
-    // The top of the daily summary, in Ops's own green. It's deep in both appearances, so what's on it isn't.
-    public static let hero = Color(light: 0x0F5C45, dark: 0x103A2D)
-    public static let heroMuted = Color(hex: 0xB9D6CA)
-    public static let heroRule = Color(hex: 0xF6F5EF).opacity(0.28)
-    public static let heroNow = Color(hex: 0xFF9A52)
-    public static let heroFailed = Color(hex: 0xFFAB9B)
-    public static let heroWorking = Color(hex: 0x8FDCFF)
-
-    // The top of what runs cost, made the same way in the violet of finished runs.
-    public static let spend = Color(light: 0x453A8C, dark: 0x2A2750)
-    public static let spendMuted = Color(hex: 0xCBC6EA)
-    public static let spendBar = Color(hex: 0xB4A9F2)
-
-    /// Ops on the colored tops of those pages.
-    public static let barOps = Color(hex: 0x5FD3A6)
 
     /// Each agent keeps one color, so you know whose something is before you've read the name. None of them is
     /// a color that says how a run went.

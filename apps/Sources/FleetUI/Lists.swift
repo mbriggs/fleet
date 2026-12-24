@@ -12,18 +12,10 @@ struct Banner: View {
             if leads { Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.muted) }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 20).padding(.vertical, 8).contentShape(.rect)
-        .background(Theme.failed.opacity(0.12)).background(Theme.ground).clipShape(.rect(cornerRadius: 12)).padding(.bottom, Pane.gap)
+        .padding(.horizontal, 12).padding(.vertical, 8).contentShape(.rect)
+        // A plain background would stretch up behind the title bar.
+        .background(Theme.failed.opacity(0.12), in: .rect(cornerRadius: 10)).padding(.horizontal, Measure.edge - 12).padding(.bottom, 4)
     }
-}
-
-/// A solid, rounded surface. The desktop shows between one and the next.
-enum Pane {
-    static let gap = 8.0, corner = 16.0
-}
-
-extension View {
-    func pane() -> some View { background(Theme.ground).clipShape(.rect(cornerRadius: Pane.corner)) }
 }
 
 /// A question is solid, a thread that needs you is outlined, and a failure is a square.
@@ -53,6 +45,11 @@ struct Mark: View {
     }
 }
 
+extension Item {
+    /// Open, with nothing running, failed or waiting.
+    fileprivate var isQuiet: Bool { if case .thread(let t) = self { !t.isClosed && !t.lastFailed && !t.needsAttention && !t.working } else { false } }
+}
+
 struct ItemRow: View {
     var item: Item
     var now: Date
@@ -60,14 +57,15 @@ struct ItemRow: View {
     var isOps = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Mark(item: item)
+        HStack(alignment: .top, spacing: 9) {
+            Group { if let agent = item.agent { Glyph(agent, size: 16, color: Theme.agent(agent, isOps: isOps)) } else { Mark(item: item) } }.frame(width: 16, height: 16).padding(.top, 1).accessibilityHidden(true)
             // The age shares the second line, so the title gets the full width.
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: item.title).font(.fleet(13.5, item.needsYou ? 580 : 440)).foregroundStyle(Theme.text).lineLimit(2)
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
-                        if let agent = item.agent { Glyph(agent, size: 11, color: Theme.agent(agent, isOps: isOps)) }
+                        // Only where there's something to say. An open thread at rest needs no mark.
+                        if !item.isQuiet, item.agent != nil { Mark(item: item).scaleEffect(0.8).frame(width: 13, height: 13) }
                         Text(verbatim: detail).lineLimit(1)
                     }
                     Spacer(minLength: 0)

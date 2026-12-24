@@ -103,11 +103,11 @@ struct PhoneList: View {
             state.open(alert)
         } label: {
             HStack(alignment: .top, spacing: 8) {
-                Rectangle().stroke(Theme.failed, lineWidth: 1.5).frame(width: 9, height: 9).frame(width: 16, height: 16).accessibilityHidden(true)
+                Glyph(alert.agent, size: 16, color: Theme.agent(alert.agent, isOps: isOps(alert.agent))).padding(.top, 1).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: alert.title).font(.fleet(13.5, 500)).foregroundStyle(Theme.text).lineLimit(2)
                     HStack(spacing: 5) {
-                        Glyph(alert.agent, size: 11, color: Theme.agent(alert.agent, isOps: isOps(alert.agent)))
+                        Rectangle().stroke(Theme.failed, lineWidth: 1.5).frame(width: 8, height: 8).accessibilityHidden(true)
                         Text(verbatim: alert.agent).lineLimit(1)
                         Spacer(minLength: 0)
                         if let at = alert.at { Text(age(at, now: now)).fixedSize() }
