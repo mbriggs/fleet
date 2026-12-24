@@ -32,7 +32,7 @@ func migrateOps(ctx context.Context, tx *sql.Tx) error {
 // The review rows themselves are the durable revision cursor. Filter before LIMIT
 // so a busy inbox cannot hide older, unreviewed work.
 const reviewEligible = threadIdle + `
- AND NOT EXISTS(SELECT 1 FROM ops_actions a WHERE a.thread_id=t.id AND a.revision=t.revision AND a.is_review=1)
+ AND NOT EXISTS(SELECT 1 FROM ops_actions a WHERE a.thread_id=t.id AND a.revision=t.revision AND a.is_review=1 AND coalesce(` + canRetry + `,0)=0)
  AND (SELECT p.author_kind FROM thread_posts p WHERE p.thread_id=t.id ORDER BY p.id DESC LIMIT 1) IN ('agent','monitor','system')`
 
 // threadRuns matches a thread's own runs, and those from elsewhere that reported on it, such as a routine's.
@@ -41,14 +41,25 @@ const threadRuns = `(s.thread_id=t.id OR s.id IN (SELECT p.session_id FROM threa
 // runMoves matches runs that are going, or parked with an answer and waiting for a free place to go on.
 const runMoves = `(s.status IN (` + fleet.ExecutingStatusesSQL + `) OR s.status='parked' AND s.pending_answer_id IS NOT NULL)`
 
+// runWaits also matches parked runs still waiting for their answer.
+const runWaits = `(s.status='parked' OR ` + runMoves + `)`
+
 // threadIdle matches open threads that no session, question or message is about to move.
 const threadIdle = `t.closed_at IS NULL AND coalesce(t.key,'') <> 'inbox'
- AND NOT EXISTS(SELECT 1 FROM sessions s WHERE ` + threadRuns + ` AND ` + runMoves + `)
+ AND NOT EXISTS(SELECT 1 FROM sessions s WHERE ` + threadRuns + ` AND ` + runWaits + `)
  AND NOT EXISTS(SELECT 1 FROM sessions s JOIN questions q ON q.session_id=s.id WHERE ` + threadRuns + ` AND q.status='pending')
  AND NOT EXISTS(SELECT 1 FROM pending_messages m WHERE m.thread_id=t.id)`
 
 func (d *Database) RecordOps(ctx context.Context, a *fleet.OpsDecision) error {
-	return recordOps(ctx, d.db, a)
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return sqlErr(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := recordOps(ctx, tx, a); err != nil {
+		return err
+	}
+	return sqlErr(tx.Commit())
 }
 
 func recordOps(ctx context.Context, db execer, a *fleet.OpsDecision) error {
@@ -62,7 +73,17 @@ func recordOps(ctx context.Context, db execer, a *fleet.OpsDecision) error {
  SELECT ?,?,?,?,?,?,?,?`
 	args := []any{a.Thread, a.Revision, review, a.Action, a.Parent, a.Agent, a.At, string(raw)}
 	if review {
-		query += ` FROM threads t WHERE t.id=? AND t.revision=? AND ` + reviewEligible
+		// The attempt it replaces stays in the history.
+		if _, err := db.ExecContext(ctx, `UPDATE ops_actions AS a SET is_review=0 WHERE a.thread_id=? AND a.revision=? AND a.is_review=1 AND `+canRetry, a.Thread, a.Revision); err != nil {
+			return sqlErr(err)
+		}
+		eligible := reviewEligible
+		if a.Held != "" {
+			// What held it back can also be what keeps it off the review list.
+			eligible = `t.closed_at IS NULL AND coalesce(t.key,'')<>'inbox'
+ AND NOT EXISTS(SELECT 1 FROM ops_actions a WHERE a.thread_id=t.id AND a.revision=t.revision AND a.is_review=1)`
+		}
+		query += ` FROM threads t WHERE t.id=? AND t.revision=? AND ` + eligible
 		args = append(args, a.Thread, a.Revision)
 		if a.Action == "dispatch" {
 			query += ` AND NOT EXISTS (SELECT 1 FROM ops_actions prev WHERE prev.thread_id=t.id AND prev.is_review=1 AND prev.action='dispatch')`
@@ -94,15 +115,16 @@ func (d *Database) AcceptOps(ctx context.Context, a *fleet.OpsDecision, disposit
 		return sqlErr(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	// You may have corrected it since it was read.
-	var corrected bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ops_actions WHERE parent=? AND action='correct')", a.Parent).Scan(&corrected); err != nil {
+	// You may have corrected it since it was read, or Ops may have decided again.
+	var current bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ops_actions WHERE id=? AND is_review=1)
+ AND NOT EXISTS(SELECT 1 FROM ops_actions WHERE parent=? AND action='correct')`, a.Parent, a.Parent).Scan(&current); err != nil {
 		return sqlErr(err)
 	}
-	if corrected {
-		return fleet.Conflict("that recommendation was corrected")
+	if !current {
+		return fleet.Conflict("that recommendation no longer stands")
 	}
-	if _, _, err := closeThreadTx(ctx, tx, a.Thread, disposition, reason, "operator", a.Revision, fleet.Now()); err != nil {
+	if _, _, err := closeThreadTx(ctx, tx, operatorCloses(a.Thread, disposition, reason, a.Revision), fleet.Now()); err != nil {
 		return err
 	}
 	a.Result = string(disposition)
@@ -116,7 +138,7 @@ func (d *Database) AcceptOps(ctx context.Context, a *fleet.OpsDecision, disposit
 }
 
 func finishOps(ctx context.Context, db execer, a *fleet.OpsDecision) error {
-	_, err := db.ExecContext(ctx, "INSERT INTO ops_results(decision,result,created_at,session_id) VALUES (?,?,?,?)", a.ID, a.Result, fleet.Now(), a.FollowUp)
+	_, err := db.ExecContext(ctx, "INSERT INTO ops_results(decision,result,created_at,session_id) VALUES (?,?,?,?) ON CONFLICT(decision) DO UPDATE SET result=excluded.result,session_id=excluded.session_id", a.ID, a.Result, fleet.Now(), a.FollowUp)
 	return sqlErr(err)
 }
 
@@ -146,6 +168,11 @@ func scanDecision(row rowScanner) (fleet.OpsDecision, error) {
 
 func (d *Database) OpsDecision(ctx context.Context, id int64) (fleet.OpsDecision, error) {
 	return scanDecision(d.db.QueryRowContext(ctx, decisionQuery+" WHERE a.id=?", id))
+}
+
+// OpsCorrection returns how you corrected a decision.
+func (d *Database) OpsCorrection(ctx context.Context, id int64) (fleet.OpsDecision, error) {
+	return scanDecision(d.db.QueryRowContext(ctx, decisionQuery+" WHERE a.parent=? AND a.action='correct'", id))
 }
 
 func (d *Database) OpsHistory(ctx context.Context, f fleet.OpsFilter) ([]fleet.OpsDecision, error) {

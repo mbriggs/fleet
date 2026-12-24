@@ -66,6 +66,53 @@ func (h handlers) apiAccept(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a)
 }
 
+func (h handlers) apiOpsPolicy(w http.ResponseWriter, r *http.Request) {
+	p, err := h.d.OpsPolicy(r.Context(), callerFromRequest(r))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (h handlers) apiOpsDecision(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	a, err := h.d.OpsDecision(r.Context(), callerFromRequest(r), id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
+}
+
+func (h handlers) apiSetOpsLevel(w http.ResponseWriter, r *http.Request) {
+	var req fleet.OpsPolicy
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	p, err := h.d.SetOpsLevel(r.Context(), callerFromRequest(r), req.Level, req.Revision)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (h handlers) apiHumanOnly(w http.ResponseWriter, r *http.Request) {
+	var req fleet.HumanOnlyChange
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	p, err := h.d.SetHumanOnly(r.Context(), callerFromRequest(r), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
 // Wrap mutations at registration, after ServeMux resolves path parameters.
 // Reviews have their own atomic revision check and receipt.
 type agentRoutes struct {

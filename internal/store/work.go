@@ -11,7 +11,8 @@ import (
 )
 
 // Report records what a running session observed. Work also moves the thread that tracks it, in the same step, so
-// nothing can act on a thread whose work has already changed.
+// nothing can act on a thread whose work has already changed. Only a scheduled routine closes a thread this way, and
+// never one that is human-only. From any other run, the thread stays open for review.
 func (d *Database) Report(ctx context.Context, id fleet.SessionID, r fleet.Report) error {
 	if err := r.Validate(); err != nil {
 		return err
@@ -24,21 +25,34 @@ func (d *Database) Report(ctx context.Context, id fleet.SessionID, r fleet.Repor
 	now := fleet.Now()
 	var agent string
 	var routine sql.NullString
-	err = tx.QueryRowContext(ctx, "SELECT agent_id,routine_id FROM sessions WHERE id=? AND status='running'", id).Scan(&agent, &routine)
+	var trigger fleet.TriggerKind
+	var byHand bool
+	err = tx.QueryRowContext(ctx, "SELECT agent_id,routine_id,trigger_kind,resumed_by_hand FROM sessions WHERE id=? AND status='running'", id).Scan(&agent, &routine, &trigger, &byHand)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fleet.Conflict("reports require a running session")
 	}
 	if err != nil {
 		return sqlErr(err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO reports(session_id,agent_id,kind,key,state,detail,created_at) VALUES(?,?,?,?,?,?,?)`,
-		id, agent, r.Kind, r.Key, r.State, r.Detail, now); err != nil {
+	saved, err := tx.ExecContext(ctx, `INSERT INTO reports(session_id,agent_id,kind,key,state,detail,created_at) VALUES(?,?,?,?,?,?,?)`,
+		id, agent, r.Kind, r.Key, r.State, r.Detail, now)
+	if err != nil {
 		return sqlErr(err)
 	}
 	if disposition, ok := fleet.ThreadDispositionFromReport(r.State); ok && r.Kind == fleet.ReportWork {
 		author, authorID := fleet.AuthorAgent, agent
 		if routine.Valid {
 			author, authorID = fleet.AuthorMonitor, agent+":"+routine.String
+		}
+		if disposition.IsTerminal() {
+			// A finished report took its work off the list. It stays on with the thread, until someone settles it.
+			disposition, err = reportedDisposition(ctx, tx, agent, r, routine.Valid && trigger == fleet.TriggerSchedule && !byHand)
+			if err != nil {
+				return err
+			}
+			if err := keepWorkOpen(ctx, tx, saved, disposition); err != nil {
+				return err
+			}
 		}
 		if _, _, err := upsertKeyedThreadTx(ctx, tx, UpsertKeyedThreadPost{
 			AgentID: fleet.AgentID(agent), Key: r.Key, Title: strings.TrimSpace(r.Title), SessionID: &id,
@@ -48,6 +62,40 @@ func (d *Database) Report(ctx context.Context, id fleet.SessionID, r fleet.Repor
 		}
 	}
 	return sqlErr(tx.Commit())
+}
+
+func keepWorkOpen(ctx context.Context, tx *sql.Tx, report sql.Result, disposition fleet.ThreadDisposition) error {
+	if disposition.IsTerminal() {
+		return nil
+	}
+	id, err := report.LastInsertId()
+	if err != nil {
+		return sqlErr(err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO work_items(agent_id,kind,key,report_id) SELECT agent_id,kind,key,id FROM reports WHERE id=?`, id)
+	return sqlErr(err)
+}
+
+// reportedDisposition is where a report that work is finished leaves its thread.
+func reportedDisposition(ctx context.Context, tx *sql.Tx, agent string, r fleet.Report, mayClose bool) (fleet.ThreadDisposition, error) {
+	reported, _ := fleet.ThreadDispositionFromReport(r.State)
+	var current fleet.ThreadDisposition
+	var held bool
+	err := tx.QueryRowContext(ctx, `SELECT coalesce(t.disposition,''),EXISTS(SELECT 1 FROM ops_human_only h WHERE h.agent_id=a.id OR h.thread_id=t.id)
+ FROM (SELECT ? AS id) a LEFT JOIN threads t ON t.agent_id=a.id AND t.key=?`, agent, r.Key).Scan(&current, &held)
+	switch {
+	case err != nil:
+		return "", sqlErr(err)
+	case mayClose && !held:
+		return reported, nil
+	case current.IsTerminal():
+		return current, nil
+	case reported == fleet.ThreadVerified:
+		return fleet.ThreadDelivered, nil
+	case current == "":
+		return fleet.ThreadOpen, nil
+	}
+	return current, nil
 }
 
 // ResolveWork records an operator decision against the current observation
@@ -83,7 +131,7 @@ func (d *Database) ResolveWork(ctx context.Context, agent fleet.AgentID, r fleet
 		}
 		// The work is already closed above, so this moves only the thread.
 		if found {
-			if _, _, err := closeThreadTx(ctx, tx, t.ID, disposition, r.Detail, "operator", t.Revision, now); err != nil {
+			if _, _, err := closeThreadTx(ctx, tx, operatorCloses(t.ID, disposition, r.Detail, t.Revision), now); err != nil {
 				return err
 			}
 		}

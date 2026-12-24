@@ -228,3 +228,112 @@ func TestCorrectionCanReopenAndRedirectWithMemory(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+func TestOnlyAnOpsReviewDismisses(t *testing.T) {
+	d, _, thr := opsFixture(t)
+	ctx, op, h := t.Context(), fleet.OperatorCaller(), fleet.HarnessScript
+	for _, name := range []fleet.AgentID{"ops", "lead"} {
+		if _, err := d.CreateAgent(op, CreateAgentInput{Name: name, Harness: &h, Template: fleet.TemplateOps}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := d.TriggerAgent(ctx, op, "ops", fleet.TriggerManual, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.WaitForSession(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SetOpsLevel(ctx, op, fleet.OpsLevelDismiss, 1); err != nil {
+		t.Fatal(err)
+	}
+	as := func(agent fleet.AgentID, reviewOnly bool) fleet.Caller {
+		return fleet.AgentCaller(fleet.SessionAuth{AgentID: agent, SessionID: run.ID, ReviewOnly: reviewOnly, Capabilities: []fleet.AgentCapability{fleet.CapDispatchAgents}})
+	}
+	good := fleet.OpsReview{Revision: thr.Revision, Action: "dismiss", Reason: "Clear", Evidence: "p95 normal", Ground: fleet.GroundCleared, RuledOut: fleet.OpsRisks}
+	for name, tc := range map[string]struct {
+		caller fleet.Caller
+		change func(*fleet.OpsReview)
+		want   fleet.ErrorKind
+	}{
+		"Ops outside a review":     {as("ops", false), func(*fleet.OpsReview) {}, fleet.ErrForbidden},
+		"another coordinator":      {as("lead", true), func(*fleet.OpsReview) {}, fleet.ErrForbidden},
+		"you, who has a command":   {op, func(*fleet.OpsReview) {}, fleet.ErrInvalidInput},
+		"no evidence":              {as("ops", true), func(r *fleet.OpsReview) { r.Evidence = " " }, fleet.ErrInvalidInput},
+		"no ground":                {as("ops", true), func(r *fleet.OpsReview) { r.Ground = "" }, fleet.ErrInvalidInput},
+		"a duplicate of nothing":   {as("ops", true), func(r *fleet.OpsReview) { r.Ground = fleet.GroundDuplicate }, fleet.ErrInvalidInput},
+		"a risk that isn't one":    {as("ops", true), func(r *fleet.OpsReview) { r.RuledOut = []string{"none"} }, fleet.ErrInvalidInput},
+		"a thread that isn't real": {as("ops", true), func(r *fleet.OpsReview) { r.Ground, r.DuplicateOf = fleet.GroundDuplicate, "thr_none" }, fleet.ErrNotFound},
+	} {
+		r := good
+		tc.change(&r)
+		if _, err := d.ReviewThread(ctx, tc.caller, thr.ID.String(), r); !fleet.IsKind(err, tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	a, err := d.ReviewThread(ctx, as("ops", true), thr.ID.String(), good)
+	if err != nil || a.Held != "" {
+		t.Fatal(a, err)
+	}
+	closed, err := d.GetThreadDetail(ctx, op, thr.ID.String())
+	if err != nil || closed.Thread.Disposition != fleet.ThreadDismissed {
+		t.Fatal(closed, err)
+	}
+	fix := fleet.OpsCorrection{Reason: "Still slow", Redirect: "Which request?", Revision: closed.Thread.Revision - 1}
+	if _, err := d.CorrectOps(ctx, op, a.ID, fix); !fleet.IsKind(err, fleet.ErrConflict) {
+		t.Fatalf("corrected a thread that had moved on: %v", err)
+	}
+	if _, err := d.CreateAgent(op, CreateAgentInput{Name: "gs", Harness: &h, Template: fleet.TemplateWorkspace}); err != nil {
+		t.Fatal(err)
+	}
+	fix.Revision++
+	saved, err := d.CorrectOps(ctx, op, a.ID, fix)
+	if err != nil || saved.FollowUp == nil {
+		t.Fatal(saved, err)
+	}
+	if _, err := d.WaitForSession(ctx, *saved.FollowUp); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := d.OpsPolicy(ctx, op); err != nil || p.Level != fleet.OpsLevelOff || p.StoppedBy != a.ID {
+		t.Fatal(p, err)
+	}
+	if again, err := d.CorrectOps(ctx, op, a.ID, fix); err != nil || again.FollowUp == nil || *again.FollowUp != *saved.FollowUp {
+		t.Fatalf("the same correction sent twice: %+v %v", again, err)
+	}
+	if _, err := d.CorrectOps(ctx, op, a.ID, fleet.OpsCorrection{Reason: "Another", Redirect: "Something else?", Revision: fix.Revision}); !fleet.IsKind(err, fleet.ErrConflict) {
+		t.Fatalf("a second, different correction: %v", err)
+	}
+	again, err := d.CorrectOps(ctx, op, a.ID, fleet.OpsCorrection{Reason: "Still slow"})
+	if err != nil || again.ID != saved.ID || !strings.HasPrefix(again.Result, "reopened") {
+		t.Fatalf("asking again after a lost answer: %+v %v", again, err)
+	}
+}
+
+func TestAScheduledRunYouResumeNoLongerClosesThreads(t *testing.T) {
+	d := bootTestDaemon(t, fleet.DefaultConfig())
+	ctx, op := t.Context(), fleet.OperatorCaller()
+	h := fleet.HarnessScript
+	if _, err := d.CreateAgent(op, CreateAgentInput{Name: "gs", Harness: &h, Template: fleet.TemplateWorkspace}); err != nil {
+		t.Fatal(err)
+	}
+	run := workSession(t, d, "gs", fleet.TriggerSchedule)
+	if _, err := d.db.FinishSession(ctx, run.ID, store.FinishSessionUpdate{Status: fleet.StatusCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ResumeSession(ctx, op, string(run.ID), "Also check the exports"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.WaitForSession(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.db.MarkSessionRunning(ctx, run.ID, run.Workdir, nil, fleet.ResolvedReadonly); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.db.Report(ctx, run.ID, fleet.Report{Kind: fleet.ReportWork, Key: "exports", State: fleet.StateVerified, Detail: "Fine"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetThreadDetail(ctx, op, "gs:exports")
+	if err != nil || got.Thread.Disposition != fleet.ThreadDelivered {
+		t.Fatal(got.Thread, err)
+	}
+}

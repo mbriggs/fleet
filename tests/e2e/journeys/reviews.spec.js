@@ -72,3 +72,41 @@ test('review routine uses the agent socket and skips unchanged work', async ({ f
   expect(log[1].actor).toBe('ops');
   expect((await run()).status).toBe('skipped');
 });
+
+test('Ops closes a thread only once you allow it, and undoing that stops it', async ({ page, fleet }) => {
+  const post = (url, body) => fleet.api(url, { method: 'POST', body });
+  const { thread, session } = await post('/api/threads', { agent_id: 'nightly', body: 'Is the audit done?' });
+  await fleet.waitForRun(session.id);
+  const url = `/api/threads/${thread.id}`;
+  const review = async (name, extra = '') => {
+    const { revision } = (await fleet.api(url)).thread;
+    const instructions = `${extra}
+"${FLEET_BIN}" thread review ${thread.id} --revision ${revision} --verdict dismiss --ground answered --evidence "The run says audited" --rules-out deletion,access,customer,choice,check,event "Answered, nothing left"
+"${FLEET_BIN}" report outcome healthy "One review"`;
+    await post('/api/agents/ops/routines', { name, template: 'thread-review', instructions });
+    return post(`/api/agents/ops/routines/${name}/run`, { wait: true });
+  };
+
+  // An agent can't let itself close threads, whichever way it asks.
+  const run = await review('first', `
+"${FLEET_BIN}" ops allow dismiss && exit 3
+curl -s --unix-socket "$FLEET_SOCKET" -H "Authorization: Bearer $FLEET_RUN_TOKEN" -X PUT -d '{"level":"dismiss","revision":1}' http://fleet/api/ops/policy`);
+  expect(run.status).toBe('completed');
+  let policy = await fleet.api('/api/ops/policy');
+  expect(policy.level).toBe('off');
+  expect((await fleet.api(url)).thread.disposition).toBe('open');
+  await expect(page.locator('.ops-line')).toContainText("Left for you: you haven't let Ops close threads");
+
+  await fleet.api('/api/ops/policy', { method: 'PUT', body: { level: 'dismiss', revision: policy.revision } });
+  const reply = await post(`${url}/replies`, { body: 'And the lockfile?', mode: 'ask' });
+  await fleet.waitForRun(reply.session.id);
+  await review('second');
+  expect((await fleet.api(url)).thread.disposition).toBe('dismissed');
+  const [closure] = await fleet.api('/api/ops?action=dismiss');
+  expect(closure.actor).toBe('ops');
+
+  await post(`/api/ops/${closure.id}/correct`, { reason: 'The lockfile is stale' });
+  expect((await fleet.api(url)).thread.disposition).toBe('open');
+  policy = await fleet.api('/api/ops/policy');
+  expect([policy.level, policy.stopped_by]).toEqual(['off', closure.id]);
+});

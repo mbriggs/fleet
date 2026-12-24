@@ -334,7 +334,7 @@ func (d *Daemon) ResolveThread(
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
 	}
-	updated, post, err := d.db.ResolveThread(ctx, rec.ID, disposition, reason, "operator", expectedRevision)
+	updated, post, err := d.db.ResolveThread(ctx, rec.ID, disposition, reason, expectedRevision)
 	if err != nil {
 		return fleet.ThreadRecord{}, fleet.ThreadPost{}, err
 	}

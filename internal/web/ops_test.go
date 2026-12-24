@@ -123,3 +123,39 @@ func TestAgentPageLeavesOutOldSkips(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyYouChooseWhatOpsMayClose(t *testing.T) {
+	d := bootTestDaemon(t)
+	agent := fleet.AgentCaller(fleet.SessionAuth{SessionID: fleet.NewSessionID(), AgentID: "ops", ReviewOnly: true, Capabilities: []fleet.AgentCapability{fleet.CapDispatchAgents, fleet.CapManageSchedules}})
+	call := func(h http.Handler, caller fleet.Caller, method, url, body string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, url, strings.NewReader(body)).WithContext(withCaller(t.Context(), caller)))
+		return w.Code
+	}
+	for _, c := range []struct{ method, url, body string }{
+		{"PUT", "/api/ops/policy", `{"level":"dismiss","revision":1}`},
+		{"PUT", "/api/ops/human-only", `{"agent":"ops","on":false}`},
+		{"GET", "/api/ops/policy", ""},
+		{"POST", "/api/ops/1/correct", `{"reason":"x"}`},
+	} {
+		// The agent socket has no such route, and the dashboard's refuses an agent.
+		if got := call(agentAPIMux(d), agent, c.method, c.url, c.body); got != 404 && got != 405 {
+			t.Errorf("agent socket: %s %s gave %d", c.method, c.url, got)
+		}
+		if got := call(operatorAPIMux(d), agent, c.method, c.url, c.body); got != 403 {
+			t.Errorf("dashboard: %s %s gave %d", c.method, c.url, got)
+		}
+	}
+	you := fleet.OperatorCaller()
+	for _, c := range []struct {
+		body string
+		want int
+	}{{`{"level":"everything","revision":1}`, 422}, {`{"level":"dismiss","revision":7}`, 409}, {`{"level":"dismiss","revision":1}`, 200}} {
+		if got := call(operatorAPIMux(d), you, "PUT", "/api/ops/policy", c.body); got != c.want {
+			t.Errorf("%s gave %d, want %d", c.body, got, c.want)
+		}
+	}
+	if p, err := d.OpsPolicy(t.Context(), you); err != nil || p.Level != fleet.OpsLevelDismiss {
+		t.Fatal(p, err)
+	}
+}

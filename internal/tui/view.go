@@ -767,6 +767,9 @@ func (m *Model) renderReview(t fleet.ThreadSummary, width int) []string {
 	if t.Review.Evidence != "" {
 		out = append(out, m.quoteMessage("Evidence: "+t.Review.Evidence, width))
 	}
+	if t.Review.Held != "" {
+		out = append(out, m.quoteMessage("Left for you: "+t.Review.Held, width))
+	}
 	if canAccept(t) {
 		st := m.style.plain
 		if m.accept != 0 {
