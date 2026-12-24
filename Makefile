@@ -1,4 +1,4 @@
-.PHONY: mac-app mac-test phone-app phone-walks build fmt fmt-check lint lint-go lint-js lint-sh audit test crap crap-report check install e2e
+.PHONY: mac-app mac-install mac-test phone-app phone-walks build fmt fmt-check lint lint-go lint-js lint-sh audit test crap crap-report check install e2e
 
 WORKTREE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))bin/worktree
 SHELL_SCRIPTS := bin/crap bin/dev bin/mac-app bin/phone-app bin/phone-walks bin/pr-wait bin/test-daemon bin/verify bin/worktree.lane .claude/hooks/worktree-bash.sh .claude/hooks/worktree-env.sh .claude/hooks/worktree-sweep.sh
@@ -62,6 +62,9 @@ e2e: build
 # Native Mac app. Needs Xcode.
 mac-app:
 	./bin/mac-app
+
+mac-install:
+	./bin/mac-app install
 
 phone-app:
 	./bin/phone-app

@@ -283,9 +283,10 @@ Monitors, routines, memory and settings are still in the dashboard and the CLI.
 The Mac app shows the same timeline and questions in a window and the menu bar, and notifies you when an agent asks something. It connects to the daemon on this Mac. Building it needs Xcode 27 or later, and running it needs macOS 26 or later.
 
 ```sh
-make mac-app
-open target/Fleet.app
+make mac-install
 ```
+
+This builds the app, waits for you to quit Fleet if it's open, puts the new one in `/Applications` and opens it. The one it replaces is kept as `target/Fleet-previous.app`. Run `make install` first if the daemon has changed too. `make mac-app` only builds `target/Fleet.app`.
 
 - Click an answer, press ⌘1 to ⌘9, or write your own. The app waits three seconds before sending, and ⌘Z undoes it until then. Fleet can't take back an answer once it has it.
 - If your Mac sleeps, the connection drops or someone else answers first, the app sends nothing. It asks before quitting with an unsent answer.

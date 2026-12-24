@@ -968,6 +968,7 @@ struct StoreTests {
         """)
         await store.refresh()
         let state = WindowState(store: store), hour = 3600.0
+        state.span = .sixHours
         state.pan(by: -hour)
         let night = try #require(state.until)
         #expect(abs(night.timeIntervalSinceNow + hour) < 5)

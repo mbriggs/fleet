@@ -51,13 +51,15 @@ final class PhoneWalks: XCTestCase {
         try press("Monitor")
         let now = app.buttons["Now"], six = app.buttons["Show 6 hours"], day = app.buttons["Show 24 hours"]
         // Hidden, it keeps its room, so it can still be found.
-        try check(six.waitForExistence(timeout: 5) && !now.isEnabled)
+        try check(day.waitForExistence(timeout: 5) && day.isSelected && !now.isEnabled)
+        app.scrollViews.firstMatch.pinch(withScale: 4, velocity: 3)
+        try await until("a pinch shows less time") { !day.isSelected }
         // On a row, since a wider pinch would put a finger on the controls.
         button("worker").pinch(withScale: 0.3, velocity: -2)
         try await until("a pinch shows more time") { day.isSelected }
         try check(!now.isEnabled, "zooming out left now behind")
         app.scrollViews.firstMatch.pinch(withScale: 4, velocity: 3)
-        try await until("a pinch shows less time") { !day.isSelected }
+        try await until("it zooms in again") { !day.isSelected }
         let span = six.isSelected ? six : app.buttons["Show 1 hour"]
         try press("worker")
         try check(span.waitForNonExistence(timeout: 5))
