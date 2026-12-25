@@ -58,13 +58,22 @@ for walk in "$@"; do
   set -- "$@" "-only-testing:PhoneWalks/PhoneWalks/$walk"
   shift
 done
+# Now and then a walk waits a minute for animations that ended long ago. The simulator's log says which side lost count.
+explain_wait() {
+  grep -q 'animations complete notification not received' "$log" || return 0
+  xcrun simctl spawn "$id" log show --last 15m --predicate 'process == "Fleet" AND subsystem == "com.apple.dt.xctest"' >"$top/target/phone-walks-wait.log" 2>&1 || true
+  echo "bin/phone-walks: a walk waited a minute for animations to end. See target/phone-walks-wait.log" >&2
+}
+
 # Xcode hands what starts with TEST_RUNNER_ on to the walks.
 if ! TEST_RUNNER_FLEET_URL="http://127.0.0.1:$(cat "$home/port")" TEST_RUNNER_FLEET_TOKEN="$(cat "$home/web.token")" \
   xcodebuild -project "$top/apps/FleetPhone.xcodeproj" -scheme FleetPhone -destination "id=$id" -derivedDataPath "$top/target/phone" \
   -collect-test-diagnostics never -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 ARCHS=arm64 "$@" test >"$log" 2>&1; then
+  explain_wait
   grep -E 'error:|\) failed' "$log" | sort -u >&2 || tail -20 "$log" >&2
   echo "bin/phone-walks: the rest is in $log" >&2
   exit 1
 fi
+explain_wait
 grep -qE "^Test Case .* passed" "$log" || { echo "bin/phone-walks: no such walk, so nothing was checked" >&2 && exit 1; }
 grep -E "^Test Case .* passed" "$log" | sed "s/^Test Case '-\\[PhoneWalks.PhoneWalks \\(.*\\)\\]'/\\1/"

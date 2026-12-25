@@ -98,7 +98,15 @@ final class PhoneWalks: XCTestCase {
         for angle in [Double.pi, 0] {
             XCUIDevice.shared.hinge?.angle = angle
             try await until("the screen has changed") { (self.app.windows.firstMatch.frame.width > 600) == (angle > 0) }
-            try await until("the thread is still there") { self.text("The disk is half full").isHittable }
+            // XCTest fails the walk if it's asked whether something can be tapped while it's still moving.
+            var last = CGRect.null
+            try await until("the thread is still there") {
+                let words = self.text("The disk is half full")
+                let frame = words.exists ? words.frame : .null
+                defer { last = frame }
+                return !frame.isEmpty && frame == last && self.app.windows.firstMatch.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+            }
+            try check(text("The disk is half full").isHittable, "something covers the thread")
         }
     }
 
