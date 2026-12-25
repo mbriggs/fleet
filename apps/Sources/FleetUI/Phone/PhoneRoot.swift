@@ -1,4 +1,5 @@
 #if os(iOS)
+import AVFoundation
 import FleetKit
 import Security
 import SwiftUI
@@ -17,7 +18,7 @@ public struct PhoneRoot: View {
             if let link, !link.store.signedOut {
                 PhoneView(store: link.store, state: link.state, host: link.origin.host() ?? "Fleet") { leave() }.id(ObjectIdentifier(link))
             } else {
-                SignInView(isAgain: link != nil, enter: enter)
+                SignInView(known: link?.origin, enter: enter)
             }
         }
         .tint(Theme.accent)
@@ -181,12 +182,18 @@ private enum Saved {
 
 /// Trades a link from your Mac for a login.
 private struct SignInView: View {
-    /// It was signed in until Fleet stopped accepting that.
-    var isAgain: Bool
+    /// The Fleet it was signed in to, until that stopped accepting its login.
+    var known: URL?
     var enter: (Endpoint) throws -> Void
     @State private var text = ""
     @State private var problem: String?
     @State private var isBusy = false
+    @State private var isScanning = false
+    @State private var scanned: String?
+    @State private var cannotScan = false
+    /// A link to some other Fleet than the known one.
+    @State private var stranger: String?
+    private var isAgain: Bool { known != nil }
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -198,7 +205,10 @@ private struct SignInView: View {
                 Text(isAgain ? "Connect to your Mac again" : "Connect to your Mac").font(.fleet(24, 660, width: 94)).accessibilityAddTraits(.isHeader)
                 Text(isAgain ? "Fleet no longer accepts this phone’s login. On your Mac, run this in a terminal:" : "This phone reaches Fleet through Tailscale. On your Mac, run this in a terminal:").font(.fleet(14)).foregroundStyle(Theme.muted)
                 Text("fleet open --remote").font(.code(14, weight: .medium)).padding(.horizontal, 14).padding(.vertical, 11).background(Theme.field, in: .rect(cornerRadius: 8)).textSelection(.enabled)
-                Text("Copy the link it prints, then paste it here within 30 seconds. It works once.").font(.fleet(14)).foregroundStyle(Theme.muted)
+                Text(LoginScanner.isSupported ? "Within 30 seconds, scan the code it shows, or paste the link below it. It works once." : "Copy the link it prints, then paste it here within 30 seconds. It works once.").font(.fleet(14)).foregroundStyle(Theme.muted)
+                if LoginScanner.isSupported {
+                    Button("Scan code") { scan() }.buttonStyle(FleetButton(look: .solid)).disabled(isBusy)
+                }
                 TextField("https://", text: $text).font(.code(13)).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).submitLabel(.go).onSubmit { connect(text) }
                     .padding(.horizontal, 14).frame(minHeight: 48).background(Theme.raised, in: .rect(cornerRadius: 8)).overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.rule) }
                     .accessibilityLabel("Login link")
@@ -217,14 +227,37 @@ private struct SignInView: View {
             .foregroundStyle(Theme.text).padding(Measure.edge + 4).padding(.top, 20).frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively).background { Theme.ground.ignoresSafeArea() }
+        // Once it has closed, since a question asked before then might not appear.
+        .sheet(isPresented: $isScanning, onDismiss: { if let link = scanned { scanned = nil; connect(link) } }) {
+            NavigationStack {
+                LoginScanner { found in guard isScanning else { return }; isScanning = false; scanned = found } failed: { guard isScanning else { return }; isScanning = false; problem = "The camera isn’t available right now. Try again, or paste the link." }
+                    .ignoresSafeArea()
+                    .navigationTitle("Scan the code on your Mac").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Cancel") { isScanning = false } } }
+            }
+        }
+        .alert("Connect to a different Mac?", isPresented: Binding { stranger != nil } set: { if !$0 { stranger = nil } }, presenting: stranger) { link in
+            Button("Connect") { connect(link, isSure: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { link in Text("This link leads to \(SignIn.origin(of: link)?.absoluteString ?? "another Mac"), not \(known?.absoluteString ?? "yours").") }
+        .alert("Fleet can’t use the camera", isPresented: $cannotScan) {
+            Button("Open Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Allow it in Settings to scan the code, or paste the link instead.") }
         #if targetEnvironment(simulator)
         // The simulator can be handed a link without anyone pasting it.
         .task { if let link = ProcessInfo.processInfo.environment["FLEET_LINK"] { connect(link) } }
         #endif
     }
 
-    private func connect(_ link: String) {
+    private func scan() {
+        problem = nil
+        Task { if await AVCaptureDevice.requestAccess(for: .video) { isScanning = !isBusy } else { cannotScan = true } }
+    }
+
+    private func connect(_ link: String, isSure: Bool = false) {
         guard !isBusy else { return }
+        if !isSure, let known, let origin = SignIn.origin(of: link), origin != known { stranger = link; return }
         (isBusy, problem) = (true, nil)
         Task {
             do { try enter(try await SignIn.open(link)) } catch { problem = (error as? FleetError)?.text ?? "Couldn’t connect." }

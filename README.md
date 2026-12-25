@@ -364,7 +364,7 @@ Fleet listens only on this Mac. To reach the dashboard from your phone, put [Tai
    tailscale serve --bg 7420
    ```
 
-3. Print a login link, open it on your phone and tap **Open Fleet**. It works once and expires after 30 seconds.
+3. Print a login link and its QR code, scan the code with your phone's camera and tap **Open Fleet**. It works once and expires after 30 seconds.
 
    ```sh
    fleet open --remote
@@ -372,7 +372,7 @@ Fleet listens only on this Mac. To reach the dashboard from your phone, put [Tai
 
 To put the iPhone app on your own phone, add your Apple account in Xcode under Settings > Accounts, connect the phone, turn on Developer Mode there (Settings > Privacy & Security), and run `bin/phone-app install`. It stops opening after a year with a paid developer account, or 7 days with a free one. Running the command again renews it.
 
-The iPhone app signs in with the same link. Copy it on your Mac, then paste it into the app within 30 seconds.
+The iPhone app signs in with the same code. Tap **Scan code** in the app and point it at your Mac, or paste the link instead.
 
 Anyone who logs in has full operator access. Every login shares one secret, so to shut out a lost phone, delete `$FLEET_HOME/web.cookie` and run `fleet restart`. That logs out every browser and phone. Browsers send the login cookie to every port on this Mac's Tailscale name, so don't serve apps you don't trust on its other ports. Run `tailscale serve reset` to remove everything this Mac serves over Tailscale.
 

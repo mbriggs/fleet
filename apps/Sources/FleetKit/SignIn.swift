@@ -28,6 +28,9 @@ public enum SignIn {
         return origin.url.map { Link(origin: $0, nonce: nonce, isLocal: isLocal) }
     }
 
+    /// The Fleet a login link leads to, or nil if it isn't one.
+    public static func origin(of text: String) -> URL? { read(text)?.origin }
+
     public static func open(_ text: String) async throws -> Endpoint {
         guard let link = read(text) else { throw FleetError.refused(status: 0, message: "That isn’t a login link. Copy the whole line that Fleet prints.") }
         var request = URLRequest(url: link.origin.appending(path: "auth").appending(queryItems: [URLQueryItem(name: "nonce", value: link.nonce)]))

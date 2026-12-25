@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
+	"rsc.io/qr"
 
 	"github.com/mbriggs/fleet/internal/api"
 	"github.com/mbriggs/fleet/internal/fleet"
@@ -190,6 +192,14 @@ func newOpenCmd(client *ipc.Client, paths fleet.Paths) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				// Only a terminal has a size.
+				if size, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ); err == nil {
+					code, err := terminalQR(loginURL, int(size.Col), int(size.Row))
+					if err != nil {
+						return err
+					}
+					fmt.Print(code)
+				}
 				fmt.Println(loginURL)
 				return nil
 			}
@@ -207,8 +217,43 @@ func newOpenCmd(client *ipc.Client, paths fleet.Paths) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&remote, "remote", false, "Print a login link for the first allowed_hosts name (one use, expires in 30 seconds)")
+	cmd.Flags().BoolVar(&remote, "remote", false, "Print a login link and its QR code for the first allowed_hosts name (one use, expires in 30 seconds)")
 	return cmd
+}
+
+// terminalQR draws text as a QR code two rows to a line. It sets both colors, because phones can't
+// read a code that a dark terminal has inverted. A code that would wrap or scroll can't be read either,
+// so it says how much room it needs instead.
+func terminalQR(text string, columns, rows int) (string, error) {
+	code, err := qr.Encode(text, qr.M)
+	if err != nil {
+		return "", fmt.Errorf("draw login QR code: %w", err)
+	}
+	const margin = 4
+	wide := code.Size + 2*margin
+	// Below the code come the text, wrapped, and the prompt.
+	high := func(columns int) int { return (wide+1)/2 + (len(text)+columns-1)/columns + 1 }
+	if columns < wide || rows < high(columns) {
+		return fmt.Sprintf("To see a QR code, make this terminal at least %d columns by %d rows and run this again.\n", wide, high(wide)), nil
+	}
+	var out strings.Builder
+	for y := -margin; y < code.Size+margin; y += 2 {
+		out.WriteString("\x1b[38;5;16;48;5;231m")
+		for x := -margin; x < code.Size+margin; x++ {
+			switch top, bottom := code.Black(x, y), code.Black(x, y+1); {
+			case top && bottom:
+				out.WriteString("█")
+			case top:
+				out.WriteString("▀")
+			case bottom:
+				out.WriteString("▄")
+			default:
+				out.WriteString(" ")
+			}
+		}
+		out.WriteString("\x1b[0m\n")
+	}
+	return out.String(), nil
 }
 
 // buildRemoteLoginURL never falls back to web.token, which would outlive the link.
