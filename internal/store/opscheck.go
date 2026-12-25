@@ -76,7 +76,7 @@ func (d *Database) WaitingThreads(ctx context.Context) ([]fleet.WaitingThread, e
  ),max(t.updated_at,coalesce((
   SELECT CASE WHEN json_extract(a.payload,'$.retry')='`+retryAllowed+`' THEN (SELECT changed_at FROM ops_policy)
    WHEN json_extract(a.payload,'$.retry')='`+retryIdle+`' THEN (SELECT max(s.finished_at) FROM sessions s WHERE `+threadRuns+`)
-   WHEN json_extract(a.payload,'$.retry') GLOB '2*' THEN json_extract(a.payload,'$.retry') END
+   WHEN json_extract(a.payload,'$.retry') GLOB '2*' THEN max(json_extract(a.payload,'$.retry'),(SELECT changed_at FROM ops_policy)) END
   FROM ops_actions a WHERE a.thread_id=t.id AND a.revision=t.revision AND a.is_review=1),''))),
  (SELECT max(s.finished_at) FROM sessions s WHERE `+threadRuns+`)
  FROM threads t WHERE `+reviewEligible+` ORDER BY t.updated_at,t.id`)
