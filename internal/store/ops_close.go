@@ -108,10 +108,16 @@ const (
 	retryIdle    = "idle"    // once nothing is about to move the thread
 )
 
-// canRetry matches a held review whose reason has passed.
-const canRetry = `(json_extract(a.payload,'$.retry')='` + retryIdle + `' AND EXISTS(SELECT 1 FROM threads t WHERE t.id=a.thread_id AND ` + threadIdle + `)
+// canRetry matches a held review whose reason has passed, unless you've corrected it: then you've decided.
+const canRetry = `(NOT EXISTS(SELECT 1 FROM ops_actions c WHERE c.parent=a.id AND c.action='correct') AND (json_extract(a.payload,'$.retry')='` + retryIdle + `' AND EXISTS(SELECT 1 FROM threads t WHERE t.id=a.thread_id AND ` + threadIdle + `)
  OR json_extract(a.payload,'$.retry')='` + retryAllowed + `' AND EXISTS(SELECT 1 FROM ops_policy WHERE level='dismiss')
- OR json_extract(a.payload,'$.retry') GLOB '2*' AND json_extract(a.payload,'$.retry')<=strftime('%Y-%m-%dT%H:%M:%fZ','now'))`
+ OR json_extract(a.payload,'$.retry') GLOB '2*' AND json_extract(a.payload,'$.retry')<=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+ AND EXISTS(SELECT 1 FROM ops_policy WHERE level='dismiss')))`
+
+func lastRunFailed(among string) string {
+	return `coalesce((SELECT s.status IN ('failed','timed_out','interrupted','cancelled') OR s.outcome IN ('failed','blocked') FROM sessions s
+ WHERE ` + threadRuns + ` ` + among + ` ORDER BY coalesce(s.finished_at,s.started_at,s.created_at) DESC,s.rowid DESC LIMIT 1),0)`
+}
 
 var closingRules = []closingRule{
 	{"it is on your human-only list", isHumanOnly, ""},
@@ -122,7 +128,8 @@ var closingRules = []closingRule{
 	{"no agent has answered your last message", `coalesce((SELECT max(p.id) FROM thread_posts p WHERE p.thread_id=t.id AND p.author_kind='operator'),0)
  > coalesce((SELECT max(p.id) FROM thread_posts p JOIN sessions s ON s.id=p.session_id
  WHERE p.thread_id=t.id AND s.thread_id=t.id AND p.author_kind='agent' AND p.post_kind<>'artifact'),0)`, ""},
-	{"its last run failed or was blocked", `coalesce((SELECT s.status IN ('failed','timed_out','interrupted','cancelled') OR s.outcome IN ('failed','blocked') FROM sessions s WHERE ` + threadRuns + ` ORDER BY coalesce(s.finished_at,s.started_at,s.created_at) DESC,s.rowid DESC LIMIT 1),0)`, ""},
+	{"its last run failed or was blocked", lastRunFailed("") + ` OR ` + lastRunFailed(`AND s.id NOT IN (SELECT r.session_id FROM ops_results r JOIN ops_actions a ON a.id=r.decision
+ WHERE a.is_review=1 AND r.session_id IS NOT NULL)`), ""}, // a question from Ops doesn't make up for a failure before it
 	{"other work came out of it", `EXISTS(SELECT 1 FROM threads c WHERE c.source_thread_id=t.id) OR EXISTS(SELECT 1 FROM reports r JOIN sessions s ON s.id=r.session_id
  WHERE s.thread_id=t.id AND r.kind='work' AND NOT (r.agent_id=t.agent_id AND r.key=coalesce(t.key,'')))`, ""},
 	{"one of its runs left a check or result open", `EXISTS(SELECT 1 FROM work_items w JOIN reports cur ON cur.id=w.report_id
@@ -139,10 +146,6 @@ func whyHeld(ctx context.Context, tx *sql.Tx, a *fleet.OpsDecision, midnight fle
 	}
 	unknown := a.Unknowns()
 	switch {
-	case level != fleet.OpsLevelDismiss:
-		return closingRule{why: "you haven't let Ops close threads", retry: retryAllowed}, nil
-	case today >= fleet.OpsDailyLimit:
-		return closingRule{why: fmt.Sprintf("Ops has closed %d threads today, which is the limit", today), retry: nextMidnight(midnight, time.Local).String()}, nil
 	case fleet.AgentID(a.Actor) == a.Agent:
 		return closingRule{why: "it is one of Ops's own threads"}, nil
 	case len(unknown) > 0:
@@ -156,6 +159,13 @@ func whyHeld(ctx context.Context, tx *sql.Tx, a *fleet.OpsDecision, midnight fle
 		if held {
 			return rule, nil
 		}
+	}
+	// Last, so that while closing is off you can tell what Ops would have closed.
+	switch {
+	case today >= fleet.OpsDailyLimit:
+		return closingRule{why: fmt.Sprintf("Ops has closed %d threads today, which is the limit", today), retry: nextMidnight(midnight, time.Local).String()}, nil
+	case level != fleet.OpsLevelDismiss:
+		return closingRule{why: "you haven't let Ops close threads", retry: retryAllowed}, nil
 	}
 	return closingRule{}, nil
 }
@@ -173,9 +183,10 @@ func groundRules(a *fleet.OpsDecision) []closingRule {
 		return []closingRule{delivered, {why: "the latest word is not from a monitor",
 			unless: `coalesce((SELECT p.author_kind FROM thread_posts p WHERE p.thread_id=t.id AND p.author_kind<>'system' ORDER BY p.id DESC LIMIT 1),'')<>'monitor'`}}
 	case fleet.GroundAnswered:
-		return []closingRule{delivered}
+		return []closingRule{delivered, {why: "a monitor reports on it, so a monitor has to clear it",
+			unless: `EXISTS(SELECT 1 FROM thread_posts p WHERE p.thread_id=t.id AND p.author_kind='monitor')`}}
 	case fleet.GroundDuplicate:
-		return []closingRule{{why: "the thread it duplicates is not another open one",
+		return []closingRule{delivered, {why: "the thread it duplicates is not another open one",
 			unless: `NOT EXISTS(SELECT 1 FROM threads o WHERE o.id='` + strings.ReplaceAll(a.DuplicateOf, "'", "''") + `' AND o.id<>t.id AND o.closed_at IS NULL)`}}
 	}
 	return []closingRule{{why: "it gave no reason Fleet knows", unless: "1"}}

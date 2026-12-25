@@ -168,6 +168,7 @@ func TestEachRuleLeavesTheThreadForYou(t *testing.T) {
 			s.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10)
  INSERT INTO ops_actions(id,thread_id,revision,is_review,action,parent,agent_id,created_at,payload) SELECT 1000+i,'',0,0,'dismiss',0,'gs','2026-12-24T01:00:00.000Z','{}' FROM n`)
 			s.exec(`INSERT INTO ops_closures(decision,closed_at,post_id,was,closing_report) SELECT id,created_at,0,'open',0 FROM ops_actions WHERE id>1000`)
+			s.exec("UPDATE ops_policy SET level='off'") // the limit counts either way
 		}, "limit"},
 		"its own thread":  {func(_ opsStore, _ fleet.ThreadSummary, a *fleet.OpsDecision) { a.Actor = "gs" }, "own threads"},
 		"an unknown risk": {func(_ opsStore, _ fleet.ThreadSummary, a *fleet.OpsDecision) { a.RuledOut = fleet.OpsRisks[1:] }, "did not rule out: deletion"},
@@ -242,6 +243,46 @@ func TestEachRuleLeavesTheThreadForYou(t *testing.T) {
 		"delivered work": {func(s opsStore, _ fleet.ThreadSummary, _ *fleet.OpsDecision) {
 			s.exec("UPDATE threads SET disposition='delivered'")
 		}, "verified, not dismissed"},
+		"a duplicate of it that was delivered": {func(s opsStore, _ fleet.ThreadSummary, a *fleet.OpsDecision) {
+			other, _, err := s.CreateThread(s.Context(), NewThread{AgentID: "infra", Title: "Same", Disposition: fleet.ThreadOpen})
+			if err != nil {
+				s.Fatal(err)
+			}
+			s.exec("UPDATE threads SET disposition='delivered' WHERE id<>?", other.ID)
+			a.Ground, a.DuplicateOf = fleet.GroundDuplicate, string(other.ID)
+		}, "verified, not dismissed"},
+		"an alarm someone answered": {func(s opsStore, thr fleet.ThreadSummary, a *fleet.OpsDecision) {
+			post(s, thr, fleet.AuthorAgent)
+			a.Ground = fleet.GroundAnswered
+		}, "a monitor has to clear it"},
+		"an alarm on a thread an agent started": {func(s opsStore, thr fleet.ThreadSummary, a *fleet.OpsDecision) {
+			s.exec("UPDATE thread_posts SET author_kind='agent'")
+			post(s, thr, fleet.AuthorMonitor)
+			a.Ground = fleet.GroundAnswered
+		}, "a monitor has to clear it"},
+		"a failure before Ops asked": {func(s opsStore, thr fleet.ThreadSummary, a *fleet.OpsDecision) {
+			s.session("failed", "", string(thr.ID), "2026-12-24T10:00:00.000Z", "2026-12-24T10:01:00.000Z")
+			// It asked about another thread, and the answer came here as well.
+			other, _, err := s.CreateThread(s.Context(), NewThread{AgentID: "infra", Title: "Related", Disposition: fleet.ThreadOpen})
+			if err != nil {
+				s.Fatal(err)
+			}
+			post(s, s.byID(other.ID), fleet.AuthorAgent)
+			ask := fleet.OpsDecision{OpsReview: fleet.OpsReview{Action: "dispatch", Question: "Is it clear?", Revision: s.byID(other.ID).Revision}, Actor: "ops", Agent: "infra", Thread: other.ID}
+			if err := s.RecordOps(s.Context(), &ask); err != nil {
+				s.Fatal(err)
+			}
+			id := s.session("completed", "", string(thr.ID), "2026-12-24T10:02:00.000Z", "2026-12-24T10:03:00.000Z")
+			ask.FollowUp, ask.Result = &id, "dispatched"
+			if err := s.FinishOps(s.Context(), &ask); err != nil {
+				s.Fatal(err)
+			}
+			post(s, thr, fleet.AuthorMonitor)
+		}, "failed or was blocked"},
+		"an unknown risk while closing is off": {func(s opsStore, _ fleet.ThreadSummary, a *fleet.OpsDecision) {
+			s.exec("UPDATE ops_policy SET level='off'")
+			a.RuledOut = fleet.OpsRisks[1:]
+		}, "did not rule out: deletion"},
 		"a duplicate of itself": {func(_ opsStore, thr fleet.ThreadSummary, a *fleet.OpsDecision) {
 			a.Ground, a.DuplicateOf = fleet.GroundDuplicate, string(thr.ID)
 		}, "not another open one"},
@@ -508,6 +549,30 @@ func TestAReasonThatPassesPutsTheThreadBackInReview(t *testing.T) {
 	}
 	if a := s.closeNow(thr); a.Held != "" || s.thread().ClosedAt == nil {
 		t.Fatalf("still held: %+v", a)
+	}
+
+	// Held by the daily limit, with closing off until long after that day.
+	s, thr = closable(t)
+	s.exec("UPDATE ops_policy SET level='off'")
+	s.closeNow(thr)
+	s.exec("UPDATE ops_actions SET payload=json_set(payload,'$.retry','2026-01-02T00:00:00.000Z')")
+	s.exec("UPDATE threads SET updated_at='2026-01-01T09:00:00.000Z'")
+	s.allow()
+	waiting, err = s.WaitingThreads(t.Context())
+	if err != nil || len(waiting) != 1 || waiting[0].Since.Time.Before(s.policy().ChangedAt.Time) {
+		t.Fatalf("counts as waiting since before you allowed it: %+v %v", waiting, err)
+	}
+
+	// Unless you've told Ops it was wrong about this one.
+	s, thr = closable(t)
+	s.exec("UPDATE ops_policy SET level='off'")
+	wrong := s.closeNow(thr)
+	if err := s.RecordOps(t.Context(), &fleet.OpsDecision{OpsReview: fleet.OpsReview{Action: "correct", Reason: "Keep it"}, Actor: "operator", Agent: "gs", Thread: thr.ID, Parent: wrong.ID}); err != nil {
+		t.Fatal(err)
+	}
+	s.allow()
+	if s.needsReview() {
+		t.Fatal("reviewed again after you corrected it")
 	}
 
 	s, thr = closable(t)
