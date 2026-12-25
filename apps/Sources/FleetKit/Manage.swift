@@ -167,6 +167,7 @@ extension Store {
     /// Tells Fleet you've read it, so it needn't remind you. Offline, that waits for the next load.
     public func read(_ summary: DailySummary) async {
         readVersion = summary.updatedAt
+        readClosed = closing?.recent?.map(\.id).max() ?? 0
         await confirmRead()
     }
 
@@ -175,7 +176,7 @@ extension Store {
         // Forgotten first, or a Fleet that refuses would be asked again after every load, without end.
         let version = readVersion
         readVersion = nil
-        _ = await perform("summary", "/api/summary/\(escape(summary.day))/seen")
+        _ = await perform("summary", "/api/summary/\(escape(summary.day))/seen", ["closed": .int(readClosed)])
         if offline != nil, readVersion == nil { readVersion = version }
     }
 }

@@ -125,6 +125,8 @@ Ops has to give evidence and rule out each risk by name: `deletion`, `access`, `
 
 Undoing or correcting a closure reopens the thread and its work, keeps anything reported since, and turns closing off until you allow it again.
 
+The daily summary ends with every thread Ops closed since the last one you got, why, and how to undo it. Fleet writes that part itself. The apps show the same list with an Undo button, and say when closing is off because you undid something.
+
 A scheduled routine still closes the threads it reports `verified` or `dismissed`. When any other run reports that, the thread and its work stay open for review.
 
 These limits hold for the CLI, the dashboard and the agent socket. An agent that runs outside a sandbox under your account could still change Fleet's files.

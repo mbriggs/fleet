@@ -89,8 +89,12 @@ public final class Store {
     public private(set) var snapshot = Snapshot()
     /// The latest one, which can be from an earlier day.
     public private(set) var summary: DailySummary?
+    /// None from a Fleet that can't let Ops close threads.
+    public private(set) var closing: Closing?
     /// The last one you've read here, whether or not Fleet knows yet.
     @ObservationIgnored var readVersion: Date?
+    /// The last closure by Ops that was listed with it.
+    @ObservationIgnored var readClosed: Int64 = 0
     public private(set) var loaded = false
     /// The daemon's.
     public private(set) var version: String?
@@ -292,6 +296,7 @@ public final class Store {
         if version != fresh.health.version { version = fresh.health.version }
         alertsItself = fresh.health.macosNotifications == true
         if summary != fresh.summary { summary = fresh.summary }
+        if closing != fresh.closing { closing = fresh.closing }
         let runs = fresh.sessions ?? []
         receive(Snapshot(fresh.questions ?? [], fresh.threads ?? [], fresh.agents ?? [], runs, fresh.health.faults, fresh.work ?? []),
                 loadedFrom: fresh.sessionsPartial ? runs.map(\.createdAt).min() : nil)

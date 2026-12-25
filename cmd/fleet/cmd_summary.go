@@ -20,22 +20,35 @@ func newSummaryCmd(client *ipc.Client) *cobra.Command {
 			if err := client.Get(cmdCtx(cmd), "/api/summary", &s); err != nil {
 				return err
 			}
-			if s != nil && !ipc.IsAgentEnv() {
-				// Reading it here counts, so Fleet doesn't send it as well.
-				var discard map[string]string
-				if err := client.Post(cmdCtx(cmd), "/api/summary/"+enc(s.Day)+"/seen", struct{}{}, &discard); err != nil {
+			// Only the operator can see and undo what Ops closed.
+			isOperator := !ipc.IsAgentEnv()
+			var p fleet.OpsPolicy
+			if isOperator {
+				if err := client.Get(cmdCtx(cmd), "/api/ops/policy", &p); err != nil {
 					return err
 				}
 			}
-			if asJSON {
-				return printJSON(s)
+			switch {
+			case !asJSON:
+				printSummary(s, p.Recent)
+			case s == nil && len(p.Recent) == 0:
+				if err := printJSON(nil); err != nil {
+					return err
+				}
+			default:
+				if err := printJSON(struct {
+					*fleet.DailySummary
+					Closed []fleet.OpsDecision `json:"closed_by_ops,omitempty"`
+				}{s, p.Recent}); err != nil {
+					return err
+				}
 			}
-			if s == nil {
-				fmt.Println("Ops hasn't written a summary yet.")
+			if s == nil || !isOperator {
 				return nil
 			}
-			fmt.Printf("%s\n\n%s\n", s.Day, s.Body)
-			return nil
+			// Reading it here counts, so Fleet doesn't send it as well.
+			var discard map[string]string
+			return client.Post(cmdCtx(cmd), "/api/summary/"+enc(s.Day)+"/seen", api.SummarySeenRequest{Closed: fleet.LastClosed(p.Recent)}, &discard)
 		},
 	}
 	show.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
@@ -43,6 +56,17 @@ func newSummaryCmd(client *ipc.Client) *cobra.Command {
 		newSummarySaveCmd(client, "write [text]", "Save today's summary (Ops only)", false),
 		newSummarySaveCmd(client, "update [text]", "Replace the text of the latest summary (Ops only)", true))
 	return cmd
+}
+
+func printSummary(s *fleet.DailySummary, closed []fleet.OpsDecision) {
+	if s == nil {
+		fmt.Println("Ops hasn't written a summary yet.")
+	} else {
+		fmt.Printf("%s\n\n%s\n", s.Day, s.Body)
+	}
+	if list := fleet.ClosedByOps(closed); list != "" {
+		fmt.Printf("\n%s\n", list)
+	}
 }
 
 func newSummarySaveCmd(client *ipc.Client, use, short string, updates bool) *cobra.Command {

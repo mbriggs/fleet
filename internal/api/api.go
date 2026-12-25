@@ -316,6 +316,11 @@ type WriteSummaryRequest struct {
 	Update bool `json:"update,omitempty"`
 }
 
+// SummarySeenRequest names the last closure by Ops that was listed with the summary.
+type SummarySeenRequest struct {
+	Closed int64 `json:"closed"`
+}
+
 type AddScheduleRequest struct {
 	AgentID        fleet.AgentID    `json:"agent_id"`
 	RoutineID      *fleet.RoutineID `json:"routine_id,omitempty"`
@@ -563,6 +568,7 @@ type ThreadDetailDTO struct {
 	PendingQuestions []QuestionDTO          `json:"pending_questions"`
 	Settled          []QuestionDTO          `json:"settled_questions"`
 	Origin           *ThreadOriginDTO       `json:"origin"`
+	ClosedByOps      *fleet.OpsDecision     `json:"closed_by_ops,omitempty"`
 }
 
 // ThreadOriginDTO is the run that opened a thread, and what it was told to do.
@@ -642,5 +648,6 @@ func ToThreadDetailDTO(d daemon.ThreadDetail) ThreadDetailDTO {
 		PendingQuestions: questions,
 		Settled:          settled,
 		Origin:           origin,
+		ClosedByOps:      d.ClosedByOps,
 	}
 }

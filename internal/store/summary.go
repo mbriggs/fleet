@@ -69,20 +69,32 @@ func (d *Database) LatestSummary(ctx context.Context) (*fleet.DailySummary, erro
 	return &s, nil
 }
 
-// MarkSummarySeen reports whether there was anything new to read.
-func (d *Database) MarkSummarySeen(ctx context.Context, day string, at fleet.Timestamp) (bool, error) {
-	res, err := d.db.ExecContext(ctx, `UPDATE daily_summaries SET seen_at=? WHERE day=? AND (seen_at IS NULL OR seen_at<updated_at)`, at, day)
+// MarkSummarySeen reports whether there was anything new to read. With the summary the operator saw every closure by
+// Ops up to closed, which can be fewer than there are by now.
+func (d *Database) MarkSummarySeen(ctx context.Context, day string, closed int64, at fleet.Timestamp) (bool, error) {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, sqlErr(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE daily_summaries SET seen_at=? WHERE day=? AND (seen_at IS NULL OR seen_at<updated_at)`, at, day)
 	if err != nil {
 		return false, sqlErr(err)
 	}
 	n, err := res.RowsAffected()
-	return n == 1, sqlErr(err)
+	if err != nil {
+		return false, sqlErr(err)
+	}
+	if err := nameClosures(ctx, tx, day, closed); err != nil {
+		return false, err
+	}
+	return n == 1, sqlErr(tx.Commit())
 }
 
 // QueueSummary marks a summary sent and queues its notification together, so stopping in between can neither
 // lose it nor send it twice. It reports false if the operator has read it, it's queued already, or Ops has
-// changed it since it was loaded.
-func (d *Database) QueueSummary(ctx context.Context, s fleet.DailySummary, at fleet.Timestamp, req NewNotification) (fleet.NotificationRecord, bool, error) {
+// changed it since it was loaded. The notification names every closure by Ops up to closed.
+func (d *Database) QueueSummary(ctx context.Context, s fleet.DailySummary, closed int64, at fleet.Timestamp, req NewNotification) (fleet.NotificationRecord, bool, error) {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fleet.NotificationRecord{}, false, sqlErr(err)
@@ -95,6 +107,9 @@ func (d *Database) QueueSummary(ctx context.Context, s fleet.DailySummary, at fl
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return fleet.NotificationRecord{}, false, sqlErr(err)
+	}
+	if err := nameClosures(ctx, tx, s.Day, closed); err != nil {
+		return fleet.NotificationRecord{}, false, err
 	}
 	notif, err := insertNotification(ctx, tx, req)
 	if err != nil {

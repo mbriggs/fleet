@@ -61,6 +61,11 @@ public final class WindowState {
     public var shown: Item? { place.item }
     public var selected: String? { place.item?.id }
     /// True when the selected item was closed somewhere else.
+    /// What Ops closed in the thread on screen, while that can still be undone.
+    public var closedByOps: OpsEntry? {
+        guard page == .work, openRun == nil, let entry = detail?.closedByOps, entry.canUndo else { return nil }
+        return entry
+    }
     public var selectionGone: Bool { selected.map { id in !store.snapshot.items.contains { $0.id == id } } ?? false }
     public var opened: Session? { place.run }
     /// The run on screen.

@@ -76,15 +76,16 @@ func (d *Daemon) LatestSummary(ctx context.Context, caller fleet.Caller) (*fleet
 	return d.db.LatestSummary(ctx)
 }
 
-// MarkSummarySeen records that the operator has read a day's summary, so Fleet needn't send it.
-func (d *Daemon) MarkSummarySeen(ctx context.Context, caller fleet.Caller, day string) error {
+// MarkSummarySeen records that the operator has read a day's summary, so Fleet needn't send it. closed is the last
+// closure by Ops that was listed with it, or 0.
+func (d *Daemon) MarkSummarySeen(ctx context.Context, caller fleet.Caller, day string, closed int64) error {
 	if caller.IsAgent() {
 		return fleet.Forbidden("only the operator can mark the summary as read")
 	}
 	if err := caller.Validate(); err != nil {
 		return err
 	}
-	first, err := d.db.MarkSummarySeen(ctx, day, fleet.Now())
+	first, err := d.db.MarkSummarySeen(ctx, day, closed, fleet.Now())
 	if err != nil {
 		return err
 	}
@@ -104,7 +105,13 @@ func (d *Daemon) DeliverSummaryAt(ctx context.Context, now time.Time) error {
 	if age := now.Round(0).Sub(s.CreatedAt.Time); age < summaryGrace || age > summaryStale {
 		return nil
 	}
-	notif, queued, err := d.db.QueueSummary(ctx, *s, fleet.NewTimestamp(now), newNotification(nil, &s.AgentID, fleet.NotifySourceSummary, s.Body))
+	// Fleet lists these itself, so that it doesn't rest on Ops to say what it closed.
+	closed, err := d.closedLately(ctx, now)
+	if err != nil {
+		return err
+	}
+	body := fleet.WithClosed(s.Body, closed)
+	notif, queued, err := d.db.QueueSummary(ctx, *s, fleet.LastClosed(closed), fleet.NewTimestamp(now), newNotification(nil, &s.AgentID, fleet.NotifySourceSummary, body))
 	if err != nil || !queued {
 		return err
 	}

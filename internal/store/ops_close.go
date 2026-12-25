@@ -37,6 +37,12 @@ func migrateOpsClosing(ctx context.Context, tx *sql.Tx) error {
 	return sqlErr(err)
 }
 
+// migrateNamedClosures records which day's summary first named each closure to the operator. It's empty until one has.
+func migrateNamedClosures(ctx context.Context, tx *sql.Tx) error {
+	_, err := addColumnIfMissing(ctx, tx, "ops_closures", "named_in", "TEXT NOT NULL DEFAULT ''")
+	return err
+}
+
 // OpsPolicy reads what Ops may close, and how much of the day's limit it has used since midnight.
 func (d *Database) OpsPolicy(ctx context.Context, midnight fleet.Timestamp) (fleet.OpsPolicy, error) {
 	p := fleet.OpsPolicy{DailyLimit: fleet.OpsDailyLimit, HumanOnly: []fleet.OpsHumanOnly{}}
@@ -293,4 +299,30 @@ func (d *Database) UndoOps(ctx context.Context, a *fleet.OpsDecision, reason str
 		return none, err
 	}
 	return cur, sqlErr(tx.Commit())
+}
+
+// ClosedByOps returns the decision that closed a thread, or nil if something else decided how it stands now.
+func (d *Database) ClosedByOps(ctx context.Context, thread fleet.ThreadID) (*fleet.OpsDecision, error) {
+	a, err := scanDecision(d.db.QueryRowContext(ctx, decisionQuery+` JOIN ops_closures c ON c.decision=a.id
+ WHERE c.post_id=(SELECT max(p.id) FROM thread_posts p WHERE p.thread_id=? AND p.disposition IS NOT NULL)`, thread))
+	if fleet.IsKind(err, fleet.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// ClosedLately returns the threads Ops closed since a time, along with any that no summary has named or that the
+// latest was the first to, newest first. There's no limit, since one left out would never be named.
+func (d *Database) ClosedLately(ctx context.Context, since fleet.Timestamp) ([]fleet.OpsDecision, error) {
+	return d.decisions(ctx, decisionQuery+` JOIN ops_closures c ON c.decision=a.id
+ WHERE c.closed_at>=? OR c.named_in='' OR c.named_in=(SELECT max(day) FROM daily_summaries) ORDER BY a.id DESC`, since)
+}
+
+// nameClosures records that a day's summary reached the operator with every closure up to last.
+func nameClosures(ctx context.Context, tx *sql.Tx, day string, last int64) error {
+	_, err := tx.ExecContext(ctx, "UPDATE ops_closures SET named_in=? WHERE named_in='' AND decision<=?", day, last)
+	return sqlErr(err)
 }

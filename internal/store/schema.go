@@ -9,7 +9,7 @@ import (
 	"github.com/mbriggs/fleet/internal/fleet"
 )
 
-const schemaVersion = 14
+const schemaVersion = 15
 
 const workSchema = `
 CREATE TABLE IF NOT EXISTS reports (
@@ -276,7 +276,7 @@ func migrateDB(ctx context.Context, db *sql.DB) error {
 			return sqlErr(err)
 		}
 		for _, step := range []func(context.Context, *sql.Tx) error{
-			migrateReports, migrateV8ToV9, migrateOps, migrateOpsChecks, migrateFleetAccess, migrateSummaries, migrateOpsClosing,
+			migrateReports, migrateV8ToV9, migrateOps, migrateOpsChecks, migrateFleetAccess, migrateSummaries, migrateOpsClosing, migrateNamedClosures,
 		} {
 			if err := step(ctx, tx); err != nil {
 				return err
@@ -334,6 +334,8 @@ func applyMigrationStep(ctx context.Context, db *sql.DB, fromVersion int64) erro
 		stepErr = migrateSummaries(ctx, tx)
 	case 13:
 		stepErr = migrateOpsClosing(ctx, tx)
+	case 14:
+		stepErr = migrateNamedClosures(ctx, tx)
 	case 10:
 		stepErr = migrateOpsChecks(ctx, tx)
 	case 8:

@@ -145,6 +145,8 @@ public struct Review: Decodable, Equatable, Sendable {
     public var evidence: String?
     public var result: String?
     public var revisit: String?
+    /// Why Ops left this to you.
+    public var held: String?
 
     public init(id: Int64, action: String, reason: String, evidence: String? = nil, result: String? = nil) {
         self.id = id
@@ -239,6 +241,8 @@ public struct ThreadDetail: Decodable, Equatable, Sendable {
     var settledQuestions: [Settled]?
     /// The run that opened it, when nobody asked for it in a post.
     public var origin: Origin?
+    /// How Ops closed it, while that can still be undone.
+    public var closedByOps: OpsEntry?
 
     public struct Origin: Decodable, Equatable, Sendable {
         public var sessionId, agentId: String

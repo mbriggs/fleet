@@ -9,11 +9,15 @@ public struct OpsEntry: Decodable, Identifiable, Equatable, Sendable {
     public var reason: String
     public var target: String
     public var agent, thread, session, evidence, expected, revisit, question, preference, scope, followUp, followUpStatus, result: String?
+    /// Why Ops could only suggest closing the thread.
+    public var held: String?
     public var parent: Int64?
     public var corrected: Bool?
 
     /// Corrections and acceptances are yours, so there's nothing to correct.
     public var canCorrect: Bool { corrected != true && (parent ?? 0) == 0 }
+    /// Ops closed the thread itself, and you haven't undone it.
+    public var canUndo: Bool { action == "dismiss" && canCorrect && !failed }
     public var failed: Bool { result == "unconfirmed" || result?.contains("failed") == true }
     public var title: String { OpsEntry.names.first { $0.0 == action }?.1 ?? action.replacingOccurrences(of: "-", with: " ") }
 
@@ -61,6 +65,15 @@ public struct OpsGroup: Identifiable, Equatable, Sendable {
 
     /// Each different reason once.
     public var reasons: [String] { entries.reduce(into: []) { if !$1.reason.isEmpty, !$0.contains($1.reason) { $0.append($1.reason) } } }
+}
+
+/// What Ops may close by itself, and what it closed lately.
+public struct Closing: Decodable, Equatable, Sendable {
+    public var level: String
+    public var revision: Int64
+    /// The closure you undid, if that's what turned closing off.
+    public var stoppedBy: Int64?
+    public var recent: [OpsEntry]?
 }
 
 public struct OpsFilter: Equatable, Sendable {
@@ -177,6 +190,18 @@ extension Store {
         await perform(Store.correcting(id), "/api/ops/\(id)/correct",
                       ["reason": .string(reason), "preference": .string(remember), "scope": .string(scope), "redirect": .string(redirect), "revision": .int(revision)],
                       unsure: "Fleet may have recorded part of this, so check the Ops page before trying again.")
+    }
+
+    /// Reopens a thread Ops closed, which also stops it closing any more.
+    public func undoClosing(_ id: Int64) async -> Bool {
+        await perform(Store.correcting(id), "/api/ops/\(id)/correct", ["reason": .string("Undone")])
+    }
+
+    public static let closingKey = "closing"
+
+    /// Lets Ops close threads by itself, or not. `seen` is what was on screen, and Fleet refuses if that has changed.
+    public func letOpsClose(_ on: Bool, seen: Closing) async -> Bool {
+        await perform(Store.closingKey, "/api/ops/policy", ["level": .string(on ? "dismiss" : "off"), "revision": .int(seen.revision)], method: "PUT")
     }
 
     public func settle(_ alert: Trouble, _ reason: String) async -> Bool {

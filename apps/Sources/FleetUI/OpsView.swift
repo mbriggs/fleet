@@ -201,6 +201,7 @@ struct OpsView: View {
     /// Only what still waits for you. The history below keeps suggestions long after they're settled.
     @ViewBuilder private var waiting: some View {
         let asks = store.snapshot.threads.filter { $0.opsVerdict != nil }, standing = ops.flatMap { Standing(store.snapshot, agent: $0.name, now: now) }
+        ClosingStopped(store: store).padding(.bottom, 6)
         // While Ops itself is stopped or waiting on you, that comes first.
         let isDown = switch standing { case .asking, .stopped, .routineStopped, .failed, .paused: true; default: false }
         if let ops, isDown || asks.isEmpty { Situation(store: store, state: state, agent: ops.name, now: now) }
@@ -441,12 +442,14 @@ private struct OpsRow: View {
             }
             if entry.failed, let result = entry.result { Text(verbatim: cleanLine(result)).font(.fleet(13)).foregroundStyle(Theme.failed) }
             if let problem { NoticeRow(notice: Notice(text: problem, bad: true)) }
+            if let undo = store.problems[Store.correcting(entry.id)], state.correcting != entry.id { NoticeRow(notice: undo) }
             HStack(spacing: 18) {
                 if !details.isEmpty { Button(showsWhy ? "Hide details" : "Details") { showsWhy.toggle() }.help("What it’s based on, and when Ops looks again") }
                 if hasThread, let thread = entry.thread, !thread.isEmpty { Button("Open thread") { state.follow(thread: thread) { problem = $0 } } }
                 if let run = entry.followUp ?? entry.session, !run.isEmpty {
                     Button(entry.followUp == nil ? "Open run" : "Open follow-up") { state.follow(run: run) { problem = $0 } }
                 }
+                if entry.canUndo { UndoClosing(store: store, entry: entry) }
                 if entry.canCorrect, state.correcting != entry.id { Button("Correct…") { state.correcting = entry.id }.help("Tell Ops what it got wrong") }
                 // Corrections name the entry they're about.
                 Text((entry.parent ?? 0) > 0 ? "about #\(entry.parent!)" : "#\(entry.id)").font(.fleet(12)).foregroundStyle(Theme.muted)
@@ -468,10 +471,10 @@ private struct OpsRow: View {
         }
     }
 
-    private var about: String? { entry.thread.flatMap { id in store.snapshot.threads.first { $0.id == id } ?? store.past?.first { $0.id == id } }.map { cleanLine($0.title) } }
+    private var about: String? { entry.thread.flatMap { id in store.snapshot.threads.first { $0.id == id } ?? store.past?.first { $0.id == id } }.map { cleanLine($0.title) } ?? (entry.action == "dismiss" ? cleanLine(entry.target) : nil) }
 
     private var details: [(String, String)] {
-        [("What it’s based on", entry.evidence), ("What it expects", entry.expected), ("Looks again", entry.revisit), ("Asked", entry.question),
+        [("What it’s based on", entry.evidence), ("Left for you", entry.held.map { $0.prefix(1).uppercased() + $0.dropFirst() }), ("What it expects", entry.expected), ("Looks again", entry.revisit), ("Asked", entry.question),
          ("Remembered", entry.preference.map { $0.isEmpty ? "" : $0 + remembered }), ("Follow-up", entry.followUpStatus)].compactMap { name, text in text.flatMap { $0.isEmpty ? nil : (name, $0) } }
     }
 }
